@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import warnings
 from abc import abstractmethod
-from enum import StrEnum
 from typing import Optional
 from warnings import warn
 
@@ -13,15 +12,6 @@ import pyamg
 import scipy.sparse as sps
 
 import darsia
-
-
-# Define BeckmannLinearSolverType
-class BeckmannLinearSolverType(StrEnum):
-    DIRECT = "direct"
-    AMG = "amg"
-    CG = "cg"
-    KSP = "ksp"
-    KSPFIELDSPLIT = "kspfieldsplit"
 
 
 class BeckmannLinearSolver:
@@ -488,60 +478,3 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
 
 
         return solution
-
-
-class BeckmannLinearSolverFactory:
-    @staticmethod
-    def create(
-        solver_type: BeckmannLinearSolverType,
-        options: dict,
-        flux_indices: Optional[np.ndarray] = None,
-        pressure_indices: Optional[np.ndarray] = None,
-        pressure_nullspace: Optional[np.ndarray] = None,
-    ) -> BeckmannLinearSolver:
-        """Factory method to create a linear solver for Beckmann's problem.
-
-        Args:
-            solver_type (BeckmannLinearSolverType): type of linear solver
-            options (dict): options for the linear solver
-
-        Returns:
-            BeckmannLinearSolver: instance of the linear solver
-
-        """
-
-        if solver_type == darsia.BeckmannLinearSolverType.DIRECT:
-            return darsia.BeckmannDirectSolver({})
-        elif solver_type == darsia.BeckmannLinearSolverType.AMG:
-            return darsia.BeckmannAMGSolver(
-                options.get("amg_options", {}),
-                options.get("linear_solver_options", {}),
-            )
-        elif solver_type == darsia.BeckmannLinearSolverType.CG:
-            return darsia.BeckmannCGSolver(
-                options.get("amg_options", {}),
-                options.get("linear_solver_options", {}),
-            )
-        elif solver_type == darsia.BeckmannLinearSolverType.KSP:
-            return darsia.BeckmannKSPSolver(
-                options.get("linear_solver_options", {}),
-                pressure_nullspace=pressure_nullspace,
-            )
-        elif solver_type == darsia.BeckmannLinearSolverType.KSPFIELDSPLIT:
-            nullspace = [np.concatenate([
-                np.zeros_like(flux_indices), 
-                np.ones_like(pressure_indices)
-                ])]
-            nullspace /= np.linalg.norm(nullspace)
-            solver = darsia.BeckmannKSPFieldSplitSolver(
-                options.get("linear_solver_options", {}),
-                field_ises=[
-                    ("flux", flux_indices),
-                    ("pressure", pressure_indices),
-                ],
-                nullspace=nullspace
-                )
-            return solver
-           
-        else:
-            raise NotImplementedError("Linear solver not implemented.")

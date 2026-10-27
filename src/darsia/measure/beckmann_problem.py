@@ -393,18 +393,43 @@ class BeckmannProblem(darsia.EMD):
             # used only by bregman with fixed relaxation
             from darsia.utils.linear_solvers.dct import DCTSolver
             self.linear_solver = DCTSolver(self.grid)
-        else:
+        elif linear_solver_type == "direct":
+            self.linear_solver = darsia.BeckmannDirectSolver({})
+        elif linear_solver_type == "amg":
+            self.linear_solver = darsia.BeckmannAMGSolver(
+                self.options.get("amg_options", {}),
+                self.options.get("linear_solver_options", {}),
+            )
+        elif linear_solver_type == "cg":
+            self.linear_solver = darsia.BeckmannCGSolver(
+                self.options.get("amg_options", {}),
+                self.options.get("linear_solver_options", {}),
+            )
+        elif linear_solver_type == "ksp":
             pressure_nullspace = None
             if self._pressure_ksp_nullspace_path:
                 pressure_nullspace = np.ones(
                     self.grid.num_cells, dtype=float
                 ) / np.sqrt(self.grid.num_cells)
-            self.linear_solver = darsia.BeckmannLinearSolverFactory.create(
-                linear_solver_type, self.options,
-                # arguments used only by the ksp solver, but passed to all for simplicity
-                flux_indices=self.flux_indices, pressure_indices=self.pressure_indices,
+            self.linear_solver = darsia.BeckmannKSPSolver(
+                self.options.get("linear_solver_options", {}),
                 pressure_nullspace=pressure_nullspace,
             )
+        elif linear_solver_type == "kspfieldsplit":
+            nullspace = np.concatenate(
+                [np.zeros_like(self.flux_indices, dtype=float), np.ones_like(self.pressure_indices, dtype=float)]
+            )
+            nullspace /= np.linalg.norm(nullspace)
+            self.linear_solver = darsia.BeckmannKSPFieldSplitSolver(
+                self.options.get("linear_solver_options", {}),
+                field_ises=[
+                    ("flux", self.flux_indices),
+                    ("pressure", self.pressure_indices),
+                ],
+                nullspace=[nullspace],
+            )
+        else:
+            raise NotImplementedError(f"Linear solver {linear_solver_type!r} not implemented.")
     
     def _setup_schur_complement_reduction(self) -> None:
         # TODO: Move to setup_schur_complement_reduction()
@@ -1031,10 +1056,6 @@ class BeckmannProblem(darsia.EMD):
             "time_setup": time_setup,
             "time_solve": time_solve,
         }
-        if self.linear_solver_type in ["amg_flux_reduced", "amg_pressure"]:
-            stats["amg num iterations"] = len(self.res_history_amg)
-            stats["amg residual"] = self.res_history_amg[-1]
-            stats["amg residuals"] = self.res_history_amg
 
         return solution, stats
 
