@@ -294,16 +294,34 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
             PETSc.ksp: KSP solver
             dict: options for the KSP solver
         """
-        if hasattr(self, "linear_solver"):
+        if not hasattr(self, "linear_solver"):
+            # First call: build the PETSc Mat/KSP/Vec object graph from scratch.
+            self.linear_solver = darsia.linalg.KSP(
+                matrix
+                # , field_ises=self.field_ises, nullspace=self.nullspace
+            )
+            self.linear_solver.setup(self.solver_options)
+            """dict: options for the iterative linear solver"""
+            return
+
+        # Subsequent calls: the matrix's sparsity pattern is fixed by mesh
+        # connectivity (only coefficient values change between outer
+        # iterations), so refresh the existing PETSc Mat's values in place
+        # instead of destroying and rebuilding the whole Mat/KSP/Vec graph.
+        # Explicit setOperators + pc.setUp() forces preconditioners such as
+        # hypre/BoomerAMG to refresh from the new values rather than relying
+        # on lazy re-setup (version-sensitive caching behavior otherwise).
+        try:
+            self.linear_solver.update_values(matrix)
+            self.linear_solver.ksp.setOperators(self.linear_solver.A_petsc)
+            self.linear_solver.ksp.getPC().setUp()
+        except AssertionError:
+            # Sparsity pattern changed (shouldn't happen for this problem
+            # class, but fail safe rather than silently solving the wrong
+            # system) -- fall back to a full rebuild.
             self.linear_solver.kill()
-        
-        # Define CG solver
-        self.linear_solver = darsia.linalg.KSP(
-            matrix
-            # , field_ises=self.field_ises, nullspace=self.nullspace
-        )
-        self.linear_solver.setup(self.solver_options)
-        """dict: options for the iterative linear solver"""
+            self.linear_solver = darsia.linalg.KSP(matrix)
+            self.linear_solver.setup(self.solver_options)
 
     def __call__(
         self,
