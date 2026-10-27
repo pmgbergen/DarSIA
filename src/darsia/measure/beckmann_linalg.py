@@ -251,7 +251,22 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
     def __init__(
         self,
         linear_solver_options: dict,
+        pressure_nullspace: Optional[np.ndarray] = None,
     ) -> None:
+        """
+        Args:
+            linear_solver_options (dict): options for the KSP solver.
+            pressure_nullspace (np.ndarray, optional): if given, the matrix
+                handed to ``setup()`` is assumed to be singular with this as
+                its (normalized) kernel -- e.g. the pure pressure-pressure
+                Schur complement of the Beckmann system with the
+                Lagrange-multiplier gauge-fixing row/column dropped, whose
+                nullspace is the constant-pressure mode. PETSc's KSP solves
+                such systems natively via a MatNullSpace, removing the need
+                to explicitly pin/eliminate a degree of freedom. Defaults to
+                None (matrix is assumed already nonsingular, e.g. already
+                grounded).
+        """
         # Define solver options
         rtol = linear_solver_options.get("rtol", 1e-6)
         atol = linear_solver_options.get("atol", 0)
@@ -275,11 +290,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
                 "pc_type": prec,
             }
 
-        # self.field_ises = None
-        # """list: list of (field name, indices) tuples to define block structure"""
-
-        # self.nullspace = None
-        # """ list of nullspace vectors of the matrix"""
+        self.pressure_nullspace = pressure_nullspace
 
     def setup(
         self,
@@ -297,8 +308,12 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         if not hasattr(self, "linear_solver"):
             # First call: build the PETSc Mat/KSP/Vec object graph from scratch.
             self.linear_solver = darsia.linalg.KSP(
-                matrix
-                # , field_ises=self.field_ises, nullspace=self.nullspace
+                matrix,
+                nullspace=(
+                    [self.pressure_nullspace]
+                    if self.pressure_nullspace is not None
+                    else None
+                ),
             )
             self.linear_solver.setup(self.solver_options)
             """dict: options for the iterative linear solver"""
@@ -482,6 +497,7 @@ class BeckmannLinearSolverFactory:
         options: dict,
         flux_indices: Optional[np.ndarray] = None,
         pressure_indices: Optional[np.ndarray] = None,
+        pressure_nullspace: Optional[np.ndarray] = None,
     ) -> BeckmannLinearSolver:
         """Factory method to create a linear solver for Beckmann's problem.
 
@@ -507,7 +523,10 @@ class BeckmannLinearSolverFactory:
                 options.get("linear_solver_options", {}),
             )
         elif solver_type == darsia.BeckmannLinearSolverType.KSP:
-            return darsia.BeckmannKSPSolver(options.get("linear_solver_options", {}))
+            return darsia.BeckmannKSPSolver(
+                options.get("linear_solver_options", {}),
+                pressure_nullspace=pressure_nullspace,
+            )
         elif solver_type == darsia.BeckmannLinearSolverType.KSPFIELDSPLIT:
             nullspace = [np.concatenate([
                 np.zeros_like(flux_indices), 

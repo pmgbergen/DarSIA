@@ -368,15 +368,42 @@ class BeckmannProblem(darsia.EMD):
         self.linear_solver_type = linear_solver_type
         """str: type of linear solver"""
 
+        # Whether a ksp-backed "pressure" solve should hand PETSc the
+        # naturally singular pressure-pressure Schur complement (dropping the
+        # Lagrange-multiplier gauge-fixing row/col entirely) and let PETSc's
+        # nullspace mechanism handle the rank deficiency, instead of first
+        # algebraically grounding it via eliminate_lagrange_multiplier_*.
+        # Direct factorization (LU/MUMPS, approach="direct") needs a
+        # genuinely nonsingular matrix -- no null-pivot handling is
+        # configured here -- so it stays on the explicit-grounding path;
+        # only iterative Krylov approaches (cg/gmres/minres/...) take the
+        # nullspace path, matching compute_kantorovich_potential's and
+        # BeckmannKSPFieldSplitSolver's existing use of PETSc nullspaces.
+        approach = self.options.get("linear_solver_options", {}).get(
+            "approach", "direct"
+        )
+        self._pressure_ksp_nullspace_path = (
+            linear_solver_type == "ksp"
+            and self.formulation == "pressure"
+            and approach != "direct"
+        )
+        """bool: use PETSc nullspace (no Lagrange multiplier) for this ksp+pressure solve"""
+
         if linear_solver_type == "dct" and self.options.get("formulation") == "flux_reduced":
             # used only by bregman with fixed relaxation
             from darsia.utils.linear_solvers.dct import DCTSolver
             self.linear_solver = DCTSolver(self.grid)
         else:
+            pressure_nullspace = None
+            if self._pressure_ksp_nullspace_path:
+                pressure_nullspace = np.ones(
+                    self.grid.num_cells, dtype=float
+                ) / np.sqrt(self.grid.num_cells)
             self.linear_solver = darsia.BeckmannLinearSolverFactory.create(
-                linear_solver_type, self.options, 
+                linear_solver_type, self.options,
                 # arguments used only by the ksp solver, but passed to all for simplicity
-                flux_indices=self.flux_indices, pressure_indices=self.pressure_indices
+                flux_indices=self.flux_indices, pressure_indices=self.pressure_indices,
+                pressure_nullspace=pressure_nullspace,
             )
     
     def _setup_schur_complement_reduction(self) -> None:
@@ -900,9 +927,18 @@ class BeckmannProblem(darsia.EMD):
             time_solve = time.time() - tic
 
         elif self.formulation == "pressure":
-            # Solve pure pressure problem ,following:
+            # Solve pure pressure problem, following:
             # 1. Eliminate flux block
-            # 2. Eliminate lagrange multiplier
+            # 2. Drop the Lagrange multiplier:
+            #    - [ksp, non-direct approach] the pressure-pressure Schur
+            #      complement is singular with kernel = constant pressure;
+            #      hand it straight to PETSc KSP (built with that nullspace
+            #      in _setup_linear_solver) instead of algebraically
+            #      grounding it -- no multiplier DOF is ever solved for.
+            #    - [direct / amg / cg / ksp+direct-approach] these backends
+            #      need a genuinely nonsingular matrix, so ground explicitly
+            #      via eliminate_lagrange_multiplier_* (pin one DOF, delete
+            #      its row/col) as before.
             # 3. Build linear solver for pure pressure system
             # 4. Solve pure pressure system
             # 5. Compute lagrange multiplier - not required, as it is zero
@@ -917,45 +953,71 @@ class BeckmannProblem(darsia.EMD):
             # NOTE: It is implicitly assumed that the lagrange multiplier is zero
             # in the constrained cell. This is not checked here. And no update is
             # performed.
-            if previous_solution is not None and (
-                abs(
-                    previous_solution[
-                        self.grid.num_faces + self.constrained_cell_flat_index
-                    ]
+            # This assumption is specific to the explicit-grounding path (pressure
+            # pinned to exactly 0 at the constrained cell by construction). The
+            # nullspace path instead picks the mean-zero representative of the
+            # pressure's additive-constant gauge freedom via PETSc's nullspace
+            # projection -- a different but equally valid gauge, under which this
+            # single-point check no longer holds (and isn't needed, since the
+            # gauge is enforced globally by the nullspace, not pointwise).
+            if (
+                not self._pressure_ksp_nullspace_path
+                and previous_solution is not None
+                and (
+                    abs(
+                        previous_solution[
+                            self.grid.num_faces + self.constrained_cell_flat_index
+                        ]
+                    )
+                    > 1e-6
                 )
-                > 1e-6
             ):
                 raise NotImplementedError(
                     "Implementation requires solution satisfy the constraint."
                 )
 
-            # 1. Reduce flux block
+            # 1. Reduce flux block (still pressure + Lagrange-multiplier shaped)
             if setup_linear_solver:
                 self.reduced_matrix, self.matrix_flux_inv = self.eliminate_flux_lhs(matrix)
             self.reduced_rhs = self.eliminate_flux_rhs(self.matrix_flux_inv, rhs)
-            
-            # 2. Reduce to pure pressure system
-            if setup_linear_solver:
-                self.fully_reduced_matrix = self.eliminate_lagrange_multiplier_lhs(self.reduced_matrix)
-            self.fully_reduced_rhs = self.eliminate_lagrange_multiplier_rhs(
-                self.reduced_rhs,
-            )
-            
-            # 3. Build linear solver for pure pressure system
-            if setup_linear_solver:
-                self.linear_solver.setup(self.fully_reduced_matrix)
 
-            # Stop timer to measure setup time
-            time_setup = time.time() - tic
+            if self._pressure_ksp_nullspace_path:
+                # 2./3. Drop the multiplier row/col (last entry of the
+                # pressure+multiplier block, cf. "flux_reduced"+"dct" above,
+                # which drops it the same way) and solve the resulting
+                # singular pressure system via the nullspace-aware KSP.
+                if setup_linear_solver:
+                    self.fully_reduced_matrix = self.reduced_matrix[:-1, :-1]
+                    self.linear_solver.setup(self.fully_reduced_matrix)
+                self.fully_reduced_rhs = self.reduced_rhs[:-1]
 
-            # 4. Solve the pure pressure system
-            tic = time.time()
-            solution[self.fully_reduced_system_indices_full] = self.linear_solver(
-                self.fully_reduced_rhs
-            )
-            res = self.fully_reduced_matrix.dot(
-                solution[self.fully_reduced_system_indices_full]
-            ) - self.fully_reduced_rhs
+                # Stop timer to measure setup time
+                time_setup = time.time() - tic
+
+                # 4. Solve the pure pressure system
+                tic = time.time()
+                solution[self.pressure_slice] = self.linear_solver(self.fully_reduced_rhs)
+                solution[self.lagrange_multiplier_slice] = 0.0
+            else:
+                # 2./3. Classical grounding: eliminate the multiplier via
+                # explicit row/col deletion at the pinned cell.
+                if setup_linear_solver:
+                    self.fully_reduced_matrix = self.eliminate_lagrange_multiplier_lhs(self.reduced_matrix)
+                self.fully_reduced_rhs = self.eliminate_lagrange_multiplier_rhs(
+                    self.reduced_rhs,
+                )
+
+                if setup_linear_solver:
+                    self.linear_solver.setup(self.fully_reduced_matrix)
+
+                # Stop timer to measure setup time
+                time_setup = time.time() - tic
+
+                # 4. Solve the pure pressure system
+                tic = time.time()
+                solution[self.fully_reduced_system_indices_full] = self.linear_solver(
+                    self.fully_reduced_rhs
+                )
 
             # 5. Compute lagrange multiplier - not required, as it is zero
             pass
