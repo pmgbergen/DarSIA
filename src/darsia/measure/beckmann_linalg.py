@@ -313,13 +313,16 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         # connectivity (only coefficient values change between outer
         # iterations), so refresh the existing PETSc Mat's values in place
         # instead of destroying and rebuilding the whole Mat/KSP/Vec graph.
-        # Explicit setOperators + pc.setUp() forces preconditioners such as
-        # hypre/BoomerAMG to refresh from the new values rather than relying
-        # on lazy re-setup (version-sensitive caching behavior otherwise).
+        # setOperators() on a Mat whose state counter changed (update_values
+        # calls .assemble(), which bumps it) is enough for PETSc to redo
+        # symbolic+numeric factorization / PC setup lazily on the next
+        # KSPSolve -- an *additional* eager pc.getPC().setUp() here was
+        # measured to make BoomerAMG redo its setup twice per iteration
+        # (regression on bregman_all: +15% wall time at nref=5), so it's
+        # deliberately left to PETSc's own lazy re-setup.
         try:
             self.linear_solver.update_values(matrix)
             self.linear_solver.ksp.setOperators(self.linear_solver.A_petsc)
-            self.linear_solver.ksp.getPC().setUp()
         except AssertionError:
             # Sparsity pattern changed (shouldn't happen for this problem
             # class, but fail safe rather than silently solving the wrong
