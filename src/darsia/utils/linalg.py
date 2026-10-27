@@ -271,6 +271,41 @@ try:
             # print('residual norm: ', np.linalg.norm(res)/np.linalg.norm(b))
             return sol
 
+        def update_values(self, A: sps.csc_matrix) -> None:
+            """Refresh the PETSc matrix VALUES in place, reusing the existing
+            Mat/KSP/Vec/nullspace object graph instead of rebuilding it.
+
+            ``A`` must have the exact same sparsity pattern (``.indptr``/``.indices``)
+            as the matrix this ``KSP`` was constructed with -- only the ``.data``
+            entries may differ (e.g. a Newton Jacobian whose coefficients change
+            every iteration but whose connectivity/sparsity does not). Callers are
+            responsible for calling ``self.ksp.setOperators(self.A_petsc)`` (and,
+            for preconditioners such as hypre/BoomerAMG that may otherwise rely on
+            lazy re-setup, ``self.ksp.getPC().setUp()``) after this to make sure the
+            new values are actually picked up before the next ``solve()``.
+
+            Parameters
+            ----------
+            A : sps.csc_matrix
+                Matrix with refreshed values, same sparsity as ``self.A``.
+            """
+            if not sps.isspmatrix_csr(A):
+                A = A.tocsr()
+
+            # Cheap safety net: this method is only valid for a matching sparsity
+            # pattern. If it ever doesn't match (e.g. a future solver variant
+            # changes sparsity between calls), fail loudly rather than silently
+            # solving the wrong system -- callers should fall back to rebuilding
+            # a fresh KSP instead.
+            assert A.shape == self.A.shape, "update_values: shape mismatch"
+            assert np.array_equal(A.indptr, self.A.indptr) and np.array_equal(
+                A.indices, self.A.indices
+            ), "update_values: sparsity pattern changed, cannot update in place"
+
+            self.A = A
+            self.A_petsc.setValuesCSR(A.indptr, A.indices, A.data)
+            self.A_petsc.assemble()
+
         def kill(self):
             """
             Free memory
