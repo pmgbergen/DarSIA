@@ -122,12 +122,18 @@ from .corrections.shape.translation import TranslationEstimator as TranslationEs
 from .corrections.typecorrection import TypeCorrection as TypeCorrection
 from .experiment.experiment import Experiment as Experiment
 from .experiment.experiment import ProtocolledExperiment as ProtocolledExperiment
+from .experiment.protocols import (
+    ConstantThermodynamicState as ConstantThermodynamicState,
+)
 from .experiment.protocols import ImagingInterval as ImagingInterval
 from .experiment.protocols import ImagingProtocol as ImagingProtocol
 from .experiment.protocols import ImagingProtocolOld as ImagingProtocolOld
 from .experiment.protocols import InjectionProtocol as InjectionProtocol
 from .experiment.protocols import (
     PressureTemperatureProtocol as PressureTemperatureProtocol,
+)
+from .experiment.protocols import (
+    ProtocolledThermodynamicState as ProtocolledThermodynamicState,
 )
 from .experiment.protocols import ThermodynamicState as ThermodynamicState
 from .experiment.protocols import logger as logger

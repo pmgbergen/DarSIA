@@ -328,8 +328,10 @@ def _store_pressure_temperature_protocol(
                 "datetime": [start],
                 "pressure_bar": [protocols.pressure_bar],
                 "temperature_celsius": [protocols.temperature_celsius],
-                "pressure_gradient_bar": [0.0],
-                "temperature_gradient_celsius": [0.0],
+                "pressure_gradient_bar": [protocols.pressure_gradient_bar],
+                "temperature_gradient_celsius": [
+                    protocols.temperature_gradient_celsius
+                ],
             }
         )
     else:

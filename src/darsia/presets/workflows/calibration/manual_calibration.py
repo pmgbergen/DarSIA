@@ -577,9 +577,7 @@ class CalibrationState:
         """
         analysis = self.level.analysis
         image_idx = self.image_idx
-        analysis.update_state(
-            self.images[image_idx].date, self.experiment.pressure_temperature_protocol
-        )
+        analysis.update_state(self.images[image_idx].date)
         key = (self.level.factor, image_idx, self._parameter_key())
         if self._analyzed is None or self._analyzed["key"] != key:
             pH = analysis.call_pH_analysis(self.color_interpretation_of(image_idx))
@@ -768,7 +766,7 @@ class CalibrationState:
             color_interpretation = self.color_interpretation_of(idx)
 
             # Update thermodynamic state
-            analysis.update_state(img.date, experiment.pressure_temperature_protocol)
+            analysis.update_state(img.date)
 
             # Signal analysis
             pH = analysis.call_pH_analysis(color_interpretation)
