@@ -10,9 +10,6 @@ import numpy as np
 import pytest
 
 import darsia
-from darsia.presets.workflows.heterogeneous_color_to_mass_analysis import (
-    HeterogeneousColorToMassAnalysis,
-)
 from darsia.presets.workflows.rig import Rig
 
 START = datetime(2026, 1, 1, 12, 0, 0)
@@ -37,7 +34,6 @@ def experiment() -> SimpleNamespace:
         get_datetime=lambda path: PROTOCOL_DATE,
         experiment_start=START,
         injection_protocol=None,
-        pressure_temperature_protocol=None,
     )
 
 
@@ -124,13 +120,3 @@ def test_native_keeps_the_type_of_the_corrections(
     source = image_file.read_bytes() if as_bytes else image_file
     image = rig(with_experiment=False).read(source, native=True)
     assert image.img.dtype == np.uint8
-
-
-def test_fluid_state_needs_the_date_of_the_image() -> None:
-    update_state = HeterogeneousColorToMassAnalysis.update_state
-    # Without a pressure and temperature protocol, nothing to do
-    update_state(SimpleNamespace(pressure_temperature_protocol=None), None)
-    # A protocol that changes over time needs the date
-    protocol = SimpleNamespace(is_constant=False)
-    with pytest.raises(ValueError, match="no date"):
-        update_state(SimpleNamespace(pressure_temperature_protocol=protocol), None)

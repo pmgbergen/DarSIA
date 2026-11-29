@@ -424,6 +424,28 @@ class PressureTemperatureProtocolConfig:
         },
     )
     """Constant temperature in Celsius (pressure_temperature_mode='constant' only)."""
+    pressure_gradient_bar: float = field(
+        default=0.0,
+        metadata={
+            "name": "Pressure gradient (bar/m)",
+            "help": "Pressure gradient of the whole run, in bar per meter of height.",
+            "depends_on": {"field": "pressure_temperature_mode", "value": "constant"},
+            "group": "Experimental conditions",
+        },
+    )
+    """Constant pressure gradient in bar per meter of height
+    (pressure_temperature_mode='constant' only)."""
+    temperature_gradient_celsius: float = field(
+        default=0.0,
+        metadata={
+            "name": "Temperature gradient (C/m)",
+            "help": "Temperature gradient of the whole run, in Celsius per meter of height.",
+            "depends_on": {"field": "pressure_temperature_mode", "value": "constant"},
+            "group": "Experimental conditions",
+        },
+    )
+    """Constant temperature gradient in Celsius per meter of height
+    (pressure_temperature_mode='constant' only)."""
 
     def load_pressure_temperature(self, sec: dict) -> None:
         """Read the pressure/temperature keys from a flat [protocols] section."""
@@ -449,6 +471,10 @@ class PressureTemperatureProtocolConfig:
 
         self.pressure_bar = float(sec.get("pressure_bar", 1.013))
         self.temperature_celsius = float(sec.get("temperature_celsius", 20.0))
+        self.pressure_gradient_bar = float(sec.get("pressure_gradient_bar", 0.0))
+        self.temperature_gradient_celsius = float(
+            sec.get("temperature_gradient_celsius", 0.0)
+        )
 
 
 @dataclass

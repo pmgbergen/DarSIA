@@ -91,7 +91,7 @@ def _fake_analysis(shape, functions, flash, has_gas, calls, states, reducible):
         fluid_model=SimpleNamespace(density_gas=2.0, aqueous_capacity=1.5),
         expert_knowledge_adapter=None,
         contour_smoother=None,
-        update_state=lambda date, protocol=None: states.append(date),
+        update_state=lambda date: states.append(date),
         supports_reduction=reducible,
         reduced=reduced,
     )
@@ -119,7 +119,7 @@ def _make_state(
             darsia.Image(np.full((*SHAPE, 3), 0.25 * (i + 1)), **META)
             for i in range(num_images)
         ]
-    experiment = SimpleNamespace(pressure_temperature_protocol=None)
+    experiment = SimpleNamespace()
     state = CalibrationState(
         analysis, images, experiment, resolution_level=resolution_level, stored=stored
     )

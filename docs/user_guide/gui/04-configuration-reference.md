@@ -182,7 +182,9 @@ The pressure-temperature protocol is used for **every** fluid: densities (and, f
 CO₂, solubility) depend on pressure and temperature, including their gradients over
 the rig height (hydrostatic pressure, temperature gradient). In the mode `"constant"`
 (the default), `pressure_bar` and `temperature_celsius` are the state of the whole
-run, without gradients; no file of yours is needed. In the mode `"Load from CSV"`,
+run, with the optional gradients `pressure_gradient_bar` (bar per meter of height)
+and `temperature_gradient_celsius` (Celsius per meter of height), both 0 by
+default; no file of yours is needed. In the mode `"Load from CSV"`,
 `pressure_temperature` is a CSV (or `["<file>.xlsx", "Sheet1"]`) with the columns
 `datetime`, `pressure_bar`, `temperature_celsius`, `pressure_gradient_bar` and
 `temperature_gradient_celsius`, interpolated in time.

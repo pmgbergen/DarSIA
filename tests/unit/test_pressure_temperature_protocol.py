@@ -6,7 +6,6 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -14,9 +13,6 @@ from PIL import Image
 
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
-from darsia.presets.workflows.heterogeneous_color_to_mass_analysis import (
-    HeterogeneousColorToMassAnalysis,
-)
 from darsia.presets.workflows.results_folder import (
     PRESSURE_TEMPERATURE,
     _has_configured_protocol_files,
@@ -55,22 +51,19 @@ def test_protocol_of_one_row_is_constant(tmp_path: Path) -> None:
     )
     assert protocol.is_constant
     for date in [None, START - timedelta(days=1), START + timedelta(days=100)]:
-        assert protocol.get_state(date) == darsia.ThermodynamicState(1.2, 22.0)
-        assert protocol.get_gradient(date) == darsia.ThermodynamicState(0.1, 0.2)
+        assert protocol.state(date).key == (1.2, 22.0, 0.1, 0.2)
 
 
 def test_protocol_is_interpolated_and_needs_a_date(tmp_path: Path) -> None:
     protocol = darsia.PressureTemperatureProtocol(_two_rows(tmp_path / "pt.csv"))
 
     assert not protocol.is_constant
-    assert protocol.get_state(START + timedelta(hours=1)) == darsia.ThermodynamicState(
-        1.5, 25.0
-    )
-    assert protocol.get_gradient(START) == darsia.ThermodynamicState(0.1, 0.2)
+    assert protocol.state(START + timedelta(hours=1)).key == (1.5, 25.0, 0.1, 0.2)
+    # Before the first and after the last row, the values of that row
+    assert protocol.state(START - timedelta(hours=1)).key == (1.0, 20.0, 0.1, 0.2)
+    assert protocol.state(START + timedelta(hours=3)).key == (2.0, 30.0, 0.1, 0.2)
     with pytest.raises(ValueError, match="needs a date"):
-        protocol.get_state()
-    with pytest.raises(ValueError, match="needs a date"):
-        protocol.get_gradient()
+        protocol.state()
 
 
 def _config(tmp_path: Path, protocols: str) -> Path:
@@ -127,8 +120,18 @@ pressure_temperature = "{user_file.as_posix()}"
     assert protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE).exists()
     protocol = _protocol(path)
     assert protocol.is_constant
-    assert protocol.get_state() == darsia.ThermodynamicState(1.5, 25.0)
-    assert protocol.get_gradient() == darsia.ThermodynamicState(0.0, 0.0)
+    assert protocol.state().key == (1.5, 25.0, 0.0, 0.0)
+
+
+def test_constant_mode_stores_the_gradients_of_the_config(tmp_path: Path) -> None:
+    path = _config(
+        tmp_path,
+        """pressure_gradient_bar = 0.01
+temperature_gradient_celsius = -1.0
+""",
+    )
+    setup_imaging_protocol(path)
+    assert _protocol(path).state().key == (1.013, 20.0, 0.01, -1.0)
 
 
 def test_load_from_csv_mode_stores_the_file_of_the_user(tmp_path: Path) -> None:
@@ -145,9 +148,7 @@ pressure_temperature = "{user_file.as_posix()}"
     user_file.unlink()
     protocol = _protocol(path)
     assert not protocol.is_constant
-    assert protocol.get_state(START + timedelta(hours=1)) == darsia.ThermodynamicState(
-        1.5, 25.0
-    )
+    assert protocol.state(START + timedelta(hours=1)).key == (1.5, 25.0, 0.1, 0.2)
 
 
 def test_stored_protocol_is_rewritten_by_the_setup(tmp_path: Path) -> None:
@@ -157,7 +158,7 @@ def test_stored_protocol_is_rewritten_by_the_setup(tmp_path: Path) -> None:
         path.read_text(encoding="utf-8").replace("1.5", "2.5"), encoding="utf-8"
     )
     setup_imaging_protocol(path, force=True)
-    assert _protocol(path).get_state() == darsia.ThermodynamicState(2.5, 20.0)
+    assert _protocol(path).state().key == (2.5, 20.0, 0.0, 0.0)
 
 
 def test_load_from_csv_mode_needs_the_file(tmp_path: Path) -> None:
@@ -184,22 +185,3 @@ def test_protocol_status_follows_the_stored_protocol(tmp_path: Path) -> None:
     stored.parent.mkdir(parents=True)
     stored.touch()
     assert _has_configured_protocol_files(merged)
-
-
-def test_fluid_state_of_a_constant_protocol_needs_no_date(tmp_path: Path) -> None:
-    states: list[dict] = []
-    analysis = SimpleNamespace(
-        pressure_temperature_protocol=darsia.PressureTemperatureProtocol(
-            _write_protocol(tmp_path / "pt.csv", [(START, 1.5, 25.0)])
-        ),
-        fluid_model=SimpleNamespace(update_state=lambda **state: states.append(state)),
-    )
-    HeterogeneousColorToMassAnalysis.update_state(analysis, None)
-    assert states == [
-        {
-            "atmospheric_pressure": 1.5,
-            "atmospheric_temperature": 25.0,
-            "atmospheric_pressure_gradient": 0.1,
-            "atmospheric_temperature_gradient": 0.2,
-        }
-    ]
