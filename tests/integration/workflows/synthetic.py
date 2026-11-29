@@ -8,7 +8,8 @@ colour. Static dark grains, as in real sand, are the same in every image; a litt
 Gaussian noise differs per image.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
-images (PNG, lossless), the coloured segmentation, the protocols, the depth measurements,
+images (PNG, lossless), the coloured segmentation, the imaging and injection protocols
+(constant pressure and temperature in the config), the depth measurements,
 the facies properties and the config TOML. The ground truth (layers, grains, gas and
 aqueous masks per image) is returned for the assertions of the tests.
 """
@@ -219,12 +220,6 @@ def make_synthetic_experiment(
         "id,location_x,location_y,start,end,rate_g/min\n"
         f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},0.1\n"
     )
-    pressure_temperature = meta / "pressure_temperature.csv"
-    pressure_temperature.write_text(
-        "datetime,pressure_bar,temperature_celsius,pressure_gradient_bar,"
-        "temperature_gradient_celsius\n"
-        f"{START.strftime(stamp)},1.013,20.0,0.0,0.0\n"
-    )
 
     # Rig metadata: constant depth, facies properties.
     rig_width, rig_height = 2.0, 1.0
@@ -287,8 +282,14 @@ step = "00:10:00"
 tol = "00:01:00"
 
 [protocols]
+imaging_mode = "Load from CSV"
+injection_mode = "Load from CSV"
 injection = "{_toml_path(injection)}"
-pressure_temperature = "{_toml_path(pressure_temperature)}"
+pressure_temperature_mode = "constant"
+pressure_bar = 1.013
+temperature_celsius = 20.0
+start_reference = "fixed"
+start_reference_fixed = "{START.isoformat()}"
 
 [protocols.imaging]
 "{images}" = "{_toml_path(imaging)}"
