@@ -462,21 +462,10 @@ def _has_configured_protocol_files(merged: dict[str, Any]) -> bool:
     return all(target.exists() for target in targets)
 
 
-def _has_configured_depth_measurements(merged: dict[str, Any]) -> bool:
-    """Whether the configured [depth].measurements file already exists on disk."""
-    depth = merged.get("depth")
-    if not isinstance(depth, dict):
-        return False
-    measurements = depth.get("measurements")
-    if not isinstance(measurements, str) or not measurements.strip():
-        return False
-    return Path(measurements).expanduser().exists()
-
-
 def _has_preprocessing_output(config_path: Path, actions: list[str]) -> bool:
     """Whether the preprocessing action(s) already produced their configured
-    output file(s). See _has_configured_protocol_files/_has_configured_depth_measurements
-    for why this checks actual file paths instead of a guessed subfolder.
+    output file(s). See _has_configured_protocol_files for why this checks actual
+    file paths instead of a guessed subfolder.
 
     "crop" has no single known output file (it writes crop corners straight
     into [corrections.curvature] in the config, not a separate artifact), so
@@ -489,8 +478,6 @@ def _has_preprocessing_output(config_path: Path, actions: list[str]) -> bool:
     checks = []
     if "protocols" in selected or "all" in selected:
         checks.append(_has_configured_protocol_files(merged))
-    if "depth measurements" in selected or "all" in selected:
-        checks.append(_has_configured_depth_measurements(merged))
 
     if not checks:
         return False

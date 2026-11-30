@@ -7,7 +7,7 @@ hand — the three are just different speeds of the same editor. Only the
 series-catalogue step is wizard-specific, and it writes plain config sections too.
 
 Scoped to preprocessing: it configures rig/corrections/depth values and can launch
-the preprocessing CLI (protocols, depth measurements, crop correction), but never
+the preprocessing CLI (protocols, crop correction), but never
 the remaining Setup routines (depth map, segmentation, facies, computed rig) —
 those stay in the flat Setup tab, run separately once preprocessing is done.
 """
@@ -138,13 +138,13 @@ STEPS = [
     ),
     (
         "depth",
-        "Depth measurements",
+        "Depth",
         "Where the sand is deep, and where it isn't — part of the rig's geometry.",
         (
-            "'constant' generates a uniform-depth CSV automatically from the value "
-            "below, in meters — right when the sand layer is (approximately) flat. "
-            "Choose 'Load from CSV' if you already have, or will hand-author, a real "
-            "scattered-point measurements CSV; it is then left untouched. Copied "
+            "'constant' gives a uniform depth, the value below in meters — right "
+            "when the sand layer is (approximately) flat. Choose 'Load from CSV' for "
+            "a file of scattered depth measurements, interpolated onto the rig. The "
+            "depth map itself is computed by the depth setup (Setup sidebar). Copied "
             "automatically if the series you picked provides it."
         ),
     ),
@@ -351,7 +351,6 @@ class PreprocessingWizardDialog(QDialog):
         self._piece_checkboxes: dict[str, QCheckBox] = {}
         self._built_pages: set[int] = set()
         self._run_protocols_checkbox: QCheckBox | None = None
-        self._run_depth_measurements_checkbox: QCheckBox | None = None
         self._catalogue = self._load_catalogue()
 
         # The wizard takes over the shared widget registry while it is open: flush
@@ -782,7 +781,7 @@ class PreprocessingWizardDialog(QDialog):
             str(protocols.get("pressure_temperature_mode", "constant")),
         )
         add(
-            "Depth measurements",
+            "Depth",
             str(config.get("depth", {}).get("measurements_mode", "Load from CSV")),
         )
 
@@ -801,15 +800,6 @@ class PreprocessingWizardDialog(QDialog):
         )
         self._run_protocols_checkbox.setChecked(True)
         run_layout.addWidget(self._run_protocols_checkbox)
-
-        self._run_depth_measurements_checkbox = QCheckBox("Generate depth measurements")
-        self._run_depth_measurements_checkbox.setToolTip(
-            "Runs depth-measurements setup with the mode chosen on the Depth "
-            "measurements step. No-op if that mode is 'Load from CSV'; you are asked "
-            "before an existing 'constant'-mode file is overwritten."
-        )
-        self._run_depth_measurements_checkbox.setChecked(True)
-        run_layout.addWidget(self._run_depth_measurements_checkbox)
         layout.addWidget(run_box)
 
         note = QLabel(
@@ -864,12 +854,10 @@ class PreprocessingWizardDialog(QDialog):
         actions = []
         if self._checked(self._run_protocols_checkbox):
             actions.append("protocol")
-        if self._checked(self._run_depth_measurements_checkbox):
-            actions.append("depth_measurements")
 
         config_file = self.main_window.config_file
         force = False
-        if config_file and ("protocol" in actions or "depth_measurements" in actions):
+        if config_file and "protocol" in actions:
             conflicts = self._collect_conflicts(actions, Path(config_file))
             if conflicts is None:
                 # A conflict check itself failed; already logged, stay open.
@@ -906,18 +894,6 @@ class PreprocessingWizardDialog(QDialog):
                 conflicts += preview_protocol_setup_conflicts([config_path])
             except Exception as exc:
                 self.main_window.print_log(f"Error checking protocol conflicts: {exc}")
-                return None
-        if "depth_measurements" in actions:
-            try:
-                from darsia.presets.workflows.setup.setup_depth import (
-                    preview_depth_measurements_conflict,
-                )
-
-                conflicts += preview_depth_measurements_conflict([config_path])
-            except Exception as exc:
-                self.main_window.print_log(
-                    f"Error checking depth-measurements conflicts: {exc}"
-                )
                 return None
         return conflicts
 
@@ -990,8 +966,6 @@ class PreprocessingWizardDialog(QDialog):
         ]
         if "protocol" in actions:
             argv.append("--protocol")
-        if "depth_measurements" in actions:
-            argv.append("--depth-measurements")
         if force:
             argv.append("--force")
 

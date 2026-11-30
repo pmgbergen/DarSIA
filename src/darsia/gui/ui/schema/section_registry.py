@@ -19,14 +19,10 @@ logger = logging.getLogger(__name__)
 # Composite entries: list of (action, checkbox_id) keys — union of those checkboxes'
 #   sections (in order, deduplicated)
 CHECKBOX_TO_SECTIONS = {
-    # Preprocessing leaf mappings — protocols, depth measurements, crop.
+    # Preprocessing leaf mappings — protocols, crop.
     ("preprocessing", "protocols"): (
         "darsia.presets.workflows.setup.setup_protocols",
         "setup_imaging_protocol",
-    ),
-    ("preprocessing", "depth_measurements"): (
-        "darsia.presets.workflows.setup.setup_depth",
-        "setup_depth_measurements",
     ),
     ("preprocessing", "crop"): (
         "darsia.presets.workflows.setup.setup_crop",
@@ -152,7 +148,6 @@ CHECKBOX_TO_SECTIONS = {
 TAB_VISIBILITY = {
     # Preprocessing
     ("preprocessing", "protocols"): ("data", "protocols"),
-    ("preprocessing", "depth_measurements"): ("depth", "options"),
     ("preprocessing", "crop"): ("rig", "corrections", "options"),
     # Setup > Full setup
     ("setup", "all"): (
