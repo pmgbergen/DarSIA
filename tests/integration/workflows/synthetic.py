@@ -9,8 +9,8 @@ Gaussian noise differs per image.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
 images (PNG, lossless), the coloured segmentation, the imaging and injection protocols
-(constant pressure and temperature in the config), the depth measurements,
-the facies properties and the config TOML. The ground truth (layers, grains, gas and
+(constant pressure, temperature and depth in the config), the facies properties and
+the config TOML. The ground truth (layers, grains, gas and
 aqueous masks per image) is returned for the assertions of the tests.
 """
 
@@ -221,17 +221,8 @@ def make_synthetic_experiment(
         f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},0.1\n"
     )
 
-    # Rig metadata: constant depth, facies properties.
+    # Rig metadata: facies properties (the depth is constant, in the config).
     rig_width, rig_height = 2.0, 1.0
-    depth = meta / "depth.csv"
-    depth.write_text(
-        "x,y,depth\n"
-        + "".join(
-            f"{x},{y},0.01\n"
-            for x in (0.0, rig_width / 2, rig_width)
-            for y in (0.0, rig_height / 2, rig_height)
-        )
-    )
     facies_props = meta / "facies.csv"
     facies_props.write_text("id,porosity,permeability\n1,0.44,1e-9\n2,0.30,1e-11\n")
 
@@ -300,7 +291,8 @@ width = {rig_width}
 height = {rig_height}
 {corrections}
 [depth]
-measurements = "{_toml_path(depth)}"
+measurements_mode = "constant"
+constant_depth = 0.01
 
 [labeling]
 colored_image = "{_toml_path(meta / "segmentation.png")}"

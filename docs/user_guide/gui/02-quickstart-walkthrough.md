@@ -61,7 +61,7 @@ Other Setup steps not screenshotted here but present in `sample_config.toml`:
 
 - **Facies** (`[facies]`, `[facies.0..2]`) — maps segmented sand-layer labels
   to named geological layers, used later by color-path calibration.
-- **Depth** (`[depth]`) — depth measurements CSV and target grid resolution
+- **Depth** (`[depth]`) — a constant depth, or a depth measurements CSV, and the resolution of the depth map
   for building the depth map.
 - **Corrections** (`[corrections]`) — the image-correction pipeline (type
   cast, drift, curvature/crop, patchwise illumination, resize); see
