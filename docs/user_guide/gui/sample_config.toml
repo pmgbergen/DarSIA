@@ -112,8 +112,9 @@ unite_labels = []
 props = "/path/to/experiment/facies.csv"
 
 [depth]
-measurements = "/path/to/experiment/depth_measurements.csv"
-target_resolution = [500, 1000]
+measurements_mode = "constant"  # or "Load from CSV" with measurements = "<file>.csv"
+constant_depth = 0.01           # meters
+# resolution = [20, 20]         # depth map resolution, 'Load from CSV' only
 
 [protocols]
 imaging_mode = "exif"
