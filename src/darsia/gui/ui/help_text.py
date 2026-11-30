@@ -1,7 +1,10 @@
 """Central registry of help text for sidebar items, organized by category."""
 
 HELP_TEXT_SETUP = {
-    "depth": "Analyze depth images to create depth maps from a baseline.",
+    "depth": (
+        "Create the depth map of the rig: a constant depth, or measurements "
+        "interpolated onto the rig."
+    ),
     "segmentation": "Segment colored images to identify fluid phases and interfaces.",
     "facies": "Define and configure geological layers (facies) for analysis.",
     "rig": "Initialize experimental rig geometry and hardware parameters.",
@@ -15,17 +18,13 @@ HELP_TEXT_SETUP = {
 
 HELP_TEXT_PREPROCESSING = {
     "protocols": "Configure imaging protocols, timing, and data collection schedules.",
-    "depth_measurements": (
-        "Generate a depth-measurements CSV from a constant value, or point to "
-        "one you authored yourself."
-    ),
     "crop": (
         "Interactively select the four corners of the FluidFlower region "
         "for crop correction using matplotlib point-picker."
     ),
     "all": (
-        "Generate protocol CSV files and depth measurements (not crop "
-        "correction, which is always interactive and opt-in)."
+        "Generate protocol CSV files (not crop correction, which is always "
+        "interactive and opt-in)."
     ),
     "show_plots": "Display visualization plots during preprocessing execution.",
 }

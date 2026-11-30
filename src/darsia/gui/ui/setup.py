@@ -1,6 +1,6 @@
 """Setup workflow tab for DarSIA GUI: depth map, segmentation, facies, rig.
 
-Preprocessing (protocols, depth measurements, crop correction) is a separate
+Preprocessing (protocols, crop correction) is a separate
 tab/category — see :mod:`darsia.gui.ui.preprocessing`.
 """
 
