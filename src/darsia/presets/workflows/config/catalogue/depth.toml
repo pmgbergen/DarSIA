@@ -4,9 +4,9 @@
 #
 # 'constant' presets model the sand layer as a uniform depth -- a deliberate
 # simplification for setups where the physical variation is small enough (or
-# not separately measured) that a flat approximation is good enough, and lets
-# the wizard/CLI auto-generate the measurements csv. 'Load from CSV' presets
-# instead point at a hand-authored, spatially-varying measurements file.
+# not separately measured) that a flat approximation is good enough; the depth
+# map is filled with it directly. 'Load from CSV' presets instead point at a
+# hand-authored, spatially-varying measurements file.
 
 [[depth_preset]]
 name = "B0xx family"

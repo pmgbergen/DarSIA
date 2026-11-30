@@ -24,7 +24,7 @@ python -m darsia.presets.workflows.user_interface_analysis \
 - Keep calibration and analysis sections in dedicated files when possible.
 
 ## Typical end-to-end sequence
-1. Preprocessing (`user_interface_preprocessing`): protocols, depth measurements, crop correction
+1. Preprocessing (`user_interface_preprocessing`): protocols, crop correction
 2. Setup (`user_interface_setup`)
 3. Calibration (`user_interface_calibration`)
 4. Analysis (`user_interface_analysis`)

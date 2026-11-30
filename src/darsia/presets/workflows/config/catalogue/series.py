@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 PIECE_LABELS = {
     "rig": "Rig geometry",
     "curvature": "Curvature correction (crop)",
-    "depth": "Depth measurements",
+    "depth": "Depth",
 }
 """Display labels for the pieces a series preset can provide, in apply order."""
 
