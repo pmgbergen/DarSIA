@@ -15,7 +15,7 @@ _SUPPORTED_MEASUREMENTS_MODES = {"constant", "Load from CSV"}
 
 @dataclass
 class DepthPreset:
-    """One named depth-measurement preset: a constant depth or a CSV reference.
+    """One named depth preset: a constant depth or a CSV reference.
 
     Mirrors the [depth] section schema (see config/depth.py's DepthConfig), so a
     preset's :meth:`to_dict` output can be written straight into a run's [depth]
@@ -26,13 +26,11 @@ class DepthPreset:
     description
         Human-readable summary shown in the setup wizard.
     measurements
-        Where the measurements csv lives (or should be generated), matching
-        [depth].measurements -- required there regardless of mode, since a
-        'constant' run still needs somewhere to write its generated grid.
-        Ignored when `bundled_measurements_file` is set.
+        The measurements csv, matching [depth].measurements ('Load from CSV'
+        only). Ignored when `bundled_measurements_file` is set.
     measurements_mode
-        'constant' (uniform depth via constant_depth, auto-generatable from the
-        wizard/CLI) or 'Load from CSV' (an existing, hand-authored file).
+        'constant' (uniform depth via constant_depth) or 'Load from CSV' (a
+        file of depth measurements).
     constant_depth
         Uniform depth in meters, used when measurements_mode == 'constant'.
     bundled_measurements_file
@@ -46,9 +44,7 @@ class DepthPreset:
     """
 
     description: str = ""
-    measurements: Path = field(
-        default_factory=lambda: Path("./data/depth_measurements.csv")
-    )
+    measurements: Path | None = None
     measurements_mode: str = "constant"
     constant_depth: float = 0.0
     bundled_measurements_file: str | None = None
@@ -57,9 +53,8 @@ class DepthPreset:
     def load(self, entry: dict) -> "DepthPreset":
         """Load one depth preset from its [[depth_preset]] entry dict."""
         self.description = str(entry.get("description", ""))
-        self.measurements = Path(
-            entry.get("measurements", "./data/depth_measurements.csv")
-        )
+        measurements = entry.get("measurements")
+        self.measurements = Path(measurements) if measurements else None
         self.measurements_mode = _normalize_mode(
             entry.get("measurements_mode", "constant"),
             _SUPPORTED_MEASUREMENTS_MODES,
@@ -75,17 +70,17 @@ class DepthPreset:
 
     def to_dict(self) -> dict:
         """Serialize to a TOML-ready [depth] section payload."""
-        measurements = (
-            catalogue_path(self.bundled_measurements_file)
-            if self.bundled_measurements_file
-            else self.measurements
-        )
-        section: dict = {
-            "measurements": measurements.as_posix(),
-            "measurements_mode": self.measurements_mode,
-        }
+        section: dict = {"measurements_mode": self.measurements_mode}
         if self.measurements_mode == "constant":
             section["constant_depth"] = self.constant_depth
+        else:
+            measurements = (
+                catalogue_path(self.bundled_measurements_file)
+                if self.bundled_measurements_file
+                else self.measurements
+            )
+            if measurements is not None:
+                section["measurements"] = measurements.as_posix()
         if self.resolution is not None:
             section["resolution"] = list(self.resolution)
         return section
