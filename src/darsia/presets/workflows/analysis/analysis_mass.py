@@ -297,7 +297,7 @@ def analysis_mass_from_context(
         try:
             img = fluidflower.read(path, native=True)
         except Exception as e:
-            logger.error(f"Failed to read image '{path}': {e}")
+            logger.error(f"Failed to read image '{path}': {e!r}", exc_info=True)
             continue
         # Extract color signal and assign mass
         mass_analysis_result = color_to_mass_analysis(img)
