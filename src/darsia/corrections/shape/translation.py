@@ -291,7 +291,14 @@ class TranslationEstimator:
                 roi_dst = roi_src
 
             # Only cover the case of compatible ROIs for now.
-            assert img_src[roi_src].shape == img_dst[roi_dst].shape
+            shape_src = img_src[roi_src].shape
+            shape_dst = img_dst[roi_dst].shape
+            if shape_src != shape_dst:
+                raise ValueError(
+                    f"The ROIs of the image {shape_src} and of the reference "
+                    f"{shape_dst} differ in shape (image {img_src.shape}, reference "
+                    f"{img_dst.shape})."
+                )
 
         # Only continue if images contain a sufficient amount of pixels.
         if min(img_src.shape[:2]) < 2:
