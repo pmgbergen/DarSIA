@@ -53,11 +53,23 @@ def load_images_with_cache(
         float (see ``Rig.read``), to hold many images with less memory. Only
         without caching: cached images are float, as other workflows expect them.
 
+    Images that cannot be read (e.g. the drift correction cannot align them with the
+    baseline) are skipped with a warning, as in the analysis workflows. If no image
+    can be read, the first error is raised again.
+
     Returns
     -------
-        Ordered list of loaded :class:`darsia.Image` objects.
+        Ordered list of loaded :class:`darsia.Image` objects, without the skipped
+        ones.
+
+    Raises
+    ------
+    Exception
+        The first read error, if every image failed.
     """
     images: list[darsia.Image] = []
+    skipped: list[str] = []
+    first_error: Exception | None = None
     resolved_paths = [path.resolve() for path in paths]
     if resolved_paths:
         try:
@@ -78,12 +90,27 @@ def load_images_with_cache(
                 relative = Path(resolved.name)
             cache_path = cache_dir / relative.with_suffix(".npz")
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            if cache_path.exists():
-                image = darsia.imread(cache_path)
+        try:
+            if use_cache and cache_dir is not None:
+                if cache_path.exists():
+                    image = darsia.imread(cache_path)
+                else:
+                    image = rig.read(p)
+                    image.save(cache_path)
             else:
-                image = rig.read(p)
-                image.save(cache_path)
-        else:
-            image = rig.read(p, native=native)
+                image = rig.read(p, native=native)
+        except Exception as e:
+            logger.warning(
+                f"Skipping image '{p}', it cannot be read: {e!r}", exc_info=True
+            )
+            skipped.append(p.name)
+            first_error = first_error or e
+            continue
         images.append(image)
+    if skipped:
+        if not images:
+            raise first_error
+        logger.warning(
+            f"Skipped {len(skipped)} of {len(paths)} images: {', '.join(skipped)}"
+        )
     return images
