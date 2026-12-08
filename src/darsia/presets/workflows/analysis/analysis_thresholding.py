@@ -247,7 +247,7 @@ def analysis_thresholding_from_context(
         try:
             img = fluidflower.read(path)
         except Exception as e:
-            logger.error(f"Failed to read image '{path}': {e}")
+            logger.error(f"Failed to read image '{path}': {e!r}", exc_info=True)
             continue
 
         # Perform color-to-mass analysis if any layer requires it, and cache results for

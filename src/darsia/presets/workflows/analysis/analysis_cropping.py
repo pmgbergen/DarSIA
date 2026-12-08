@@ -93,7 +93,7 @@ def analysis_cropping_from_context(
         try:
             img = fluidflower.read(path, native=True)
         except Exception as e:
-            logger.error(f"Failed to read image '{path}': {e}")
+            logger.error(f"Failed to read image '{path}': {e!r}", exc_info=True)
             continue
 
         # Convert image to darsia.OpticalImage

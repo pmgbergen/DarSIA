@@ -170,7 +170,7 @@ def analysis_volume_from_context(
         try:
             img = fluidflower.read(path, native=True)
         except Exception as e:
-            logger.error(f"Failed to read image '{path}': {e}")
+            logger.error(f"Failed to read image '{path}': {e!r}", exc_info=True)
             continue
 
         # Extract color signal and assign mass
