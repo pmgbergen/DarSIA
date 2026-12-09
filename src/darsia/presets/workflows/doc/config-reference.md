@@ -5,7 +5,8 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 ## Core sections
 - `[data]`: image folder(s), baseline image name, results folder, optional cache toggles.
 - `[rig]`: geometry metadata (`dim`, `width`, `height`, optional `path`).
-- `[corrections]`: type/resize/drift/curvature/color/relative_color/illumination settings.
+- `[corrections]`: type/resize/drift/curvature/color/relative_color/illumination settings
+  (illumination: see "Illumination corrections").
 - `[restoration]`: restoration steps (resize, volume averaging, TVD) in free order.
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
@@ -148,6 +149,64 @@ side = true
   `true` as the given method (`"kmeans"` if none); the GUI drops it when it loads the
   config. The other former keys (`mode`, flat `patches`, `num_clusters`,
   `sample_width`, ...) are errors.
+
+## Illumination corrections
+At most one of `[corrections.illumination]`, `[corrections.patchwise_illumination]`
+and `[corrections.color_statistics_illumination]` may be active; the rig setup stops
+with an error otherwise. They are fitted on the shape-corrected baseline in the rig
+setup and applied to every image after the shape corrections.
+
+```toml
+[corrections.color_statistics_illumination]
+regions = "facies"   # or "labels", "global"
+labels = [1, 2]      # region IDs to fit the light on; empty (default): all
+patches = [20, 20]
+min_pixels = 2000
+smoothing = 0.0      # in patches
+```
+- Idea: one region has one true colour, so its local median colour follows the light,
+  and the light does not depend on the region. The median colour of each region is
+  fitted per patch (`PatchedColorStatistics`, as the image porosity
+  `"color_statistics"`). Per colour channel, `log median_k(patch) = colour_k +
+  light(patch)` is fitted by weighted least squares (weights: pixels x median^2, the
+  inverse variance of the log median); patches shared by two regions tie their colours
+  together, so light differences across region boundaries are found too. The gain
+  `exp(-light)` has mean 1 (the overall brightness is kept) and is interpolated smoothly
+  in log space (cubic spline through the patch centres, linear beyond), so it stays
+  positive.
+- No optimisation and no porosity mask; the median is robust to grains as long as the
+  pore colour dominates a patch. Only the gain grid and the fit diagnostics are stored
+  (a few kB); applying it costs about 0.1 s per 35-Mpx image. Shown on an example
+  image: docs gallery, "Illumination correction from colour statistics"
+  (`examples/corrections/plot_illumination_correction.py`); the model, the fit and the
+  assumptions as formulas: Notes of `darsia.ColorStatisticsIlluminationCorrection`.
+- Diagnostics in the rig figures folder (`setup/rig/figures/`), also logged:
+  - `illumination_gain.jpg`: the gain (mean of R, G, B);
+  - `illumination_corrected_baseline.jpg`: the baseline times the gain;
+  - `illumination_light.jpg`: the fitted light per patch and channel (percent from
+    the mean) and the RMS residual per patch;
+  - `illumination_regions.csv`: per region the pixels, patches, colour under the mean
+    light (R, G, B) and RMS residual (percent). A large residual means the region is
+    not one colour (e.g. a colour checker inside a facies) or the light is not
+    multiplicative there (stray light).
+  - A warning if regions and patches fall into separate groups that share no patch:
+    their light levels relative to each other are then not determined.
+  With `show_plots`, the gain and the light/residual figure are shown.
+- `regions`: `"facies"` (default; the labels if there is no facies file) or
+  `"labels"`; `"global"` treats the whole image as one colour and only suits a uniform
+  rig. Facies tie layers of the same sand together, which fixes the light between them
+  directly. With labels, the light from one layer to the next is only fixed through
+  the patches on their boundaries, so a real colour trend inside a thick layer is read
+  as light (shown in the gallery example, section "Same sand, one region").
+- `labels`: the region IDs the light is fitted on. Leave out regions that are not sand
+  of one colour, e.g. the air, frame and colour checker above the sand (often region
+  0): they are clipped, black or many colours and give wrong gains near the edges. The
+  gain applies to the whole image. `patches`, `min_pixels`, `smoothing` as in
+  `[image_porosity.color_statistics]` (a patch counts for a region with at least
+  `min_pixels` of its pixels).
+- `[corrections.illumination]` (k-means colours of random squares, optimisation, one
+  scalar factor) and `[corrections.patchwise_illumination]` (mean colour per patch
+  against one global mean, which flattens facies contrast too) remain available.
 
 ## Restoration section
 The restoration acts on the signal, before the flash, and on the images of color
