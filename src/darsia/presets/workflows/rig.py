@@ -12,6 +12,7 @@ from warnings import warn
 import matplotlib.pyplot as plt
 import numpy as np
 import skimage
+from natsort import natsorted
 
 import darsia
 from darsia.presets.workflows.config.corrections import (
@@ -255,8 +256,8 @@ class Rig:
         self.shape_corrections = []
         self.color_corrections = []
 
-        shape_paths = sorted(folder.glob("shape_correction_*.npz"))
-        color_paths = sorted(folder.glob("color_correction_*.npz"))
+        shape_paths = natsorted(folder.glob("shape_correction_*.npz"))
+        color_paths = natsorted(folder.glob("color_correction_*.npz"))
         if shape_paths or color_paths:
             for correction_path in shape_paths:
                 correction = darsia.read_correction(correction_path)
@@ -281,7 +282,8 @@ class Rig:
             logger.info("Corrections loaded from split format.")
             return
 
-        for correction_path in sorted(folder.glob("correction_*.npz")):
+        # TODO: Remove the legacy mixed format after release v1.2.
+        for correction_path in natsorted(folder.glob("correction_*.npz")):
             correction = darsia.read_correction(correction_path)
             if self._is_shape_correction(correction):
                 self.shape_corrections.append(correction)
@@ -994,7 +996,16 @@ class Rig:
         if hasattr(self, "shape_corrected_baseline"):
             self.shape_corrected_baseline.save(folder / "shape_corrected_baseline.npz")
 
-        # Save split correction pipelines.
+        # Save split correction pipelines. Remove the files of an earlier save first:
+        # loading reads every correction file in the folder, so a stale one (e.g. a
+        # drift correction that is no longer active) would be applied again.
+        for pattern in (
+            "shape_correction_*.npz",
+            "color_correction_*.npz",
+            "correction_*.npz",  # TODO: Remove the legacy mixed format after release v1.2.
+        ):
+            for stale in folder.glob(pattern):
+                stale.unlink()
         for i, correction in enumerate(self.shape_corrections):
             correction_name = type(correction).__name__.lower()
             correction.save(folder / f"shape_correction_{i}_{correction_name}.npz")
