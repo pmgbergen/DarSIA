@@ -163,6 +163,11 @@ labels = [1, 2]      # region IDs to fit the light on; empty (default): all
 patches = [20, 20]
 min_pixels = 2000
 smoothing = 0.0      # in patches
+# Numerical options (optional; the defaults suit all usual rigs):
+min_median = 1e-3    # lower bound of the median colours (colours in [0, 1])
+max_sweeps = 10000   # maximum iterations of the fit of the light
+tolerance = 1e-7     # stop when the log light changes less per iteration
+coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
 ```
 - Idea: one region has one true colour, so its local median colour follows the light,
   and the light does not depend on the region. The median colour of each region is
@@ -204,6 +209,13 @@ smoothing = 0.0      # in patches
   gain applies to the whole image. `patches`, `min_pixels`, `smoothing` as in
   `[image_porosity.color_statistics]` (a patch counts for a region with at least
   `min_pixels` of its pixels).
+- Numerical options, all positive: `min_median` bounds the medians so their log is
+  finite (bounded medians get almost no weight). `max_sweeps` and `tolerance` control
+  the iterative fit of the light; regions linked only through few patches converge
+  slowly, and a warning is logged if `max_sweeps` does not suffice (then use fewer or
+  larger patches, or facies). The gain is evaluated on a raster of about
+  `coarse_width` columns and interpolated bilinearly to the image; keep it several
+  times the number of patches across. `coarse_width` is stored with the correction.
 - `[corrections.illumination]` (k-means colours of random squares, optimisation, one
   scalar factor) and `[corrections.patchwise_illumination]` (mean colour per patch
   against one global mean, which flattens facies contrast too) remain available.

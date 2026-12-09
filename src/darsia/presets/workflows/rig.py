@@ -925,7 +925,14 @@ class Rig:
                 f"in the {config.regions} (regions)."
             )
         correction = darsia.ColorStatisticsIlluminationCorrection().setup(
-            self.shape_corrected_baseline, regions, statistics, ids=config.labels
+            self.shape_corrected_baseline,
+            regions,
+            statistics,
+            ids=config.labels,
+            min_median=config.min_median,
+            max_sweeps=config.max_sweeps,
+            tolerance=config.tolerance,
+            coarse_width=config.coarse_width,
         )
         del regions
 
