@@ -47,6 +47,7 @@ Illumination correction
    IlluminationCorrection
    PatchwiseIlluminationCorrection
    DynamicIlluminationCorrection
+   ColorStatisticsIlluminationCorrection
 
 Colour balance
 ==============

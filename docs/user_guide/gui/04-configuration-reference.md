@@ -94,6 +94,21 @@ nw = 100
 eps = 1e-6
 ```
 
+**`[corrections.color_statistics_illumination]`** — flattens lighting from the
+baseline itself: per patch, the median colour of each region (label or facies) is
+measured; the colour of every region and the light of every patch are fitted together,
+which gives one smooth gain per colour channel. No extra images, and the facies keep
+their contrast. At most one illumination correction can be active. See the gallery
+example "Illumination correction from colour statistics".
+```toml
+[corrections.color_statistics_illumination]
+regions = "facies"   # or "labels"
+labels = [1, 2]      # fit on the sand only, not the air/frame above it
+patches = [20, 20]
+min_pixels = 2000
+smoothing = 0.0
+```
+
 **`[corrections.resize]`** — downscale for speed:
 ```toml
 [corrections.resize]
