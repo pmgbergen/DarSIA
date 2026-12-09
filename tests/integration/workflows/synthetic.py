@@ -5,7 +5,9 @@ interfaces: a blue sand on top, a dark blue seal, and the same blue sand below (
 2 facies). CO2 is injected below the seal; the injection images show a growing white gas
 cap under the seal and a yellow aqueous halo around it, mixed linearly with the sand
 colour. Static dark grains, as in real sand, are the same in every image; a little
-Gaussian noise differs per image.
+Gaussian noise differs per image. Optionally, the light is uneven: a smooth gain per
+colour channel (`ILLUMINATION`) multiplies every image, corrected by the illumination
+correction from colour statistics.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
 images (PNG, lossless), the coloured segmentation, the imaging and injection protocols
@@ -45,6 +47,20 @@ START = datetime(2026, 1, 1, 10, 0, 0)
 STEP = timedelta(minutes=10)
 """Time between images."""
 
+
+def illumination_gain(shape: tuple[int, int]) -> np.ndarray:
+    """Uneven light: a smooth gain per colour channel (H, W, 3), between 0.85 and 1.05.
+
+    Brighter to the right and (in green) to the bottom, differently per channel.
+    """
+    y, x = np.meshgrid(
+        np.linspace(0, 1, shape[0]), np.linspace(0, 1, shape[1]), indexing="ij"
+    )
+    return np.stack(
+        [0.85 + 0.20 * x, 0.88 + 0.12 * x + 0.05 * y, 0.90 + 0.10 * x], axis=-1
+    )
+
+
 # Pure colours of the coloured segmentation (see `darsia.label_image`).
 _SEGMENTATION_COLOURS = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
 
@@ -71,6 +87,8 @@ class SyntheticExperiment:
     """Aqueous halo per image (H, W), bool, without the gas cap."""
     size: tuple[float, float] = (1.0, 1.0)
     """Physical size (height, width) of the rig in metres."""
+    illumination: np.ndarray | None = None
+    """Gain of the uneven light (H, W, 3), if any (`illumination_gain`)."""
 
 
 def _interfaces(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
@@ -123,6 +141,7 @@ def make_synthetic_experiment(
     noise: float = 0.01,
     grain_fraction: float = 0.02,
     crop: bool = True,
+    illumination: bool = False,
 ) -> SyntheticExperiment:
     """Write a synthetic experiment to `folder`.
 
@@ -143,6 +162,9 @@ def make_synthetic_experiment(
     crop : bool
         Whether the config has a curvature crop of the full image (which sets the
         physical size); without it, the size comes from `[rig]` alone.
+    illumination : bool
+        Whether the light is uneven (`illumination_gain` multiplies every image) and the
+        config has an illumination correction from colour statistics.
 
     Returns
     -------
@@ -181,6 +203,7 @@ def make_synthetic_experiment(
         times=[],
         layers=layers,
         grains=grains,
+        illumination=illumination_gain(shape) if illumination else None,
     )
     for k in range(num_images + 1):
         image = background.copy()
@@ -196,6 +219,8 @@ def make_synthetic_experiment(
             image[aqueous] = (1 - AQUEOUS_CONCENTRATION) * image[
                 aqueous
             ] + AQUEOUS_CONCENTRATION * AQUEOUS
+        if experiment.illumination is not None:
+            image = image * experiment.illumination
         image = image + rng.normal(0, noise, image.shape)
         path = images_folder / f"image_{k:03d}.png"
         _write_png(path, image)
@@ -238,10 +263,21 @@ def make_synthetic_experiment(
     # Config.
     images = _toml_path(images_folder)
     last = f"00:{10 * num_images:02d}:00"
+    active = ["curvature"] + (["color_statistics_illumination"] if illumination else [])
+    active_toml = ", ".join(f'"{name}"' for name in active)
+    illumination_section = (
+        """
+[corrections.color_statistics_illumination]
+patches = [2, 4]
+min_pixels = 100
+"""
+        if illumination
+        else ""
+    )
     corrections = (
         f"""
 [corrections]
-active = ["curvature"]
+active = [{active_toml}]
 
 [corrections.curvature]
 active = ["crop"]
@@ -254,7 +290,7 @@ top_right = [0, {width - 1}]
 width = {rig_width}
 height = {rig_height}
 in_meters = true
-"""
+{illumination_section}"""
         if crop
         else ""
     )

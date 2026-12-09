@@ -16,6 +16,8 @@ from natsort import natsorted
 
 import darsia
 from darsia.presets.workflows.config.corrections import (
+    ILLUMINATION_SECTIONS,
+    ColorStatisticsIlluminationCorrectionConfig,
     CorrectionsConfig,
     IlluminationCorrectionConfig,
     PatchwiseIlluminationCorrectionConfig,
@@ -29,6 +31,7 @@ from darsia.presets.workflows.setup.illustrations import (
     save_photo_illustration,
     save_scalar_map_illustration,
 )
+from darsia.signals.color.statistics import ArmStatistics, PatchedColorStatistics
 
 if TYPE_CHECKING:
     from darsia.presets.workflows.config.roi_registry import RoiRegistry
@@ -179,6 +182,7 @@ class Rig:
                 darsia.RelativeColorCorrection,
                 darsia.IlluminationCorrection,
                 darsia.PatchwiseIlluminationCorrection,
+                darsia.ColorStatisticsIlluminationCorrection,
             ),
         )
 
@@ -453,7 +457,16 @@ class Rig:
         self.color_corrections = []
         """Color corrections initialized after labels are available."""
 
-        # 1) Illumination correction.
+        # 1) Illumination correction, at most one method.
+        illumination = [
+            name for name in ILLUMINATION_SECTIONS if getattr(corrections_config, name)
+        ]
+        if len(illumination) > 1:
+            raise ValueError(
+                "Only one illumination correction can be active, got "
+                + ", ".join(f"[corrections.{name}]" for name in illumination)
+                + "."
+            )
         if corrections_config.illumination:
             self.illumination_correction = self.setup_illumination_correction(
                 corrections_config.illumination,
@@ -465,12 +478,20 @@ class Rig:
 
         # 1b) patchwise illumination correction.
         if corrections_config.patchwise_illumination:
-            assert (
-                not corrections_config.illumination
-            ), "Can only use a single illumination correction method at a time."
             self.illumination_correction = self.setup_patchwise_illumination_correction(
                 corrections_config.patchwise_illumination,
                 show_plot=show_plot,
+            )
+            self.color_corrections.append(self.illumination_correction)
+
+        # 1c) illumination correction from colour statistics.
+        if corrections_config.color_statistics_illumination:
+            self.illumination_correction = (
+                self.setup_color_statistics_illumination_correction(
+                    corrections_config.color_statistics_illumination,
+                    log=log,
+                    show_plot=show_plot,
+                )
             )
             self.color_corrections.append(self.illumination_correction)
 
@@ -860,6 +881,92 @@ class Rig:
             show_images=show_plot,
         )
         return illumination_correction
+
+    def setup_color_statistics_illumination_correction(
+        self,
+        config: ColorStatisticsIlluminationCorrectionConfig,
+        log: Path | None = None,
+        show_plot: bool = False,
+    ) -> darsia.ColorStatisticsIlluminationCorrection:
+        """Setup and return the illumination correction from colour statistics.
+
+        The median colour of every region (`config.regions`) is fitted per patch of the
+        shape-corrected baseline; see `darsia.ColorStatisticsIlluminationCorrection`.
+
+        Parameters
+        ----------
+        config : ColorStatisticsIlluminationCorrectionConfig
+            `[corrections.color_statistics_illumination]`.
+        log : Path, optional
+            Folder for the illustrations and diagnostics: `illumination_gain.jpg`,
+            `illumination_corrected_baseline.jpg`, `illumination_light.jpg` (light and
+            residual per patch) and `illumination_regions.csv` (fitted colour and
+            residual per region).
+        show_plot : bool
+            Whether to show the gain and the light and residual per patch.
+
+        Returns
+        -------
+        darsia.ColorStatisticsIlluminationCorrection
+            The correction, set up.
+
+        """
+        statistics = PatchedColorStatistics(
+            ArmStatistics(),
+            patches=config.patches,
+            min_pixels=config.min_pixels,
+            smoothing=config.smoothing,
+        )
+        regions = self.regions(config.regions)
+        missing = [k for k in config.labels if k not in regions.img]
+        if missing:
+            raise ValueError(
+                f"[corrections.color_statistics_illumination] labels {missing} are not "
+                f"in the {config.regions} (regions)."
+            )
+        correction = darsia.ColorStatisticsIlluminationCorrection().setup(
+            self.shape_corrected_baseline, regions, statistics, ids=config.labels
+        )
+        del regions
+
+        # Illustrations from every n-th pixel.
+        shape = self.shape_corrected_baseline.img.shape
+        step = display_step(shape)
+        gain = correction.gain(
+            np.arange(0, shape[0], step), np.arange(0, shape[1], step)
+        )
+        if log:
+            save_scalar_map_illustration(
+                gain.mean(axis=-1),
+                log / "illumination_gain.jpg",
+                "Illumination gain (mean of R, G, B)",
+                "gain",
+            )
+            # The correction as applied to every image (full size, a copy).
+            corrected = correction(self.shape_corrected_baseline)
+            save_photo_illustration(
+                corrected.img,
+                log / "illumination_corrected_baseline.jpg",
+                "Illumination-corrected baseline",
+                step=step,
+            )
+            del corrected
+            correction.region_table().to_csv(
+                log / "illumination_regions.csv", index=False, float_format="%.5g"
+            )
+        if log or show_plot:
+            fit_figure = correction.fit_figure()
+            if log:
+                fit_figure.savefig(log / "illumination_light.jpg", dpi=200)
+            if not show_plot:
+                plt.close(fit_figure)
+        if show_plot:
+            plt.figure("Illumination gain")
+            plt.imshow(gain.mean(axis=-1))
+            plt.colorbar()
+            plt.title("Illumination gain (mean of R, G, B)")
+            plt.show()
+        return correction
 
     # ! ---- POROSITY ----
 
