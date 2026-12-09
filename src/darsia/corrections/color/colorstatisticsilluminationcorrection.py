@@ -1,0 +1,751 @@
+"""Illumination correction from patch-wise colour statistics.
+
+One region (facies, label) has one true colour everywhere, so the local median colour of
+a region follows the illumination; the illumination does not depend on the region. Per
+colour channel, the log of the median of region k in patch p is modelled as the colour
+of the region plus the light of the patch, ``log m_k(p) = a_k + l(p)``, and fitted by
+weighted least squares. Patches shared by two regions tie their colours together, so
+light differences between regions are found as well as within them. The correction
+multiplies every image by the gain ``exp(-l)``, normalised to mean 1 over the pixels.
+The model, the fit and the assumptions are written out in the Notes of
+`ColorStatisticsIlluminationCorrection`.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import skimage
+from matplotlib.figure import Figure
+
+import darsia
+from darsia.signals.color.statistics.patched import (
+    PatchedColorStatistics,
+    _smooth_grid,
+    _SmoothField,
+)
+
+try:
+    from numba import njit, prange
+
+    NUMBA_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    NUMBA_AVAILABLE = False
+
+logger = logging.getLogger(__name__)
+
+MIN_MEDIAN = 1e-3
+"""Lower bound of median colour values in a gain (avoids dividing by black)."""
+COARSE_WIDTH = 1000
+"""Approximate width of the raster the gain is evaluated on before upsampling."""
+MAX_SWEEPS = 10_000
+"""Maximum sweeps of the alternating least squares of the light."""
+TOLERANCE = 1e-7
+"""Change of the log light (relative gain) below which the sweeps stop."""
+PANEL_WIDTH = 6.0
+"""Width (inches) of one map in the diagnostic figures; the height follows the image."""
+TITLE_SPACE = 0.6
+"""Height (inches) added per row of maps for the panel title."""
+
+
+def fit_light(
+    log_medians: np.ndarray, weights: np.ndarray, pixels: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Weighted least squares of ``log m_k(p) = a_k + l(p)``, per colour channel.
+
+    Alternating means (block coordinate descent of the convex quadratic): the colour of
+    a region is the weighted mean of ``log m_k(p) - l(p)`` over its patches, the light
+    of a patch the weighted mean of ``log m_k(p) - a_k`` over its regions. The light has
+    mean 0 over the pixels, which fixes the free constant (the overall brightness is
+    kept). With regions and patches in several unconnected groups, the levels of the
+    groups relative to each other are not determined (see `count_components`).
+
+    Parameters
+    ----------
+    log_medians : np.ndarray
+        Log median colours (K, 3, R, C) of K regions per patch.
+    weights : np.ndarray
+        Weights (K, 3, R, C), 0 where a region has no own fit in a patch.
+    pixels : np.ndarray
+        Pixels (R, C) of the fitted regions per patch, for the mean of the light.
+
+    Returns
+    -------
+    np.ndarray
+        Log light (3, R, C); 0 in patches without weight.
+    np.ndarray
+        Log colours (K, 3) of the regions.
+    int
+        Sweeps used.
+
+    """
+    patch_weight = weights.sum(axis=0)
+    region_weight = np.maximum(weights.sum(axis=(2, 3)), 1e-300)
+    covered = patch_weight > 0
+    safe_patch_weight = np.maximum(patch_weight, 1e-300)
+    weighted = weights * log_medians
+    light = np.zeros(log_medians.shape[1:])
+    colour = np.zeros(log_medians.shape[:2])
+    for sweep in range(1, MAX_SWEEPS + 1):
+        colour = (weighted - weights * light).sum(axis=(2, 3)) / region_weight
+        new = (weighted - weights * colour[..., None, None]).sum(axis=0)
+        new = np.where(covered, new / safe_patch_weight, 0.0)
+        # Gauge: mean 0 over the pixels, per channel.
+        mean = (new * pixels).sum(axis=(1, 2)) / max(pixels.sum(), 1e-300)
+        new = np.where(covered, new - mean[:, None, None], 0.0)
+        change = np.max(np.abs(new - light))
+        light = new
+        if change < TOLERANCE:
+            break
+    return light, colour, sweep
+
+
+def fit_residuals(
+    log_medians: np.ndarray,
+    weights: np.ndarray,
+    light: np.ndarray,
+    colour: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Weighted RMS of the residuals ``log m_k(p) - a_k - l(p)`` of `fit_light`.
+
+    A residual is a relative deviation of a median from the model (0.05: about 5 %).
+    Large residuals of a region mean that it does not have one colour, or that the
+    light is not multiplicative there.
+
+    Parameters
+    ----------
+    log_medians, weights : np.ndarray
+        As in `fit_light`, (K, 3, R, C).
+    light : np.ndarray
+        Log light (3, R, C) from `fit_light`.
+    colour : np.ndarray
+        Log colours (K, 3) from `fit_light`.
+
+    Returns
+    -------
+    np.ndarray
+        RMS per region (K,), over its channels and patches.
+    np.ndarray
+        RMS per patch (R, C), over its regions and channels; NaN without weight.
+
+    """
+    squares = weights * (log_medians - colour[..., None, None] - light[None]) ** 2
+    region_weight = weights.sum(axis=(1, 2, 3))
+    patch_weight = weights.sum(axis=(0, 1))
+    per_region = np.sqrt(
+        squares.sum(axis=(1, 2, 3)) / np.maximum(region_weight, 1e-300)
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        per_patch = np.where(
+            patch_weight > 0, np.sqrt(squares.sum(axis=(0, 1)) / patch_weight), np.nan
+        )
+    return per_region, per_patch
+
+
+def count_components(weights: np.ndarray) -> int:
+    """Connected parts of the graph of regions and patches that fix the light.
+
+    A region and a patch are linked where the region has an own fit in the patch. On
+    each connected part, the light is fixed up to one constant; the gauge (mean light
+    0) fixes only one constant in total, so with more than one part the light levels
+    of the parts relative to each other are not determined by the data.
+
+    Parameters
+    ----------
+    weights : np.ndarray
+        Weights (K, 3, R, C) as in `fit_light`.
+
+    Returns
+    -------
+    int
+        Number of connected parts that contain at least one region.
+
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    links = weights.sum(axis=1).reshape(weights.shape[0], -1) > 0
+    num_regions, num_patches = links.shape
+    region, patch = np.nonzero(links)
+    graph = csr_matrix(
+        (np.ones(region.size), (region, num_regions + patch)),
+        shape=(num_regions + num_patches,) * 2,
+    )
+    _, component = connected_components(graph, directed=False)
+    return int(np.unique(component[:num_regions]).size)
+
+
+# TODO: Move to darsia.utils.augmented_plotting (public) once a second user appears;
+# then pass arrays and titles instead of dicts, and draw at the patch centres
+# (pcolormesh), exact also for patches of unequal size.
+def _patch_maps_figure(
+    panels: list[dict], shape: tuple[int, ...], title: str, cols: int = 2
+) -> Figure:
+    """Figure of maps on a grid of patches, each stretched over the image.
+
+    Parameters
+    ----------
+    panels : list[dict]
+        One dict per map with keys `data` (R, C), `title`, `label` (colour bar), and
+        optionally `cmap`, `vmin`, `vmax`. NaN is drawn blank.
+    shape : tuple[int, ...]
+        Shape of the image the patches cover (rows, cols, ...), for the aspect ratio.
+    title : str
+        Title of the figure.
+    cols : int
+        Panels per row.
+
+    Returns
+    -------
+    Figure
+        The figure (not shown, not closed).
+
+    """
+    rows = -(-len(panels) // cols)
+    height = PANEL_WIDTH * shape[0] / shape[1] + TITLE_SPACE
+    fig, axes = plt.subplots(
+        rows,
+        cols,
+        figsize=(PANEL_WIDTH * cols, height * rows),
+        squeeze=False,
+        layout="constrained",
+    )
+    extent = (0, shape[1], shape[0], 0)
+    for ax, panel in zip(axes.flat, panels):
+        image = ax.imshow(
+            panel["data"],
+            extent=extent,
+            interpolation="nearest",
+            cmap=panel.get("cmap", "viridis"),
+            vmin=panel.get("vmin"),
+            vmax=panel.get("vmax"),
+        )
+        fig.colorbar(image, ax=ax, shrink=0.9).set_label(panel["label"])
+        ax.set_title(panel["title"], fontsize=10)
+        ax.axis("off")
+    for ax in axes.flat[len(panels) :]:
+        ax.axis("off")
+    fig.suptitle(title)
+    return fig
+
+
+def _linear_weights(
+    num_out: int, num_in: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Neighbours and weight of linear upsampling from `num_in` to `num_out` cells.
+
+    Cell centres as in `cv2.resize`; positions beyond the outer centres take the outer
+    value. Returns the lower and upper neighbour (int64) and the weight of the upper one
+    (float32), each (num_out,).
+    """
+    u = np.clip((np.arange(num_out) + 0.5) * num_in / num_out - 0.5, 0, num_in - 1)
+    lower = np.minimum(u.astype(np.int64), num_in - 1)
+    upper = np.minimum(lower + 1, num_in - 1)
+    return lower, upper, (u - lower).astype(np.float32)
+
+
+if NUMBA_AVAILABLE:
+
+    @njit(parallel=True, cache=True)
+    def _multiply_bilinear(img, coarse, r0, r1, rw, c0, c1, cw):  # pragma: no cover
+        """Multiply `img` (H, W, C) in place by `coarse` upsampled bilinearly."""
+        height, width, channels = img.shape
+        for i in prange(height):
+            a, b, s = r0[i], r1[i], rw[i]
+            for j in range(width):
+                p, q, t = c0[j], c1[j], cw[j]
+                for k in range(channels):
+                    low = (1 - t) * coarse[a, p, k] + t * coarse[a, q, k]
+                    high = (1 - t) * coarse[b, p, k] + t * coarse[b, q, k]
+                    img[i, j, k] *= (1 - s) * low + s * high
+
+
+class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
+    r"""Multiplicative illumination correction per colour channel from colour statistics.
+
+    Setup (`setup`): `PatchedColorStatistics` fitted on a baseline gives the median colour
+    of every region per patch (patches with at least `min_pixels` of the region). The
+    light per patch and colour channel follows from `fit_light`, weighted by the inverse
+    variance of the log median (pixels x median^2: dark channels are noisier). Patches
+    without an own fit of any region take the light of their neighbours. The log gain is
+    interpolated smoothly (cubic spline through the patch centres, linear beyond the
+    outer centres, as the statistics), so the gain stays positive. The gain grid and
+    the diagnostics of the fit (colours, residuals, groups) are stored.
+
+    Correction (`correct_array`): the image times the gain, per colour channel, in blocks
+    of rows (bounded memory); the gain is upsampled from a raster of about
+    `COARSE_WIDTH` columns, evaluated once.
+
+    Notes
+    -----
+    Everything below holds per colour channel; the channel index is dropped.
+
+    **Data.** The baseline is divided into patches :math:`p`. For a region :math:`k`
+    (facies or label) let :math:`n_k(p)` be its number of pixels in patch :math:`p`,
+    :math:`P_k = \{p : n_k(p) \ge n_{\min}\}` its own patches (:math:`n_{\min}` =
+    `min_pixels`), and :math:`m_k(p)` the median of its pixel values in :math:`p`,
+    bounded below by `MIN_MEDIAN`. Only the medians of the colour statistics are used;
+    the arm parameters are computed but not used.
+
+    **Model.** A region has one true colour, the light multiplies it:
+    :math:`m_k(p) = \rho_k\, L(p)\, e^{\varepsilon_k(p)}`. With :math:`a_k = \log
+    \rho_k` and :math:`l(p) = \log L(p)`,
+
+    .. math::
+
+        \log m_k(p) = a_k + l(p) + \varepsilon_k(p), \qquad p \in P_k .
+
+    The log makes the model linear in the unknowns, weighs relative deviations equally
+    for dark and bright regions, and keeps the gain positive.
+
+    **Fit.** Weighted least squares with a gauge condition,
+
+    .. math::
+
+        \min_{a, l} \; J(a, l) = \sum_k \sum_{p \in P_k} w_k(p)
+        \bigl(\log m_k(p) - a_k - l(p)\bigr)^2
+        \quad \text{s.t.} \quad \sum_p N(p)\, l(p) = 0,
+
+    with :math:`N(p) = \sum_{k : p \in P_k} n_k(p)` and weights
+    :math:`w_k(p) = n_k(p)\, m_k(p)^2`. These are the inverse variances of the log
+    medians for pixel noise of equal size :math:`\sigma` in all regions and channels:
+    :math:`\operatorname{Var}(m) \propto \sigma^2 / n`, so
+    :math:`\operatorname{Var}(\log m) \approx \sigma^2 / (n\, m^2)`. The gauge fixes
+    the free constant: the pixel-weighted mean of :math:`l` is 0, so the overall
+    brightness is kept, and :math:`e^{a_k}` is the colour of region :math:`k` under the
+    mean light (`region_colours`).
+
+    `fit_light` solves the normal equations by alternating means (block coordinate
+    descent of the convex quadratic :math:`J`),
+
+    .. math::
+
+        a_k = \frac{\sum_{p \in P_k} w_k(p) \bigl(\log m_k(p) - l(p)\bigr)}
+                   {\sum_{p \in P_k} w_k(p)}, \qquad
+        l(p) = \frac{\sum_{k : p \in P_k} w_k(p) \bigl(\log m_k(p) - a_k\bigr)}
+                    {\sum_{k : p \in P_k} w_k(p)},
+
+    followed by a shift of :math:`l` to the gauge, until :math:`\max_p |\Delta l(p)| <`
+    `TOLERANCE` (at most `MAX_SWEEPS` sweeps). Convergence is slow when the regions are
+    linked through long chains of patches (thousands of sweeps on a layered rig; each
+    sweep is cheap).
+
+    **Identifiability.** Let :math:`G` be the bipartite graph of regions and patches
+    with an edge for :math:`p \in P_k`. :math:`J` vanishes for :math:`\varepsilon = 0`
+    exactly when :math:`a_k + l(p)` is constant along the edges, so on each connected
+    component of :math:`G` the data fix :math:`a` and :math:`l` up to one constant
+    (:math:`a_k \mapsto a_k + c`, :math:`l \mapsto l - c`). The gauge removes one
+    constant in total: with one component the fit is unique, with more the light levels
+    of the components relative to each other are not determined (`components`, a
+    warning). Within a region, the light between any two of its patches is fixed
+    directly, near or far; between regions only through patches they share. Layers of
+    the same material given as one region (facies) therefore fix the light between
+    them directly, separate layers (labels) only through chains of boundary patches,
+    in which a real colour trend inside a layer is read as light.
+
+    **Uncovered patches and interpolation.** Patches without an own fit of any region
+    take a smooth extension of :math:`l` from their neighbours. The gain at the patch
+    centres is :math:`g(p) = e^{-l(p)}`; :math:`\log g` is interpolated smoothly over
+    the image (cubic splines through the patch centres, continued linearly beyond the
+    outer centres), :math:`G(x) = \exp(\widetilde{\log g}(x)) > 0`.
+
+    **Correction.** :math:`I(x) \mapsto G(x)\, I(x)` for every image :math:`I`; the gain
+    is evaluated on a raster of about `COARSE_WIDTH` columns and upsampled bilinearly
+    (the gain is smooth, the difference is far below the image noise).
+
+    **Encoded colours.** With a power-law encoding :math:`v = u^{1/\gamma}` (sRGB away
+    from black), :math:`u = \rho L` gives :math:`v = \rho^{1/\gamma} L^{1/\gamma}`: still
+    a product of colour and light, and medians commute with the monotone encoding. So
+    the model holds for the encoded values as they are, with the light
+    :math:`L^{1/\gamma}`.
+
+    **Assumptions.** (A1) Each region has one true colour; the patch median represents
+    it (the pore colour dominates the patch). (A2) The light is multiplicative per
+    channel: no added light (stray light, reflections, the black level of the camera),
+    which lifts dark regions by an offset no gain removes. (A3) The light is the same for
+    all regions in a patch and varies slowly on the scale of the patches; there is no
+    smoothness term beyond the interpolation. (A4) Pixel noise of equal size in all
+    regions and channels (the weights). (A5) The graph :math:`G` is connected.
+
+    **Diagnostics.** `region_residuals` (:math:`\sqrt{\sum_p w \varepsilon^2 / \sum_p
+    w}` per region, over its patches and the channels) and `patch_residuals` (per patch,
+    over its regions and the channels) are relative deviations from the model: a large
+    value marks a region that is not one colour, or light that is not multiplicative
+    there (A1, A2). `region_table` lists the fit per region (pixels, patches, colour
+    :math:`e^{a_k}`, residual), `fit_figure` maps the light :math:`l` and the residual
+    per patch. In the workflows they are written to `illumination_regions.csv` and
+    `illumination_light.jpg` in the rig figures.
+    """
+
+    def __init__(self) -> None:
+        self.rows: np.ndarray | None = None
+        """Rows of the patch centres (pixels)."""
+        self.cols: np.ndarray | None = None
+        """Columns of the patch centres (pixels)."""
+        self.grid: np.ndarray | None = None
+        """Gain per colour channel at the patch centres (3, R, C)."""
+        self.shape: tuple[int, int] | None = None
+        """Shape (rows, cols) of the images the correction was set up for."""
+        # Diagnostics of the fit (setup only; stored, not needed to correct).
+        self.region_ids: np.ndarray | None = None
+        """IDs of the regions the light was fitted on (K,)."""
+        self.region_colours: np.ndarray | None = None
+        """Colour of each region under the mean light, ``exp(a_k)``, (K, 3)."""
+        self.region_pixels: np.ndarray | None = None
+        """Pixels of each region in its own patches (K,)."""
+        self.region_patches: np.ndarray | None = None
+        """Patches with an own fit of each region (K,)."""
+        self.region_residuals: np.ndarray | None = None
+        """RMS of the log residuals of each region (K,), see `fit_residuals`."""
+        self.patch_residuals: np.ndarray | None = None
+        """RMS of the log residuals per patch (R, C); NaN without an own fit."""
+        self.components: int | None = None
+        """Connected parts of the region-patch graph, see `count_components`."""
+        self._fields: list[_SmoothField] | None = None
+        self._coarse: np.ndarray | None = None
+
+    def setup(
+        self,
+        baseline: darsia.Image,
+        regions: darsia.Image,
+        statistics: PatchedColorStatistics,
+        ids: list[int] | None = None,
+    ) -> ColorStatisticsIlluminationCorrection:
+        """Fit the gain field on a baseline.
+
+        Parameters
+        ----------
+        baseline : darsia.Image
+            Colour image (shape-corrected baseline).
+        regions : darsia.Image
+            Regions (labels, facies or one global region) on the grid of the baseline.
+        statistics : PatchedColorStatistics
+            Statistics to fit (patches, minimum pixels, smoothing); fitted here.
+        ids : list[int], optional
+            Regions to fit the light on, e.g. the sand layers without the frame or the
+            air above the sand (default: all). The gain applies to the whole image.
+
+        Returns
+        -------
+        ColorStatisticsIlluminationCorrection
+            Self.
+
+        """
+        with darsia.timed("illumination: colour statistics fit"):
+            statistics.fit(baseline, regions)
+
+        with darsia.timed("illumination: light per patch"):
+            log_medians, weights, kept, region_pixels = [], [], [], []
+            pixels = np.zeros(statistics.patches)
+            for k, grid in statistics.grids.items():
+                if ids and k not in ids:
+                    continue
+                counts = statistics.counts[k]
+                own = np.where(counts >= statistics.min_pixels, counts, 0.0)
+                pixels += own
+                if own.sum() <= 0:
+                    # No patch with an own fit: no information on the illumination.
+                    logger.info(f"Illumination: region {k} has no patch of its own.")
+                    continue
+                median = np.maximum(grid[0:3], MIN_MEDIAN)
+                log_medians.append(np.log(median))
+                weights.append(own * median**2)
+                kept.append(int(k))
+                region_pixels.append(int(own.sum()))
+            if not log_medians:
+                raise ValueError(
+                    "No (chosen) region has a patch with enough pixels (min_pixels) for "
+                    "an illumination correction; use fewer patches or smaller "
+                    "min_pixels."
+                )
+            log_medians, weights = np.array(log_medians), np.array(weights)
+            light, colour, sweeps = fit_light(log_medians, weights, pixels)
+            region_residuals, self.patch_residuals = fit_residuals(
+                log_medians, weights, light, colour
+            )
+            self.components = count_components(weights)
+            covered = weights.sum(axis=(0, 1)) > 0
+            if not covered.all():
+                # Patches without an own fit of any region: from their neighbours.
+                light = _smooth_grid(light, covered.astype(float), 0.0)
+            self.grid = np.exp(-light)
+            self.region_ids = np.array(kept)
+            self.region_colours = np.exp(colour)
+            self.region_pixels = np.array(region_pixels)
+            self.region_patches = (weights.sum(axis=1) > 0).sum(axis=(1, 2))
+            self.region_residuals = region_residuals
+            logger.info(f"Illumination: light fitted in {sweeps} sweeps.")
+        self._log_diagnostics()
+
+        field = next(iter(statistics.fields.values()))[0]
+        self.rows = np.asarray(field.rows, dtype=float)
+        self.cols = np.asarray(field.cols, dtype=float)
+        self.shape = tuple(int(n) for n in baseline.img.shape[:2])
+        self._fields = None
+        self._coarse = None
+        logger.info(
+            "Illumination gain range per channel: "
+            + ", ".join(
+                f"{np.min(g):.3f}-{np.max(g):.3f}" for g in self.grid.reshape(3, -1)
+            )
+        )
+        return self
+
+    @property
+    def light(self) -> np.ndarray:
+        """Log light ``l(p)`` per colour channel at the patch centres (3, R, C).
+
+        Mean 0 over the pixels of the fitted regions; ``exp(l)`` is the light relative
+        to the mean (1.1: 10 % brighter), the gain its inverse.
+        """
+        if self.grid is None:
+            raise ValueError("The illumination correction is not set up.")
+        return -np.log(self.grid)
+
+    def _check_diagnostics(self) -> None:
+        if self.region_ids is None or self.patch_residuals is None:
+            raise ValueError(
+                "No diagnostics: the correction is not set up, or was saved without them."
+            )
+
+    def region_table(self) -> pd.DataFrame:
+        """Fit per region: pixels, patches, colour and RMS residual.
+
+        Returns
+        -------
+        pd.DataFrame
+            One row per fitted region, with the columns `region`, `pixels`, `patches`
+            (with an own fit), `colour_r`, `colour_g`, `colour_b` (colour under the
+            mean light, ``exp(a_k)``, encoded) and `residual_percent` (RMS residual).
+
+        """
+        self._check_diagnostics()
+        colours = np.asarray(self.region_colours)
+        return pd.DataFrame(
+            {
+                "region": self.region_ids,
+                "pixels": self.region_pixels,
+                "patches": self.region_patches,
+                "colour_r": colours[:, 0],
+                "colour_g": colours[:, 1],
+                "colour_b": colours[:, 2],
+                "residual_percent": 100 * np.asarray(self.region_residuals),
+            }
+        )
+
+    def fit_figure(self) -> Figure:
+        """Light per colour channel and RMS residual per patch.
+
+        Maps at patch resolution, stretched over the image: the light in percent from
+        the mean (symmetric colour scale) and the residual, blank in patches without
+        an own fit of a region.
+
+        Returns
+        -------
+        Figure
+            The figure (not shown, not closed).
+
+        """
+        self._check_diagnostics()
+        relative = 100 * (np.exp(self.light) - 1)
+        bound = max(float(np.max(np.abs(relative))), 1e-6)
+        panels = [
+            {
+                "data": channel,
+                "title": f"light, {name} (percent from the mean)",
+                "label": "%",
+                "cmap": "coolwarm",
+                "vmin": -bound,
+                "vmax": bound,
+            }
+            for name, channel in zip(("red", "green", "blue"), relative)
+        ]
+        panels.append(
+            {
+                "data": 100 * self.patch_residuals,
+                "title": "RMS residual per patch (blank: no region of its own)",
+                "label": "%",
+                "vmin": 0,
+            }
+        )
+        return _patch_maps_figure(
+            panels, self.shape, f"Illumination fit ({self.components} group(s))"
+        )
+
+    def _log_diagnostics(self) -> None:
+        """Log the fitted colours, residuals and light (one line per region)."""
+        logger.info(
+            "Illumination: region, pixels, patches, colour under the mean light "
+            "(R, G, B), RMS residual"
+        )
+        for k, n, p, c, r in zip(
+            self.region_ids,
+            self.region_pixels,
+            self.region_patches,
+            self.region_colours,
+            self.region_residuals,
+        ):
+            logger.info(
+                f"Illumination: region {k}: {n} px, {p} patches, colour "
+                f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), residual {100 * r:.1f} %"
+            )
+        relative = np.exp(self.light)
+        logger.info(
+            "Illumination: light relative to the mean per channel (R, G, B): "
+            + ", ".join(f"{np.min(x):.2f}-{np.max(x):.2f}" for x in relative)
+        )
+        if self.components > 1:
+            logger.warning(
+                f"Illumination: the regions and patches form {self.components} separate "
+                "groups (no patch is shared between them), so their light levels "
+                "relative to each other are not determined; use fewer or larger "
+                "patches, smaller min_pixels, or regions that meet in patches."
+            )
+
+    @property
+    def fields(self) -> list[_SmoothField]:
+        """Interpolated log gain per colour channel."""
+        if self._fields is None:
+            if self.grid is None:
+                raise ValueError("The illumination correction is not set up.")
+            self._fields = [
+                _SmoothField(self.rows, self.cols, np.log(g)) for g in self.grid
+            ]
+        return self._fields
+
+    def gain(self, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+        """Gain on the grid `rows` x `cols` (increasing pixel positions), (R, C, 3)."""
+        return np.exp(np.stack([field(rows, cols) for field in self.fields], axis=-1))
+
+    @property
+    def coarse(self) -> np.ndarray:
+        """Gain on a raster of about `COARSE_WIDTH` columns, (Hc, Wc, 3) float32.
+
+        The raster cells are centred as in `cv2.resize`, so that bilinear upsampling
+        lands on the pixel positions; the gain is smooth, so the upsampled gain equals
+        the spline up to far below the noise of an image.
+        """
+        if self._coarse is None:
+            height, width = self.shape
+            step = max(1, width // COARSE_WIDTH)
+            size = (max(1, round(height / step)), max(1, round(width / step)))
+            rows, cols = (
+                (np.arange(n) + 0.5) * (full / n) - 0.5
+                for n, full in zip(size, self.shape)
+            )
+            self._coarse = self.gain(rows, cols).astype(np.float32)
+        return self._coarse
+
+    def correct_array(
+        self, img: np.ndarray, block_pixels: int = 2_000_000
+    ) -> np.ndarray:
+        """Multiply an image by the gain, per colour channel.
+
+        The gain is upsampled bilinearly from `coarse`: in one compiled pass, or
+        without numba in blocks of rows.
+
+        Parameters
+        ----------
+        img : np.ndarray
+            Colour image (H, W, 3) on the grid of the setup; integers are converted to
+            float32 in [0, 1]. Floats are corrected in place.
+        block_pixels : int
+            Pixels per block of rows (bounds the memory).
+
+        Returns
+        -------
+        np.ndarray
+            Corrected image (floats, not clipped).
+
+        """
+        if img.ndim != 3 or img.shape[-1] != 3:
+            raise ValueError(f"Expected a colour image (H, W, 3), got {img.shape}.")
+        if tuple(img.shape[:2]) != self.shape:
+            raise ValueError(
+                f"Image shape {img.shape[:2]} differs from the shape {self.shape} of "
+                "the illumination correction."
+            )
+        if not np.issubdtype(img.dtype, np.floating):
+            img = skimage.img_as_float32(img)
+        coarse = self.coarse
+        height, width = self.shape
+        r0, r1, rw = _linear_weights(height, coarse.shape[0])
+        c0, c1, cw = _linear_weights(width, coarse.shape[1])
+        if NUMBA_AVAILABLE and img.flags.c_contiguous:
+            _multiply_bilinear(img, coarse.astype(img.dtype), r0, r1, rw, c0, c1, cw)
+            return img
+        cw = cw[None, :, None]
+        block = max(1, block_pixels // width)
+        for start in range(0, height, block):
+            stop = min(start + block, height)
+            s = rw[start:stop, None, None]
+            rows = (1 - s) * coarse[r0[start:stop]] + s * coarse[r1[start:stop]]
+            img[start:stop] *= (1 - cw) * rows[:, c0] + cw * rows[:, c1]
+        return img
+
+    _DIAGNOSTICS = (
+        "region_ids",
+        "region_colours",
+        "region_pixels",
+        "region_patches",
+        "region_residuals",
+        "patch_residuals",
+    )
+    """Diagnostic arrays stored with the gain (all small)."""
+
+    def save(self, path: Path) -> None:
+        """Save the gain grid and the diagnostics (a few kB) to a npz file.
+
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
+
+        """
+        if self.grid is None:
+            raise ValueError("The illumination correction is not set up.")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostics = {
+            name: getattr(self, name)
+            for name in self._DIAGNOSTICS
+            if getattr(self, name) is not None
+        }
+        if self.components is not None:
+            diagnostics["components"] = np.array(self.components)
+        np.savez(
+            path,
+            class_name=type(self).__name__,
+            rows=self.rows,
+            cols=self.cols,
+            grid=self.grid,
+            shape=np.array(self.shape),
+            **diagnostics,
+        )
+        logger.info(f"Illumination correction saved to {path}.")
+
+    def load(self, path: Path) -> None:
+        """Load the gain grid and the diagnostics (if stored) from a npz file.
+
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
+
+        """
+        data = np.load(path)
+        self.rows = data["rows"]
+        self.cols = data["cols"]
+        self.grid = data["grid"]
+        self.shape = tuple(int(n) for n in data["shape"])
+        for name in self._DIAGNOSTICS:
+            setattr(self, name, data[name] if name in data.files else None)
+        self.components = (
+            int(data["components"]) if "components" in data.files else None
+        )
+        self._fields = None
+        self._coarse = None

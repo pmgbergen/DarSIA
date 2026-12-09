@@ -6,6 +6,7 @@ import numpy as np
 
 from darsia import (
     ColorCorrection,
+    ColorStatisticsIlluminationCorrection,
     CurvatureCorrection,
     DriftCorrection,
     IlluminationCorrection,
@@ -22,6 +23,7 @@ AnyCorrection = (
     | IlluminationCorrection
     | RelativeColorCorrection
     | PatchwiseIlluminationCorrection
+    | ColorStatisticsIlluminationCorrection
     | ColorCorrection
     | ResizeCorrection
 )
