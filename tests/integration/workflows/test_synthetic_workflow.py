@@ -36,7 +36,7 @@ from darsia.presets.workflows.setup.setup_labeling import segment_colored_image
 from darsia.presets.workflows.setup.setup_rig import setup_rig
 from darsia.presets.workflows.user_interface_analysis import run_analysis
 
-from .synthetic import SyntheticExperiment, make_synthetic_experiment
+from .synthetic import SAND, SEAL, SyntheticExperiment, make_synthetic_experiment
 
 pytestmark = pytest.mark.workflow
 
@@ -48,17 +48,22 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
     return 1.0 if union == 0 else np.count_nonzero(a & b) / union
 
 
-@pytest.fixture(scope="module", params=["crop", "no_crop"])
+@pytest.fixture(scope="module", params=["crop", "no_crop", "illumination"])
 def experiment(request, tmp_path_factory) -> SyntheticExperiment:
     """The synthetic experiment (files and ground truth), with a curvature crop of the
-    full image, or without (the physical size then comes from `[rig]` alone)."""
+    full image, or without (the physical size then comes from `[rig]` alone), or with
+    uneven light and the illumination correction from colour statistics (with crop)."""
     keep = os.environ.get(KEEP)
     folder = (
         Path(keep) / request.param
         if keep
         else tmp_path_factory.mktemp(f"synthetic_{request.param}")
     )
-    return make_synthetic_experiment(folder, crop=request.param == "crop")
+    return make_synthetic_experiment(
+        folder,
+        crop=request.param != "no_crop",
+        illumination=request.param == "illumination",
+    )
 
 
 @pytest.fixture(scope="module")
@@ -137,6 +142,42 @@ def test_rig_round_trip(experiment, results):
         assert regions.img.shape == shape
     assert np.all(rig.regions("global").img == 0)
     assert rig.depth.img.shape == shape
+
+
+def test_illumination_correction(experiment, results):
+    """Uneven light is removed from the rig baseline, the facies contrast is kept.
+
+    The gain of the light varies by up to 20 % between the left and the right edge; after
+    the correction, the median colour of each layer is the same on both sides within
+    2 %, and the ratio of sand to seal colour is the painted one within 3 %.
+    """
+    if experiment.illumination is None:
+        pytest.skip("Even light.")
+    rig = Rig.load(results / "setup" / "rig")
+    assert any(
+        isinstance(c, darsia.ColorStatisticsIlluminationCorrection)
+        for c in rig.color_corrections
+    )
+    width = experiment.layers.shape[1]
+    left = np.zeros(experiment.layers.shape, dtype=bool)
+    right = left.copy()
+    left[:, : width // 4] = True
+    right[:, -width // 4 :] = True
+    clean = ~experiment.grains
+    raw = darsia.imread(experiment.images[0]).img
+    for layer in (0, 1, 2):
+        mask = (experiment.layers == layer) & clean
+        for image, tol in ((raw, None), (rig.baseline.img, 0.02)):
+            ratio = np.median(image[mask & left], axis=0) / np.median(
+                image[mask & right], axis=0
+            )
+            if tol is None:
+                assert np.all(ratio < 0.95), f"layer {layer}: light not uneven"
+            else:
+                assert ratio == pytest.approx(np.ones(3), abs=tol), f"layer {layer}"
+    sand = np.median(rig.baseline.img[(experiment.layers == 0) & clean], axis=0)
+    seal = np.median(rig.baseline.img[(experiment.layers == 1) & clean], axis=0)
+    assert sand / seal == pytest.approx(SAND / SEAL, rel=0.03)
 
 
 def test_image_porosity(experiment, results):

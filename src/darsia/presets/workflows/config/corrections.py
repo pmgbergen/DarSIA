@@ -1147,6 +1147,125 @@ class PatchwiseIlluminationCorrectionConfig:
         return self
 
 
+@dataclass
+class ColorStatisticsIlluminationCorrectionConfig:
+    """Illumination correction from colour statistics (median gain per colour channel).
+
+    The median colour of every region is fitted per patch of the shape-corrected
+    baseline; the colour of every region and the light of every patch are fitted
+    together, and the inverse light is one smooth gain per colour channel that
+    multiplies every image.
+
+    Config section (TOML)::
+
+        [corrections.color_statistics_illumination]
+        regions = "facies"   # or "labels", "global"
+        labels = [1, 2]      # region IDs to fit on; empty: all
+        patches = [20, 20]
+        min_pixels = 2000
+        smoothing = 0.0      # in patches
+
+    """
+
+    regions: RegionName = field(
+        default="facies",
+        metadata={
+            "name": "Regions",
+            "help": (
+                "Regions of one true colour each: 'facies' (groups of labels of one "
+                "sand type; default; the labels if there is no facies file), 'labels' "
+                "(segments) or 'global' (the whole image as one region, only for a "
+                "uniform rig). Facies tie layers of the same sand together, which "
+                "fixes the light between them; with labels, the light from layer to "
+                "layer is only fixed through patches on their boundaries."
+            ),
+            "options": list(get_args(RegionName)),
+        },
+    )
+    """Regions of one true colour each, one of `RegionName`."""
+    labels: list[int] = field(
+        default_factory=list,
+        metadata={
+            "name": "Labels",
+            "help": (
+                "IDs of the regions (see Regions) the light is fitted on, e.g. the sand "
+                "layers without the air, frame or colour checker above the sand; "
+                "empty: all. The gain applies to the whole image."
+            ),
+            "placeholder": "e.g., [1, 2]",
+        },
+    )
+    """IDs of the regions the light is fitted on; empty: all."""
+    patches: tuple[int, int] = field(
+        default=(20, 20),
+        metadata={
+            "name": "Patches",
+            "help": (
+                "Number of patches (rows, cols). The median colour per patch and region "
+                "follows the illumination; the gain is interpolated smoothly between "
+                "the patch centres."
+            ),
+        },
+    )
+    """Number of patches ``(rows, cols)``."""
+    min_pixels: int = field(
+        default=2000,
+        metadata={
+            "name": "Minimum pixels",
+            "help": (
+                "Pixels of a region a patch needs to count for the gain; patches with "
+                "fewer take the values of their neighbours."
+            ),
+        },
+    )
+    """Pixels of a region a patch needs to count for the gain."""
+    smoothing: float = field(
+        default=0.0,
+        metadata={
+            "name": "Smoothing (patches)",
+            "help": (
+                "Gaussian smoothing of the patch medians, in patches, against noisy "
+                "patches. 0 (default): the gain passes through the patch values."
+            ),
+        },
+    )
+    """Gaussian standard deviation on the patch grid, in patches."""
+
+    def load(self, sec: dict) -> "ColorStatisticsIlluminationCorrectionConfig":
+        """Populate from the TOML table.
+
+        Parameters
+        ----------
+        sec : dict
+            The table `[corrections.color_statistics_illumination]`.
+
+        Returns
+        -------
+        ColorStatisticsIlluminationCorrectionConfig
+            Self.
+
+        Raises
+        ------
+        ValueError
+            For unknown regions, invalid patches or negative smoothing.
+
+        """
+        context = "[corrections.color_statistics_illumination]"
+        self.regions = load_choice(sec, "regions", self.regions, RegionName, context)
+        self.labels = [int(k) for k in sec.get("labels", self.labels)]
+        patches = sec.get("patches", list(self.patches))
+        if len(patches) != 2 or min(int(p) for p in patches) < 1:
+            raise ValueError(
+                f"{context} patches must be 2 positive integers, got {patches!r}"
+            )
+        self.patches = (int(patches[0]), int(patches[1]))
+        self.min_pixels = int(sec.get("min_pixels", self.min_pixels))
+        self.smoothing = float(sec.get("smoothing", self.smoothing))
+        if self.smoothing < 0:
+            raise ValueError(f"{context} smoothing must be >= 0, got {self.smoothing}")
+        return self
+
+
 _CORRECTION_CLASSES: dict[str, type] = {
     "type": TypeCorrectionConfig,
     "resize": ResizeConfig,
@@ -1156,7 +1275,15 @@ _CORRECTION_CLASSES: dict[str, type] = {
     "relative_color": RelativeColorCorrectionConfig,
     "illumination": IlluminationCorrectionConfig,
     "patchwise_illumination": PatchwiseIlluminationCorrectionConfig,
+    "color_statistics_illumination": ColorStatisticsIlluminationCorrectionConfig,
 }
+
+ILLUMINATION_SECTIONS = (
+    "illumination",
+    "patchwise_illumination",
+    "color_statistics_illumination",
+)
+"""Correction sections of which at most one may be active (illumination corrections)."""
 
 
 @dataclass
@@ -1193,6 +1320,9 @@ class CorrectionsConfig:
         PatchwiseIlluminationCorrectionConfig for patchwise
         illumination correction (default: None). Corrects illumination variations
         across the image using patchwise interpolation.
+    color_statistics_illumination
+        ColorStatisticsIlluminationCorrectionConfig (default: None): gain per colour
+        channel from the median colour of the regions per patch.
     """
 
     # Configuration objects for each correction type
@@ -1229,6 +1359,15 @@ class CorrectionsConfig:
         default=None,
         metadata={
             "name": "Patchwise illumination correction",
+            "active_list_key": "active",
+        },
+    )
+    color_statistics_illumination: (
+        ColorStatisticsIlluminationCorrectionConfig | None
+    ) = field(
+        default=None,
+        metadata={
+            "name": "Illumination correction (colour statistics)",
             "active_list_key": "active",
         },
     )
