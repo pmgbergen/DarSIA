@@ -21,9 +21,25 @@ def display_step(shape: tuple[int, ...]) -> int:
     return max(1, int(shape[1]) // DISPLAY_WIDTH)
 
 
-def save_photo_illustration(array: np.ndarray, path: Path, title: str) -> None:
-    """Store a JPG illustration of a photo (colors clipped to [0, 1] if float)."""
-    data = np.asarray(array)
+def save_photo_illustration(
+    array: np.ndarray, path: Path, title: str, step: int = 1
+) -> None:
+    """Store a JPG illustration of a photo (colors clipped to [0, 1] if float).
+
+    Parameters
+    ----------
+    array : np.ndarray
+        Photo (H, W, 3) or (H, W).
+    path : Path
+        JPG file.
+    title : str
+        Title of the figure.
+    step : int
+        Draw every `step`-th pixel (e.g. `display_step(array.shape)`); taken before
+        the clipping, so a full-size array is not copied.
+
+    """
+    data = np.asarray(array)[::step, ::step]
     if np.issubdtype(data.dtype, np.floating):
         data = np.clip(data, 0, 1)
     fig, ax = plt.subplots(figsize=(10, 5))
