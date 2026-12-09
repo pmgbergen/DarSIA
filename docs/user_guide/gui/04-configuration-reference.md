@@ -108,6 +108,10 @@ patches = [20, 20]
 min_pixels = 2000
 smoothing = 0.0
 ```
+The fields marked "(numerical)" — `min_median`, `max_sweeps`, `tolerance`,
+`coarse_width` — tune the fit and the interpolation of the gain; the defaults suit all
+usual rigs. If the log warns that the light did not converge, use fewer or larger
+patches, or facies, before raising `max_sweeps`.
 
 **`[corrections.resize]`** — downscale for speed:
 ```toml

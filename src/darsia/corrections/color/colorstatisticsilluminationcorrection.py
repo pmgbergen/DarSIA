@@ -39,13 +39,13 @@ except ImportError:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 MIN_MEDIAN = 1e-3
-"""Lower bound of median colour values in a gain (avoids dividing by black)."""
+"""Default lower bound of the median colours (colours in [0, 1]; finite log)."""
 COARSE_WIDTH = 1000
-"""Approximate width of the raster the gain is evaluated on before upsampling."""
+"""Default approximate width of the raster the gain is evaluated on before upsampling."""
 MAX_SWEEPS = 10_000
-"""Maximum sweeps of the alternating least squares of the light."""
+"""Default maximum sweeps of the alternating least squares of the light."""
 TOLERANCE = 1e-7
-"""Change of the log light (relative gain) below which the sweeps stop."""
+"""Default change of the log light (relative gain) below which the sweeps stop."""
 PANEL_WIDTH = 6.0
 """Width (inches) of one map in the diagnostic figures; the height follows the image."""
 TITLE_SPACE = 0.6
@@ -53,7 +53,11 @@ TITLE_SPACE = 0.6
 
 
 def fit_light(
-    log_medians: np.ndarray, weights: np.ndarray, pixels: np.ndarray
+    log_medians: np.ndarray,
+    weights: np.ndarray,
+    pixels: np.ndarray,
+    max_sweeps: int = MAX_SWEEPS,
+    tolerance: float = TOLERANCE,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Weighted least squares of ``log m_k(p) = a_k + l(p)``, per colour channel.
 
@@ -72,6 +76,10 @@ def fit_light(
         Weights (K, 3, R, C), 0 where a region has no own fit in a patch.
     pixels : np.ndarray
         Pixels (R, C) of the fitted regions per patch, for the mean of the light.
+    max_sweeps : int
+        Maximum sweeps; a warning is logged if they do not suffice.
+    tolerance : float
+        Largest change of the log light in a sweep below which the sweeps stop.
 
     Returns
     -------
@@ -90,7 +98,7 @@ def fit_light(
     weighted = weights * log_medians
     light = np.zeros(log_medians.shape[1:])
     colour = np.zeros(log_medians.shape[:2])
-    for sweep in range(1, MAX_SWEEPS + 1):
+    for sweep in range(1, max_sweeps + 1):
         colour = (weighted - weights * light).sum(axis=(2, 3)) / region_weight
         new = (weighted - weights * colour[..., None, None]).sum(axis=0)
         new = np.where(covered, new / safe_patch_weight, 0.0)
@@ -99,8 +107,15 @@ def fit_light(
         new = np.where(covered, new - mean[:, None, None], 0.0)
         change = np.max(np.abs(new - light))
         light = new
-        if change < TOLERANCE:
+        if change < tolerance:
             break
+    else:
+        logger.warning(
+            f"Illumination: the light did not converge in {sweep} sweeps (last change "
+            f"{change:.1e} of the log light). Regions linked only through few patches "
+            "are fitted slowly, and their light relative to each other may be off; use "
+            "fewer or larger patches, or facies instead of labels."
+        )
     return light, colour, sweep
 
 
@@ -278,7 +293,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     Correction (`correct_array`): the image times the gain, per colour channel, in blocks
     of rows (bounded memory); the gain is upsampled from a raster of about
-    `COARSE_WIDTH` columns, evaluated once.
+    `coarse_width` columns, evaluated once.
 
     Notes
     -----
@@ -288,7 +303,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     (facies or label) let :math:`n_k(p)` be its number of pixels in patch :math:`p`,
     :math:`P_k = \{p : n_k(p) \ge n_{\min}\}` its own patches (:math:`n_{\min}` =
     `min_pixels`), and :math:`m_k(p)` the median of its pixel values in :math:`p`,
-    bounded below by `MIN_MEDIAN`. Only the medians of the colour statistics are used;
+    bounded below by `min_median`. Only the medians of the colour statistics are used;
     the arm parameters are computed but not used.
 
     **Model.** A region has one true colour, the light multiplies it:
@@ -330,9 +345,12 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                     {\sum_{k : p \in P_k} w_k(p)},
 
     followed by a shift of :math:`l` to the gauge, until :math:`\max_p |\Delta l(p)| <`
-    `TOLERANCE` (at most `MAX_SWEEPS` sweeps). Convergence is slow when the regions are
-    linked through long chains of patches (thousands of sweeps on a layered rig; each
-    sweep is cheap).
+    `tolerance` (at most `max_sweeps` sweeps; a warning if they do not suffice).
+    Convergence is slow when the regions are linked through long chains of patches
+    (thousands of sweeps on a layered rig; each sweep is cheap). The step criterion
+    bounds the error only indirectly: with a contraction factor :math:`\rho` per
+    sweep, the remaining error is about :math:`\max_p |\Delta l(p)|\, \rho / (1 -
+    \rho)`, large when :math:`\rho` is close to 1 (regions linked by few patches).
 
     **Identifiability.** Let :math:`G` be the bipartite graph of regions and patches
     with an edge for :math:`p \in P_k`. :math:`J` vanishes for :math:`\varepsilon = 0`
@@ -354,8 +372,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     outer centres), :math:`G(x) = \exp(\widetilde{\log g}(x)) > 0`.
 
     **Correction.** :math:`I(x) \mapsto G(x)\, I(x)` for every image :math:`I`; the gain
-    is evaluated on a raster of about `COARSE_WIDTH` columns and upsampled bilinearly
-    (the gain is smooth, the difference is far below the image noise).
+    is evaluated on a raster of about `coarse_width` columns and upsampled bilinearly.
+    With raster step :math:`h` and patch size :math:`L` (pixels), the relative error is
+    about :math:`(h/L)^2/8`, far below the image noise unless the patches are only a few
+    raster cells wide.
 
     **Encoded colours.** With a power-law encoding :math:`v = u^{1/\gamma}` (sRGB away
     from black), :math:`u = \rho L` gives :math:`v = \rho^{1/\gamma} L^{1/\gamma}`: still
@@ -390,6 +410,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         """Gain per colour channel at the patch centres (3, R, C)."""
         self.shape: tuple[int, int] | None = None
         """Shape (rows, cols) of the images the correction was set up for."""
+        self.coarse_width: int = COARSE_WIDTH
+        """Approximate width of the raster the gain is evaluated on (see `coarse`)."""
         # Diagnostics of the fit (setup only; stored, not needed to correct).
         self.region_ids: np.ndarray | None = None
         """IDs of the regions the light was fitted on (K,)."""
@@ -414,6 +436,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         regions: darsia.Image,
         statistics: PatchedColorStatistics,
         ids: list[int] | None = None,
+        min_median: float = MIN_MEDIAN,
+        max_sweeps: int = MAX_SWEEPS,
+        tolerance: float = TOLERANCE,
+        coarse_width: int = COARSE_WIDTH,
     ) -> ColorStatisticsIlluminationCorrection:
         """Fit the gain field on a baseline.
 
@@ -428,6 +454,17 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         ids : list[int], optional
             Regions to fit the light on, e.g. the sand layers without the frame or the
             air above the sand (default: all). The gain applies to the whole image.
+        min_median : float
+            Lower bound of the median colours (colours in [0, 1]), for a finite log;
+            bounded medians get almost no weight.
+        max_sweeps : int
+            Maximum sweeps of the fit of the light (`fit_light`); a warning is logged if
+            they do not suffice.
+        tolerance : float
+            Largest change of the log light in a sweep below which the sweeps stop.
+        coarse_width : int
+            Approximate width of the raster the gain is evaluated on before it is
+            upsampled bilinearly to the image (see `coarse`); kept for the correction.
 
         Returns
         -------
@@ -435,6 +472,14 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             Self.
 
         """
+        for name, value in (
+            ("min_median", min_median),
+            ("max_sweeps", max_sweeps),
+            ("tolerance", tolerance),
+            ("coarse_width", coarse_width),
+        ):
+            if not value > 0:
+                raise ValueError(f"{name} must be positive, got {value}.")
         with darsia.timed("illumination: colour statistics fit"):
             statistics.fit(baseline, regions)
 
@@ -451,7 +496,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                     # No patch with an own fit: no information on the illumination.
                     logger.info(f"Illumination: region {k} has no patch of its own.")
                     continue
-                median = np.maximum(grid[0:3], MIN_MEDIAN)
+                median = np.maximum(grid[0:3], min_median)
                 log_medians.append(np.log(median))
                 weights.append(own * median**2)
                 kept.append(int(k))
@@ -463,7 +508,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                     "min_pixels."
                 )
             log_medians, weights = np.array(log_medians), np.array(weights)
-            light, colour, sweeps = fit_light(log_medians, weights, pixels)
+            light, colour, sweeps = fit_light(
+                log_medians, weights, pixels, max_sweeps, tolerance
+            )
             region_residuals, self.patch_residuals = fit_residuals(
                 log_medians, weights, light, colour
             )
@@ -485,6 +532,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         self.rows = np.asarray(field.rows, dtype=float)
         self.cols = np.asarray(field.cols, dtype=float)
         self.shape = tuple(int(n) for n in baseline.img.shape[:2])
+        self.coarse_width = int(coarse_width)
         self._fields = None
         self._coarse = None
         logger.info(
@@ -623,7 +671,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     @property
     def coarse(self) -> np.ndarray:
-        """Gain on a raster of about `COARSE_WIDTH` columns, (Hc, Wc, 3) float32.
+        """Gain on a raster of about `coarse_width` columns, (Hc, Wc, 3) float32.
 
         The raster cells are centred as in `cv2.resize`, so that bilinear upsampling
         lands on the pixel positions; the gain is smooth, so the upsampled gain equals
@@ -631,7 +679,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         """
         if self._coarse is None:
             height, width = self.shape
-            step = max(1, width // COARSE_WIDTH)
+            step = max(1, width // self.coarse_width)
             size = (max(1, round(height / step)), max(1, round(width / step)))
             rows, cols = (
                 (np.arange(n) + 0.5) * (full / n) - 0.5
@@ -724,6 +772,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             cols=self.cols,
             grid=self.grid,
             shape=np.array(self.shape),
+            coarse_width=np.array(self.coarse_width),
             **diagnostics,
         )
         logger.info(f"Illumination correction saved to {path}.")
@@ -742,6 +791,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         self.cols = data["cols"]
         self.grid = data["grid"]
         self.shape = tuple(int(n) for n in data["shape"])
+        # Files saved before `coarse_width` was stored used the default.
+        self.coarse_width = (
+            int(data["coarse_width"]) if "coarse_width" in data.files else COARSE_WIDTH
+        )
         for name in self._DIAGNOSTICS:
             setattr(self, name, data[name] if name in data.files else None)
         self.components = (

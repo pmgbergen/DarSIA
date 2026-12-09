@@ -6,6 +6,13 @@ from typing import TYPE_CHECKING, Any, Literal, Type, get_args
 
 import numpy as np
 
+from darsia.corrections.color.colorstatisticsilluminationcorrection import (
+    COARSE_WIDTH,
+    MAX_SWEEPS,
+    MIN_MEDIAN,
+    TOLERANCE,
+)
+
 from ._key_list_sources import ROI_SOURCES
 from .facies import RegionName
 from .image_porosity import PorosityMask
@@ -1164,6 +1171,11 @@ class ColorStatisticsIlluminationCorrectionConfig:
         patches = [20, 20]
         min_pixels = 2000
         smoothing = 0.0      # in patches
+        # Numerical options; the defaults suit all usual rigs.
+        min_median = 1e-3
+        max_sweeps = 10000
+        tolerance = 1e-7
+        coarse_width = 1000
 
     """
 
@@ -1230,6 +1242,54 @@ class ColorStatisticsIlluminationCorrectionConfig:
         },
     )
     """Gaussian standard deviation on the patch grid, in patches."""
+    min_median: float = field(
+        default=MIN_MEDIAN,
+        metadata={
+            "name": "Minimum median (numerical)",
+            "help": (
+                "Lower bound of the median colours (colours in [0, 1]), so that their "
+                "log is finite; such medians get almost no weight. Numerical; the "
+                "default suits all usual rigs."
+            ),
+        },
+    )
+    """Lower bound of the median colours."""
+    max_sweeps: int = field(
+        default=MAX_SWEEPS,
+        metadata={
+            "name": "Maximum sweeps (numerical)",
+            "help": (
+                "Maximum iterations of the fit of the light; a warning is logged if "
+                "they do not suffice (regions linked by few patches converge slowly). "
+                "Numerical; the default suits all usual rigs."
+            ),
+        },
+    )
+    """Maximum sweeps of the fit of the light."""
+    tolerance: float = field(
+        default=TOLERANCE,
+        metadata={
+            "name": "Tolerance (numerical)",
+            "help": (
+                "The fit of the light stops when its log changes by less than this in "
+                "one iteration. Smaller: more accurate for regions linked by few "
+                "patches, more iterations. Numerical; the default suits all usual rigs."
+            ),
+        },
+    )
+    """Change of the log light below which the fit stops."""
+    coarse_width: int = field(
+        default=COARSE_WIDTH,
+        metadata={
+            "name": "Gain raster width (numerical)",
+            "help": (
+                "Approximate width in pixels of the raster the gain is evaluated on "
+                "before it is interpolated to the image. Should be several times the "
+                "number of patches across. Numerical; the default suits all usual rigs."
+            ),
+        },
+    )
+    """Approximate width of the raster the gain is evaluated on."""
 
     def load(self, sec: dict) -> "ColorStatisticsIlluminationCorrectionConfig":
         """Populate from the TOML table.
@@ -1247,7 +1307,8 @@ class ColorStatisticsIlluminationCorrectionConfig:
         Raises
         ------
         ValueError
-            For unknown regions, invalid patches or negative smoothing.
+            For unknown regions, invalid patches, negative smoothing or non-positive
+            numerical options.
 
         """
         context = "[corrections.color_statistics_illumination]"
@@ -1263,6 +1324,15 @@ class ColorStatisticsIlluminationCorrectionConfig:
         self.smoothing = float(sec.get("smoothing", self.smoothing))
         if self.smoothing < 0:
             raise ValueError(f"{context} smoothing must be >= 0, got {self.smoothing}")
+        self.min_median = float(sec.get("min_median", self.min_median))
+        self.max_sweeps = int(sec.get("max_sweeps", self.max_sweeps))
+        self.tolerance = float(sec.get("tolerance", self.tolerance))
+        self.coarse_width = int(sec.get("coarse_width", self.coarse_width))
+        for name in ("min_median", "max_sweeps", "tolerance", "coarse_width"):
+            if not getattr(self, name) > 0:
+                raise ValueError(
+                    f"{context} {name} must be positive, got {getattr(self, name)}"
+                )
         return self
 
 
