@@ -267,27 +267,21 @@ def build_fluid_model(
 
     Returns
     -------
-        Fluid mass analysis at the state of `experiment_start`; the state of each
-        image is set by `HeterogeneousColorToMassAnalysis.update_state`.
+        Fluid mass analysis following the protocol, at the state of
+        `experiment_start`; the state of each image is set by
+        `HeterogeneousColorToMassAnalysis.update_state`.
 
     Raises
     ------
     ValueError
         If the fluid has no fluid system.
     """
-    system = config.physics.system
-    start = experiment.experiment_start
-    protocol = experiment.pressure_temperature_protocol
-    state = protocol.get_state(start)
     # All fluids depend on pressure and temperature, including their gradients.
-    gradient = protocol.get_gradient(start)
+    state = darsia.ProtocolledThermodynamicState(
+        experiment.pressure_temperature_protocol, experiment.experiment_start
+    )
     return darsia.FluidMassAnalysis(
-        baseline=rig.baseline,
-        atmospheric_pressure=state.pressure,
-        atmospheric_temperature=state.temperature,
-        atmospheric_pressure_gradient=gradient.pressure,
-        atmospheric_temperature_gradient=gradient.temperature,
-        system=system,
+        baseline=rig.baseline, state=state, system=config.physics.system
     )
 
 
@@ -327,11 +321,6 @@ def _build_color_to_mass_analysis(
         restoration=restoration,
         basis=embedding.basis,
         expert_knowledge_adapter=expert_knowledge_adapter,
-    )
-    # Pressure and temperature may change during the experiment: each analyzed image
-    # sets the state of the fluid model at its date.
-    color_to_mass_analysis.pressure_temperature_protocol = (
-        experiment.pressure_temperature_protocol
     )
 
     # ! ---- EVALUATION MODE OF THE CALIBRATION ----

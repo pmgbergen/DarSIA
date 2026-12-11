@@ -1063,13 +1063,6 @@ class Rig:
         # self.co2_analysis = ...
         # self.co2_g_analysis = ...
 
-        # Setup co2 mass analysis.
-        # TODO Add?
-        # self.setup_mass_analysis(
-        #    atmospheric_pressure=kwargs.get("atmospheric_pressure", 1.010),
-        #    temperature=kwargs.get("temperature", 23.0),
-        # )
-
         logger.info("Rig setup completed.")
 
         # ! ---- COMBINED MODELS ----
@@ -1081,19 +1074,6 @@ class Rig:
         #    [self.co2_g_analysis, self.upscaling]
         # )
         logger.info("Concentration analysis setup completed.")
-
-    def setup_mass_analysis(
-        self,
-        atmospheric_pressure,
-        atmospheric_temperature,
-    ) -> None:
-        # Define plain mass analysis (combining gas and aqueous phase)
-        self.co2_mass_analysis = darsia.CO2MassAnalysis(
-            self.baseline,
-            atmospheric_pressure=atmospheric_pressure,
-            atmospheric_temperature=atmospheric_temperature,
-        )
-        logger.info("Mass analysis setup completed.")
 
     # ! ---- ANALYSIS ----
 
@@ -1382,30 +1362,5 @@ class Rig:
         """
         self.experiment = experiment
         self.injection_protocol = experiment.injection_protocol
-        self.pressure_temperature_protocol = experiment.pressure_temperature_protocol
         self.reference_date = experiment.experiment_start
         logger.info("Experiment and protocols loaded.")
-
-    def update(self, path: Path) -> None:
-        """Update the state of the rig based on the image path.
-
-        This method updates the current date, time, pressure, and temperature
-        of the rig object based on the provided image path.
-
-        Parameters
-        ----------
-        path : Path
-            Path to the image file.
-        """
-        # Convert date from path
-        date = self.experiment.get_datetime(path)
-        self.current_date = date
-        self.current_time = (date - self.reference_date).total_seconds() / 3600.0
-        state = self.pressure_temperature_protocol.get_state(date)
-        self.current_pressure = state.pressure
-        self.current_temperature = state.temperature
-        self.setup_mass_analysis(
-            atmospheric_pressure=self.current_pressure,
-            atmospheric_temperature=self.current_temperature,
-        )
-        logger.info(f"State updated to {self.current_date}.")

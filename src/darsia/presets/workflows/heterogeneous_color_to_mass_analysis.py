@@ -87,11 +87,6 @@ class HeterogeneousColorToMassAnalysis:
         self.fluid_model = fluid_model
         """Mass computation tool (fluid model), on the grid of the restored signal."""
 
-        self.pressure_temperature_protocol: (
-            darsia.PressureTemperatureProtocol | None
-        ) = None
-        """Protocol setting the state of the fluid model for each analyzed image."""
-
         self.has_gas = bool(
             getattr(getattr(fluid_model, "system", None), "is_multiphase", True)
         )
@@ -314,7 +309,6 @@ class HeterogeneousColorToMassAnalysis:
             evaluation_mode=self.evaluation_mode,
             volume_unit=self.volume_unit,
         )
-        reduced.pressure_temperature_protocol = self.pressure_temperature_protocol
         return reduced
 
     @darsia.timed("color interpretation")
@@ -600,46 +594,23 @@ class HeterogeneousColorToMassAnalysis:
         )
         return mass_analysis_result
 
-    def update_state(
-        self,
-        date: datetime | None,
-        protocol: "darsia.PressureTemperatureProtocol | None" = None,
-    ) -> None:
-        """Set pressure and temperature (and gradients) of the fluid model at a date.
+    def update_state(self, date: datetime | None) -> None:
+        """Set the thermodynamic state of the fluid model at a date.
 
         Densities and solubility depend on the state, which may change during the
-        experiment (weather, room temperature). Nothing happens without a protocol; an
-        unchanged state is not evaluated again.
+        experiment (weather, room temperature); see `FluidMassAnalysis.update`.
 
         Parameters
         ----------
         date : datetime, optional
-            Date of the image.
-        protocol : darsia.PressureTemperatureProtocol, optional
-            Protocol to use; default is `pressure_temperature_protocol`.
+            Date of the image; not needed for a constant state.
 
         Raises
         ------
         ValueError
-            If there is a protocol, but no date.
+            If the state follows a protocol that is not constant, and there is no date.
         """
-        protocol = self.pressure_temperature_protocol if protocol is None else protocol
-        if protocol is None:
-            return
-        if date is None:
-            raise ValueError(
-                "The fluid state follows a pressure and temperature protocol, but the "
-                "image has no date: read it with a loaded experiment "
-                "(Rig.load_experiment) or give its date (Rig.read(..., date=...))."
-            )
-        state = protocol.get_state(date)
-        gradient = protocol.get_gradient(date)
-        self.fluid_model.update_state(
-            atmospheric_pressure=state.pressure,
-            atmospheric_temperature=state.temperature,
-            atmospheric_pressure_gradient=gradient.pressure,
-            atmospheric_temperature_gradient=gradient.temperature,
-        )
+        self.fluid_model.update(date)
 
     @darsia.timing_decorator
     def __call__(self, image: darsia.Image) -> SimpleMassAnalysisResults:

@@ -495,15 +495,16 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
 def test_fluid_model_on_another_grid_keeps_type_and_state() -> None:
     co2 = CO2MassAnalysis(
         baseline=darsia.ScalarImage(np.zeros((8, 6)), dimensions=[1.0, 1.0]),
-        atmospheric_temperature=25.0,
-        atmospheric_temperature_gradient=3.0,
+        state=darsia.ConstantThermodynamicState(
+            pressure=1.010, temperature=25.0, temperature_gradient=3.0
+        ),
     )
     coarse = darsia.ScalarImage(np.zeros((4, 3)), dimensions=[1.0, 1.0])
 
     on_grid = co2.on_grid(coarse)
 
     assert type(on_grid) is CO2MassAnalysis
-    assert on_grid.atmospheric_temperature == 25.0
+    assert on_grid.state is co2.state
     assert on_grid.density_gas.shape == (4, 3)
     assert co2.density_gas.shape == (8, 6)  # the original is unchanged
     # Top and bottom rows at the same heights: the same properties

@@ -114,9 +114,9 @@ def _analysis(
     }
     fluid_model = darsia.FluidMassAnalysis(
         baseline,
-        atmospheric_pressure=1.01,
-        atmospheric_temperature=20.0,
-        atmospheric_temperature_gradient=3.0,
+        darsia.ConstantThermodynamicState(
+            pressure=1.01, temperature=20.0, temperature_gradient=3.0
+        ),
         system=darsia.FluidSystem.two_phase(),
     )
     analysis = HeterogeneousColorToMassAnalysis(
@@ -284,9 +284,10 @@ def test_single_pass_stages_after_changing_parameters_and_state(monkeypatch):
     analysis, baseline = _analysis()
     analysis.signal_model.model[1][2].update(values=[0.0, 0.1, 0.5, 0.8])
     analysis.flash.update(min_value_aq=0.0, max_value_aq=0.4, min_value_g=0.4)
-    analysis.fluid_model.update_state(
-        atmospheric_pressure=0.98, atmospheric_temperature=24.0
+    analysis.fluid_model.state = darsia.ConstantThermodynamicState(
+        pressure=0.98, temperature=24.0, temperature_gradient=3.0
     )
+    analysis.fluid_model.update()
     _assert_identical(analysis, _image(baseline), monkeypatch)
 
 

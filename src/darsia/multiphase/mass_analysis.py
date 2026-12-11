@@ -29,12 +29,7 @@ class HydrostaticState:
     """
 
     def __init__(
-        self,
-        baseline: darsia.Image,
-        pressure: float,
-        temperature: float,
-        pressure_gradient: float = 0.0,
-        temperature_gradient: float = 0.0,
+        self, baseline: darsia.Image, state: darsia.ThermodynamicState
     ) -> None:
         """Constructor.
 
@@ -42,20 +37,11 @@ class HydrostaticState:
         ----------
         baseline : Image
             Baseline image, defining the geometry.
-        pressure : float
-            Atmospheric pressure in bar.
-        temperature : float
-            Temperature in Celsius.
-        pressure_gradient : float
-            Pressure gradient in bar per unit height.
-        temperature_gradient : float
-            Temperature gradient in Celsius per unit height.
+        state : darsia.ThermodynamicState
+            Atmospheric pressure and temperature, and their gradients.
         """
         self.baseline = baseline
-        self.pressure = pressure
-        self.temperature = temperature
-        self.pressure_gradient = pressure_gradient
-        self.temperature_gradient = temperature_gradient
+        self.state = state
 
     @property
     def height_map(self) -> np.ndarray:
@@ -87,13 +73,15 @@ class HydrostaticState:
             Return one column of shape (rows, 1) instead of the full map.
         """
         height = self._height(column)
-        return np.ones_like(height) * self.temperature + (
-            self.temperature_gradient * height
+        return np.ones_like(height) * self.state.temperature + (
+            self.state.temperature_gradient * height
         )
 
     def top_pressure(self) -> float:
         """Atmospheric pressure in bar at the top of the rig."""
-        return self.pressure + (self.pressure_gradient * self.baseline.dimensions[0])
+        return self.state.pressure + (
+            self.state.pressure_gradient * self.baseline.dimensions[0]
+        )
 
     def pressure_map(
         self, system: darsia.FluidSystem, column: bool = False
@@ -128,17 +116,15 @@ class FluidMassAnalysis:
     with the gas density rho_g and the aqueous capacity chi_aq, the mass per aqueous
     volume at c_aq = 1: the solubility for a gas (CO2), the density of the injected
     solution for a single-phase tracer. Both depend on pressure and temperature,
-    including their gradients (`HydrostaticState`). A single-phase system has no gas,
-    rho_g = s_g = 0.
+    including their gradients (`HydrostaticState`), given by a thermodynamic state
+    (`darsia.ThermodynamicState`) that the fluid model updates for the date of each
+    analyzed image (`update`). A single-phase system has no gas, rho_g = s_g = 0.
     """
 
     def __init__(
         self,
         baseline: darsia.Image | None = None,
-        atmospheric_pressure: float = 1.010,
-        atmospheric_temperature: float = 20.0,
-        atmospheric_pressure_gradient: float = 0.0,
-        atmospheric_temperature_gradient: float = 0.0,
+        state: darsia.ThermodynamicState | None = None,
         system: darsia.FluidSystem | None = None,
     ) -> None:
         """Constructor.
@@ -148,14 +134,9 @@ class FluidMassAnalysis:
         baseline : Image, optional
             Baseline image, defining the geometry of the pressure and temperature
             fields. Without it, the properties are uniform at the atmospheric state.
-        atmospheric_pressure : float
-            Atmospheric pressure in bar.
-        atmospheric_temperature : float
-            Temperature in Celsius.
-        atmospheric_pressure_gradient : float
-            Atmospheric pressure gradient in bar per unit height.
-        atmospheric_temperature_gradient : float
-            Temperature gradient in Celsius per unit height.
+        state : darsia.ThermodynamicState, optional
+            Pressure and temperature conditions; default is a constant 1.010 bar and
+            20 Celsius without gradients.
         system : darsia.FluidSystem, optional
             Fluids and their properties; default is single-phase water.
         """
@@ -163,14 +144,12 @@ class FluidMassAnalysis:
         """Fluid system providing densities and the aqueous capacity."""
         self.baseline = baseline
         """Baseline image (geometry of the pressure and temperature fields)."""
-        self.atmospheric_pressure = atmospheric_pressure
-        """Atmospheric pressure in bar."""
-        self.atmospheric_temperature = atmospheric_temperature
-        """Temperature in Celsius."""
-        self.atmospheric_pressure_gradient = atmospheric_pressure_gradient
-        """Atmospheric pressure gradient in bar per unit height."""
-        self.atmospheric_temperature_gradient = atmospheric_temperature_gradient
-        """Temperature gradient in Celsius per unit height."""
+        self.state = (
+            darsia.ConstantThermodynamicState(pressure=1.010, temperature=20.0)
+            if state is None
+            else state
+        )
+        """Pressure and temperature conditions (shared with copies on other grids)."""
         self._state_key: tuple | None = None
         """State of the current properties, to skip recomputing an unchanged state."""
         self.setup_state()
@@ -185,21 +164,7 @@ class FluidMassAnalysis:
         """Pressure and temperature fields of the current state (None without baseline)."""
         if self.baseline is None:
             return None
-        return HydrostaticState(
-            self.baseline,
-            self.atmospheric_pressure,
-            self.atmospheric_temperature,
-            self.atmospheric_pressure_gradient,
-            self.atmospheric_temperature_gradient,
-        )
-
-    def _state(self) -> tuple:
-        return (
-            self.atmospheric_pressure,
-            self.atmospheric_temperature,
-            self.atmospheric_pressure_gradient,
-            self.atmospheric_temperature_gradient,
-        )
+        return HydrostaticState(self.baseline, self.state)
 
     def setup_state(self) -> None:
         """Evaluate the fluid properties of the current state.
@@ -213,17 +178,15 @@ class FluidMassAnalysis:
         column in the shape of the baseline (the same values as a full evaluation).
         """
         self.scale = float(
-            self.system.density_aqueous(
-                self.atmospheric_pressure, self.atmospheric_temperature
-            )
+            self.system.density_aqueous(self.state.pressure, self.state.temperature)
         )
         """Reference density (kg/m3) of the aqueous phase at the atmospheric state, e.g.
         to convert an injected volume to a mass."""
 
         state = self.hydrostatic_state
         if state is None:
-            pressure = self.atmospheric_pressure
-            temperature = self.atmospheric_temperature
+            pressure = self.state.pressure
+            temperature = self.state.temperature
         else:
             pressure = state.pressure_map(self.system, column=True)
             temperature = state.temperature_map(column=True)
@@ -240,39 +203,23 @@ class FluidMassAnalysis:
             self.system.aqueous_capacity(pressure, temperature)
         )
         """Mass per aqueous volume (kg/m3) at c_aq = 1 in each voxel."""
-        self._state_key = self._state()
+        self._state_key = self.state.key
 
-    def update_state(
-        self,
-        atmospheric_pressure: float | None = None,
-        atmospheric_temperature: float | None = None,
-        atmospheric_pressure_gradient: float | None = None,
-        atmospheric_temperature_gradient: float | None = None,
-    ) -> None:
-        """Update atmospheric pressure and temperature, and their gradients.
-
-        The properties are only evaluated again if the state changed.
+    def update(self, date: datetime | None = None) -> None:
+        """Set the state for a date and evaluate the properties if it changed.
 
         Parameters
         ----------
-        atmospheric_pressure : float, optional
-            Atmospheric pressure in bar.
-        atmospheric_temperature : float, optional
-            Temperature in Celsius.
-        atmospheric_pressure_gradient : float, optional
-            Atmospheric pressure gradient in bar per unit height.
-        atmospheric_temperature_gradient : float, optional
-            Temperature gradient in Celsius per unit height.
+        date : datetime, optional
+            Date, e.g. of the analyzed image; not needed for a constant state.
+
+        Raises
+        ------
+        ValueError
+            If the state follows a protocol that is not constant, and no date is given.
         """
-        if atmospheric_pressure is not None:
-            self.atmospheric_pressure = atmospheric_pressure
-        if atmospheric_temperature is not None:
-            self.atmospheric_temperature = atmospheric_temperature
-        if atmospheric_pressure_gradient is not None:
-            self.atmospheric_pressure_gradient = atmospheric_pressure_gradient
-        if atmospheric_temperature_gradient is not None:
-            self.atmospheric_temperature_gradient = atmospheric_temperature_gradient
-        if self._state() != self._state_key:
+        self.state.update(date)
+        if self.state.key != self._state_key:
             self.setup_state()
 
     def on_grid(self, baseline: darsia.Image) -> "FluidMassAnalysis":
@@ -328,8 +275,7 @@ class FluidMassAnalysis:
             Path to save the plots.
         """
         state = (
-            f" - {self.atmospheric_pressure} bar"
-            + f" - {self.atmospheric_temperature} deg Celsius"
+            f" - {self.state.pressure} bar" + f" - {self.state.temperature} deg Celsius"
         )
         plots = [("aqueous_capacity", self.aqueous_capacity)]
         if self.has_gas:

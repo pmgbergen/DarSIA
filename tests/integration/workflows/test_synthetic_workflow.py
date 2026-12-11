@@ -33,6 +33,7 @@ from darsia.presets.workflows.setup.setup_depth import setup_depth_map
 from darsia.presets.workflows.setup.setup_facies import setup_facies
 from darsia.presets.workflows.setup.setup_image_porosity import setup_image_porosity
 from darsia.presets.workflows.setup.setup_labeling import segment_colored_image
+from darsia.presets.workflows.setup.setup_protocols import setup_imaging_protocol
 from darsia.presets.workflows.setup.setup_rig import setup_rig
 from darsia.presets.workflows.user_interface_analysis import run_analysis
 
@@ -68,8 +69,10 @@ def experiment(request, tmp_path_factory) -> SyntheticExperiment:
 
 @pytest.fixture(scope="module")
 def results(experiment) -> Path:
-    """Setup steps, in the order of `user_interface_setup --all`."""
+    """Protocol preprocessing (stores the pressure/temperature protocol), then the
+    setup steps in the order of `user_interface_setup --all`."""
     config = experiment.config
+    setup_imaging_protocol(config)
     setup_depth_map(config, key="depth")
     segment_colored_image(config)
     setup_facies(Rig, config)
