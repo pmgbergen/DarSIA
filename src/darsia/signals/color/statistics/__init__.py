@@ -4,6 +4,9 @@
 and bright arm along the main colour axis plus side distance; `NormStatistics`:
 distance from the median colour). `PatchedColorStatistics` fits any of them per patch
 and label and interpolates the parameters smoothly over the image.
+
+Used by the image porosity (the score) and by
+:class:`~darsia.ColorStatisticsIlluminationCorrection` (the median colours).
 """
 
 from .arms import ArmStatistics
