@@ -25,7 +25,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import darsia
-from darsia.signals.color.statistics import ArmStatistics, PatchedColorStatistics
+from darsia.signals.color.statistics import (
+    ArmStatistics,
+    NormStatistics,
+    PatchedColorStatistics,
+)
 
 BRIGHTEN = 2.5
 """Display gain for the dark photo (display only)."""
@@ -147,3 +151,98 @@ ax.set_xlabel("column (pixels)")
 ax.set_ylabel("median, red")
 ax.set_title(f"layer {layer}: filled dots own fit, open dots filled", fontsize=10)
 ax.legend(fontsize=8)
+
+# %%
+# One patch in colour space
+# -------------------------
+# The maps show numbers; the colours behind them are a cloud in the 3-D colour space.
+# Two patches of the layer: a typical one in the middle, and the one with the
+# brightest median, at the left end.
+
+counts = statistics.counts[layer]
+full = np.argwhere(counts == counts.max())
+middle = np.array([(len(statistics.rows) - 1) / 2, (len(statistics.cols) - 1) / 2])
+typical = tuple(int(x) for x in full[np.abs(full - middle).sum(axis=1).argmin()])
+brightest = np.where(own, statistics.grids[layer][0], -np.inf).argmax()
+mixed = tuple(int(x) for x in np.unravel_index(brightest, own.shape))
+
+aspect = baseline.img.shape[1] / baseline.img.shape[0]
+fig, axes = plt.subplots(
+    1, 3, figsize=(9.5, 2.6), layout="constrained", width_ratios=[aspect, 1, 1]
+)
+axes[0].imshow(np.clip(BRIGHTEN * baseline.img, 0, 1))
+for (i, j), name, colour in ((typical, "typical", "C1"), (mixed, "mixed", "C3")):
+    rows, cols = statistics.row_slices[i], statistics.col_slices[j]
+    axes[0].add_patch(
+        plt.Rectangle(
+            (cols.start - 0.5, rows.start - 0.5),
+            cols.stop - cols.start,
+            rows.stop - rows.start,
+            fill=False,
+            color=colour,
+            lw=1.5,
+        )
+    )
+    ax = axes[1] if name == "typical" else axes[2]
+    ax.imshow(np.clip(BRIGHTEN * baseline.img[rows, cols], 0, 1))
+    ax.contour(labels.img[rows, cols] == layer, levels=[0.5], colors=colour)
+    ax.set_title(f"{name}, patch {(i, j)}", fontsize=10)
+for ax in axes:
+    ax.set_axis_off()
+
+# %%
+# :meth:`~darsia.signals.color.statistics.PatchedColorStatistics.patch_figure` draws
+# the colours of one patch and layer: the 2-D histograms of the colour planes (top)
+# and of the channels (bottom). Over them, the parameters of the patch: the median
+# (black) and the model of the statistic,
+# :meth:`~darsia.signals.color.statistics.ArmStatistics.plot_overlay`: the main axis
+# with the noise and key distances of the two arms (red), and the strip of the side
+# distances around it (orange).
+#
+# In the typical patch the colours form one thin cloud along the main axis, which
+# is close to grey (all three channels alike): the sand varies mainly in brightness.
+# The three medians, taken channel by channel, sit together in the core of the cloud.
+
+statistics.patch_figure(baseline, labels, layer, typical)
+
+# %%
+# The mixed patch holds the layer and a thin bright stripe of sand, which the
+# segmentation has joined to it. Both sands lie on the same axis, at different
+# brightness: the channel histograms have two modes. The median follows the larger
+# mode, the bright stripe, and the sand of the layer spreads far out on the dark arm.
+# A median of a mixture describes neither population; the statistics cannot tell,
+# which is why the groups should be clean (one sand per label).
+
+statistics.patch_figure(baseline, labels, layer, mixed)
+
+# %%
+# Arms and norm
+# -------------
+# :class:`~darsia.signals.color.statistics.NormStatistics` measures the distance from
+# the median in every direction alike: its noise and key distances are spheres,
+# which project onto circles of the same radius in each colour plane.
+
+norm = PatchedColorStatistics(NormStatistics(), patches=(18, 30), min_pixels=200)
+norm.fit(baseline, labels)
+norm.patch_figure(baseline, labels, layer, typical)
+
+# %%
+# The cloud is long and thin. A sphere must reach the end of the bright arm to
+# include the bright grains, and so its key distance (about 0.25 here) also accepts
+# colours far off the axis, of quite another hue. The arms measure along the axis and
+# across it separately: their side distances are several times smaller.
+#
+# The scores of the layer, for both statistics (1 typical, 0 key colour or beyond).
+# The arms are stricter: they mark the dark lines that cross the layer, and more single
+# grains; the sphere marks the lines only faintly.
+
+layer_rows = np.flatnonzero((labels.img == layer).any(axis=1))
+window = slice(layer_rows[0], layer_rows[-1] + 1)
+fig, axes = plt.subplots(2, 1, figsize=(9, 5.5), layout="constrained")
+for ax, fitted in zip(axes, (statistics, norm)):
+    score = fitted.evaluate(baseline, labels).img
+    shown = np.where(labels.img == layer, score, np.nan)[window]
+    drawn = ax.imshow(shown, cmap="viridis", vmin=0, vmax=1)
+    ax.set_title(type(fitted.statistics).__name__, fontsize=10)
+    ax.set_axis_off()
+fig.colorbar(drawn, ax=axes, shrink=0.8, label="score")
