@@ -37,6 +37,10 @@ def load_images_with_cache(
     * If *use_cache* is ``False`` (or *cache_dir* is ``None``), the image is
       always read directly through *rig*.
 
+    Images that cannot be read (e.g. the drift correction cannot align them with the
+    baseline) are skipped with a warning, as in the analysis workflows. If no image
+    can be read, the first error is raised again.
+
     Parameters
     ----------
     rig : Rig
@@ -52,10 +56,6 @@ def load_images_with_cache(
         Keep the data type resulting from the corrections instead of converting to
         float (see ``Rig.read``), to hold many images with less memory. Only
         without caching: cached images are float, as other workflows expect them.
-
-    Images that cannot be read (e.g. the drift correction cannot align them with the
-    baseline) are skipped with a warning, as in the analysis workflows. If no image
-    can be read, the first error is raised again.
 
     Returns
     -------
