@@ -193,6 +193,36 @@ show_photo(axes[1], corrected.img, "corrected, layers")
 show_photo(axes[2], corrected_merged.img, "corrected, bright layers merged")
 
 # %%
+# Reading the fit
+# ---------------
+# The fit of the layers above draws its light per patch, in percent from the mean, and
+# the remaining mismatch per patch (in the workflows: ``illumination_light.jpg`` and
+# ``illumination_regions.csv`` in the rig figures). The light per patch is data: each
+# layer reports the light in its own patches, and a patch with several layers gets
+# their weighted mean. Nothing ties neighbouring patches together, so the map may show
+# steps; the gain applied to the images is the smooth interpolation of these values,
+# the same for all layers.
+#
+# A patch with a single layer always fits exactly (zero mismatch): the light there is
+# whatever the layer reports, and a true colour trend inside the layer is read as
+# light. Only patches shared by layers test the model: a mismatch there means the
+# layers disagree about the light, and it is the colour error left in these layers
+# after the correction. A few percent is usual; a mismatch that follows the layer
+# boundaries means a layer is not one colour, or the layers respond differently to
+# the light.
+
+correction.fit_figure()
+print(correction.region_table().round(3).to_string(index=False))
+
+# %%
+# The table shows both ends. Region 0, almost black, has by far the
+# largest mismatch: in a very dark region, a little added light (stray light, the black
+# level of the camera) is a large part of the signal, so the light there is no longer a
+# product. A region with a single patch, such as region 1, fits exactly and says
+# nothing about the light. In the workflows, such regions are left out of the fit with
+# ``labels`` (e.g. only the sand); the gain still applies to the whole image.
+
+# %%
 # A known gradient of light
 # -------------------------
 # To see that the correction finds the light and not the geology, the baseline is lit
@@ -253,5 +283,22 @@ fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
 show_photo(axes[0], baseline.img, "baseline")
 show_photo(axes[1], corrected.img, "colour statistics: layers kept")
 show_photo(axes[2], flattened.img, "one global mean: layers flattened")
+
+# %%
+# What this model assumes
+# -----------------------
+# * Each region (layer or facies) has one true colour; a real colour trend inside a
+#   region is corrected away as if it were light.
+# * The light multiplies each colour channel on its own: brighter or dimmer, and
+#   possibly warmer or cooler, but without mixing the channels.
+# * The colours the fit knows are those of the baseline. That the gain is also right
+#   for other colours, such as a tracer, follows from the previous point, not from the
+#   data.
+# * The photos record the light as a product: no added light (stray light, black
+#   level), and no tone mapping that adapts across the image (the adaptive range or HDR
+#   modes of a camera should be off).
+#
+# The model, the fit, these assumptions and their consequences are written out with
+# formulas in the Notes of :class:`~darsia.ColorStatisticsIlluminationCorrection`.
 
 plt.show()

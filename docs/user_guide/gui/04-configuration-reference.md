@@ -108,10 +108,20 @@ patches = [20, 20]
 min_pixels = 2000
 smoothing = 0.0
 ```
-The fields marked "(numerical)" — `min_median`, `max_sweeps`, `tolerance`,
-`coarse_width` — tune the fit and the interpolation of the gain; the defaults suit all
-usual rigs. If the log warns that the light did not converge, use fewer or larger
-patches, or facies, before raising `max_sweeps`.
+The fields marked "(numerical)" — `min_median`, `coarse_width` — tune the fit and
+the interpolation of the gain; the defaults suit all usual rigs. The light itself is
+fitted exactly, without iterations to tune.
+
+*Checking the fit.* The rig setup writes `illumination_light.jpg` and
+`illumination_regions.csv` to the rig figures. The light map shows the measured light
+per patch: it may have steps, while the gain applied to the images
+(`illumination_gain.jpg`) is smooth and the same for all facies. The mismatch map is
+zero inside a facies by construction and shows only where facies meet; a few percent
+there is usual, and it is the colour error left after the correction. A mismatch that
+follows the facies boundaries means a facies is not one colour, or the facies respond
+differently to the light. A patch counts for a facies from `min_pixels` on; where a
+facies fills only a thin strip of a patch (e.g. just below the water line), that strip
+alone decides the light of the patch, so raise `min_pixels` if such strips matter.
 
 **`[corrections.resize]`** — downscale for speed:
 ```toml

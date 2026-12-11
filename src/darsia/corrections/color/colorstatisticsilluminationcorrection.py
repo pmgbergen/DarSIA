@@ -365,6 +365,43 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     them directly, separate layers (labels) only through chains of boundary patches,
     in which a real colour trend inside a layer is read as light.
 
+    **Continuity: data, light, gain.** Three objects are to be told apart. (i) The light
+    each region reports, :math:`\hat l_k(p) = \log m_k(p) - a_k` on :math:`P_k`: one
+    field per region on its own patches, not continuous across regions, and not required
+    to be. (ii) The fitted light, the weighted mean of the reports in a patch,
+    :math:`l(p) = \sum_k w_k(p)\, \hat l_k(p) / \sum_k w_k(p)` (from the normal equation
+    of :math:`l`); nothing couples neighbouring patches. (iii) The gain :math:`G` below:
+    continuous, and the same for all regions. With the residuals
+    :math:`\varepsilon_k(p) = \hat l_k(p) - l(p)`, the normal equations of :math:`l`
+    and :math:`a` read
+
+    .. math::
+
+        \sum_k w_k(p)\, \varepsilon_k(p) = 0 \quad \text{per patch}, \qquad
+        \sum_{p \in P_k} w_k(p)\, \varepsilon_k(p) = 0 \quad \text{per region}.
+
+    Hence :math:`\varepsilon = 0` in a patch with a single region: there, the light is
+    whatever the region reports, and only patches shared by regions test the model. In a
+    patch shared by regions :math:`A` and :math:`B` with the disagreement
+    :math:`d(p) = \hat l_A(p) - \hat l_B(p)` and :math:`W = w_A + w_B`,
+
+    .. math::
+
+        \varepsilon_A = \frac{w_B}{W}\, d, \qquad
+        \varepsilon_B = -\frac{w_A}{W}\, d, \qquad
+        \text{RMS}(p) = |d|\, \frac{\sqrt{w_A w_B}}{w_A + w_B} \le \frac{|d|}{2},
+
+    and for two regions the per-region equation gives :math:`\sum_p (w_A w_B / W)\,
+    d(p) = 0` over their shared patches: the colours are placed such that the
+    disagreement vanishes on average, and only its variation along the boundaries
+    remains. After the correction, region :math:`k` in patch :math:`p` is off its colour
+    :math:`e^{a_k}` by :math:`\varepsilon_k(p)` (relative, up to the interpolation): the
+    residuals are the colour errors left by the correction. A pattern in :math:`d`
+    points to its cause: random signs are noise; a sign that follows the position or the
+    layer means a region with more than one colour (A1); a :math:`d` that follows the
+    light, :math:`d \approx (\beta_A - \beta_B)\, l`, means materials responding
+    differently to the light, :math:`\log m_k = a_k + \beta_k l` (not modelled).
+
     **Uncovered patches and interpolation.** Patches without an own fit of any region
     take a smooth extension of :math:`l` from their neighbours. The gain at the patch
     centres is :math:`g(p) = e^{-l(p)}`; :math:`\log g` is interpolated smoothly over
@@ -389,7 +426,28 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     which lifts dark regions by an offset no gain removes. (A3) The light is the same for
     all regions in a patch and varies slowly on the scale of the patches; there is no
     smoothness term beyond the interpolation. (A4) Pixel noise of equal size in all
-    regions and channels (the weights). (A5) The graph :math:`G` is connected.
+    regions and channels (the weights). (A5) The graph :math:`G` is connected. (A6) The
+    light acts on each colour channel on its own (diagonal, von Kries model): exact when
+    the spectrum of the light changes only in intensity within each band of the sensor;
+    broad, overlapping bands under a light whose colour changes over the rig couple the
+    channels, which is not modelled.
+
+    **Strengths.** No images besides the baseline; the contrast between regions is kept;
+    the fit is a convex, linear least-squares problem in the log; the gain is positive;
+    the channels are fitted separately, so an error in one channel does not leak into
+    the others; medians per channel are invariant under a light acting per channel, so
+    the grains need no mask as long as the pore colour dominates a patch.
+
+    **Limitations.** Within a region, light and a true colour trend (packing, fines,
+    moisture) cannot be told apart: in patches with a single region the median is
+    flattened exactly, both. With one baseline the fit knows only the colours of the
+    baseline; that the gain is right for other colours (a tracer) follows from (A6)
+    alone, not from the data. An added offset (black level of the camera, stray light)
+    or a tone curve of the camera that is not a power law breaks the product (A2), most
+    in dark channels; a tone mapping that varies over the image (adaptive range or HDR
+    modes of the camera) breaks it altogether, so photos should be taken without. The
+    model is for (encoded) RGB, not for perceptual spaces such as LAB, in which the
+    light is no longer a product.
 
     **Diagnostics.** `region_residuals` (:math:`\sqrt{\sum_p w \varepsilon^2 / \sum_p
     w}` per region, over its patches and the channels) and `patch_residuals` (per patch,
