@@ -11,15 +11,17 @@ from __future__ import annotations
 
 import logging
 
+import matplotlib.pyplot as plt
 import numpy as np
 import scipy.interpolate
 import scipy.ndimage
+from matplotlib.colors import LogNorm
 from matplotlib.figure import Figure
 
 import darsia
 from darsia.utils.augmented_plotting import plot_patch_maps
 
-from .base import ColorStatistics
+from .base import PAIRS, ColorStatistics
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +249,10 @@ class PatchedColorStatistics:
         """Rows of the patch centres (pixels)."""
         self.cols: np.ndarray | None = None
         """Columns of the patch centres (pixels)."""
+        self.row_slices: list[slice] = []
+        """Rows of each row of patches."""
+        self.col_slices: list[slice] = []
+        """Columns of each column of patches."""
 
     @staticmethod
     def _sample(
@@ -291,6 +297,10 @@ class PatchedColorStatistics:
         )
         self.shape = (height, width)
         self.rows, self.cols = row_centres, col_centres
+        self.row_slices = [
+            slice(x[0][0].start, min(x[0][0].stop, height)) for x in rois
+        ]
+        self.col_slices = [slice(c.start, min(c.stop, width)) for _, c in rois[0]]
 
         # Pass 1: pixel counts and small samples per label for the shared parameters.
         group_cap = max(1000, self.sample_size // (num_rows * num_cols))
@@ -480,6 +490,101 @@ class PatchedColorStatistics:
             suptitle=f"{type(self.statistics).__name__}, label {label} ({blank})",
             ncols=ncols,
         )
+
+    def patch_figure(
+        self,
+        image: darsia.Image,
+        labels: darsia.Image,
+        label: int,
+        patch: tuple[int, int],
+        bins: int = 64,
+    ) -> Figure:
+        """Colours of one label in one patch, with the fitted model drawn over them.
+
+        Top row: 2-D histograms (log density) of the colour planes r-g, r-b and g-b
+        (`PAIRS`), at equal scale, so that distances are true. Bottom row: histograms of
+        the channels. Drawn over them: the median colour (if the statistic has
+        ``median_r``, ``median_g``, ``median_b``) and the model of the statistic
+        (`ColorStatistics.plot_overlay`), both with the parameters of the patch, the
+        values the fields interpolate at its centre (`grids`).
+
+        Only the patch is read from the image. Its colours are sampled as in the fit
+        (at most `group_size` pixels); for smaller patches they are the pixels of the
+        fit.
+
+        Parameters
+        ----------
+        image : darsia.Image
+            Colour image (on the grid of the fit).
+        labels : darsia.Image
+            Labels.
+        label : int
+            Label.
+        patch : tuple[int, int]
+            Patch (row, column) in the grid of patches.
+        bins : int
+            Bins per channel of the histograms.
+
+        Returns
+        -------
+        Figure
+            The figure (not shown, not closed).
+
+        """
+        if label not in self.grids:
+            raise ValueError(
+                f"Label {label} is not fitted; fitted: {sorted(self.grids)}."
+            )
+        i, j = patch
+        if not (0 <= i < self.patches[0] and 0 <= j < self.patches[1]):
+            raise ValueError(f"Patch {patch} is not in the grid {self.patches}.")
+        rows, cols = self.row_slices[i], self.col_slices[j]
+        mask = labels.img[rows, cols] == label
+        if not mask.any():
+            raise ValueError(f"No pixels of label {label} in patch {patch}.")
+        rng = np.random.default_rng(self.seed)
+        colors = self._sample(image.img[rows, cols], mask, self.group_size, rng)
+        params = self.grids[label][:, i, j]
+        names = self.statistics.parameter_names
+        medians = ["median_r", "median_g", "median_b"]
+
+        fig, axes = plt.subplots(2, 3, figsize=(12, 7.5), layout="constrained")
+        pairs, marginals = list(axes[0]), list(axes[1])
+        for ax, (a, b) in zip(pairs, PAIRS):
+            ax.hist2d(
+                colors[:, a], colors[:, b], bins=bins, norm=LogNorm(), cmap="Greys"
+            )
+            ax.set_xlabel("rgb"[a])
+            ax.set_ylabel("rgb"[b])
+        for c, ax in enumerate(marginals):
+            ax.hist(colors[:, c], bins=bins, color="0.6")
+            ax.set_xlabel("rgb"[c])
+            ax.set_ylabel("pixels")
+        if set(medians) <= set(names):
+            median = params[[names.index(m) for m in medians]]
+            for n, (ax, (a, b)) in enumerate(zip(pairs, PAIRS)):
+                ax.plot(
+                    median[a],
+                    median[b],
+                    "P",
+                    color="k",
+                    mec="w",
+                    ms=9,
+                    label="median" if n == 0 else None,
+                )
+            for c, ax in enumerate(marginals):
+                ax.axvline(median[c], color="k", lw=1.2)
+        self.statistics.plot_overlay(pairs, marginals, params, self.shared[label])
+        for ax in pairs:
+            ax.set_aspect("equal", adjustable="datalim")
+        if pairs[0].get_legend_handles_labels()[0]:
+            pairs[0].legend(fontsize=7)
+        fit = "own fit" if self.counts[label][i, j] >= self.min_pixels else "filled"
+        fig.suptitle(
+            f"{type(self.statistics).__name__}, label {label}, patch {tuple(patch)}: "
+            f"{int(mask.sum())} pixels ({fit})"
+        )
+        return fig
 
     def summary(self) -> dict[int, dict]:
         """Per label: shared parameters, patches with an own fit, parameter ranges."""

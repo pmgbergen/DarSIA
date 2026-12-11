@@ -7,11 +7,20 @@ interpolated in space (`PatchedColorStatistics`). The model and the formulas are
 the Notes of `ColorStatistics` and of its subclasses.
 """
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 import darsia
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+
+PAIRS = ((0, 1), (0, 2), (1, 2))
+"""Channel pairs (r-g, r-b, g-b) of the colour planes in figures."""
 
 
 class ColorStatistics(ABC):
@@ -132,6 +141,32 @@ class ColorStatistics(ABC):
         -------
         np.ndarray
             Values (N,) in [0, 1].
+
+        """
+
+    def plot_overlay(
+        self,
+        pairs: list[Axes],
+        marginals: list[Axes],
+        params: np.ndarray,
+        shared: np.ndarray,
+    ) -> None:
+        """Draw the model of one group over its colours (default: nothing).
+
+        Used by `PatchedColorStatistics.patch_figure`. Everything drawn is an
+        orthogonal projection of the model in colour space: onto the colour planes
+        of `PAIRS` and onto the channel axes.
+
+        Parameters
+        ----------
+        pairs : list[Axes]
+            Three axes, the colour planes of `PAIRS` (first channel horizontal).
+        marginals : list[Axes]
+            Three axes, the channels r, g, b (horizontal).
+        params : np.ndarray
+            Parameters (P,) of the group.
+        shared : np.ndarray
+            Shared parameters.
 
         """
 

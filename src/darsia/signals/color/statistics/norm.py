@@ -1,8 +1,16 @@
 """Colour statistics by the distance from the median colour (direction-free)."""
 
-import numpy as np
+from __future__ import annotations
 
-from .base import ColorStatistics, linear_score, percentiles
+from typing import TYPE_CHECKING
+
+import numpy as np
+from matplotlib.patches import Circle
+
+from .base import PAIRS, ColorStatistics, linear_score, percentiles
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
 
 
 class NormStatistics(ColorStatistics):
@@ -95,3 +103,47 @@ class NormStatistics(ColorStatistics):
         """
         distance = np.linalg.norm(colors - params[..., 0:3], axis=1)
         return linear_score(distance, params[..., 3], params[..., 4])
+
+    def plot_overlay(
+        self,
+        pairs: list[Axes],
+        marginals: list[Axes],
+        params: np.ndarray,
+        shared: np.ndarray,
+    ) -> None:
+        r"""Draw the noise and key spheres, projected.
+
+        A sphere of radius :math:`r` around the median projects exactly onto the disc
+        of radius :math:`r` around the projected median: circles at
+        :math:`r = \nu` (dashed) and :math:`\kappa` (dotted) in the colour planes, and
+        the intervals :math:`m_c \pm \nu`, :math:`m_c \pm \kappa` on the channel axes.
+
+        Parameters
+        ----------
+        pairs : list[Axes]
+            Three axes, the colour planes of `PAIRS`.
+        marginals : list[Axes]
+            Three axes, the channels r, g, b.
+        params : np.ndarray
+            Parameters (5,) of the group.
+        shared : np.ndarray
+            Unused (empty).
+
+        """
+        median = params[0:3]
+        spheres = ((params[3], "--", "noise"), (params[4], ":", "key"))
+        for n, (ax, (i, j)) in enumerate(zip(pairs, PAIRS)):
+            for r, style, name in spheres:
+                circle = Circle(
+                    (median[i], median[j]),
+                    r,
+                    fill=False,
+                    ls=style,
+                    color="C3",
+                    label=name if n == 0 else None,
+                )
+                ax.add_patch(circle)
+        for c, ax in enumerate(marginals):
+            for r, style, _ in spheres:
+                for sign in (-1, 1):
+                    ax.axvline(median[c] + sign * r, color="C3", ls=style, lw=1.0)

@@ -7,9 +7,16 @@ grains) and brighter ones on the bright arm (bright grains, reflections). The di
 off the axis (side) catches grains of another hue.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
-from .base import ColorStatistics, linear_score, percentiles
+from .base import PAIRS, ColorStatistics, linear_score, percentiles
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
 
 
 class ArmStatistics(ColorStatistics):
@@ -212,3 +219,58 @@ class ArmStatistics(ColorStatistics):
         if not self.side:
             return arm
         return np.minimum(arm, linear_score(d, params[..., 7], params[..., 8]))
+
+    def plot_overlay(
+        self,
+        pairs: list[Axes],
+        marginals: list[Axes],
+        params: np.ndarray,
+        shared: np.ndarray,
+    ) -> None:
+        r"""Draw the arms and the side distances, projected.
+
+        In a colour plane, the axis segment :math:`m + t a`,
+        :math:`t \in [-\kappa_\text{dark}, \kappa_\text{bright}]`, with dots at the
+        noise and crosses at the key distances of the arms. The side distances bound
+        the cylinder :math:`\{d \le r\}` around the axis; its projection is exactly the
+        strip of half-width :math:`r` around the projected axis, drawn by lines at
+        :math:`r = \nu_\text{side}` (dashed) and :math:`\kappa_\text{side}` (dotted).
+        On a channel axis :math:`c`, the noise (dashed) and key (dotted) points of the
+        arms project to :math:`m_c + t a_c`.
+
+        Parameters
+        ----------
+        pairs : list[Axes]
+            Three axes, the colour planes of `PAIRS`.
+        marginals : list[Axes]
+            Three axes, the channels r, g, b.
+        params : np.ndarray
+            Parameters (9,) of the group.
+        shared : np.ndarray
+            Main axis (3,).
+
+        """
+        median, axis = params[0:3], shared
+        t_noise = np.array([-params[3], params[5]])  # noise_dark, noise_bright
+        t_key = np.array([-params[4], params[6]])  # key_dark, key_bright
+        sides = ((params[7], "--", "noise side"), (params[8], ":", "key side"))
+        for n, (ax, (i, j)) in enumerate(zip(pairs, PAIRS)):
+            m, a = median[[i, j]], axis[[i, j]]
+            noise, key = m + t_noise[:, None] * a, m + t_key[:, None] * a
+            ax.plot(*key.T, color="C3", lw=1.2, label="axis" if n == 0 else None)
+            ax.plot(*noise.T, "o", color="C3", ms=4, label="noise" if n == 0 else None)
+            ax.plot(*key.T, "x", color="C3", ms=6, label="key" if n == 0 else None)
+            length = np.linalg.norm(a)
+            if length < 1e-6:
+                continue  # axis normal to the plane: no strip
+            normal = np.array([-a[1], a[0]]) / length
+            for r, style, name in sides:
+                for sign in (-1, 1):
+                    line = key + sign * r * normal
+                    label = name if n == 0 and sign == 1 else None
+                    ax.plot(*line.T, style, color="C1", lw=1.0, label=label)
+        for c, ax in enumerate(marginals):
+            for t in t_noise:
+                ax.axvline(median[c] + t * axis[c], color="C3", ls="--", lw=1.0)
+            for t in t_key:
+                ax.axvline(median[c] + t * axis[c], color="C3", ls=":", lw=1.0)
