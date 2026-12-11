@@ -42,10 +42,6 @@ MIN_MEDIAN = 1e-3
 """Default lower bound of the median colours (colours in [0, 1]; finite log)."""
 COARSE_WIDTH = 1000
 """Default approximate width of the raster the gain is evaluated on before upsampling."""
-MAX_SWEEPS = 10_000
-"""Default maximum sweeps of the alternating least squares of the light."""
-TOLERANCE = 1e-7
-"""Default change of the log light (relative gain) below which the sweeps stop."""
 PANEL_WIDTH = 6.0
 """Width (inches) of one map in the diagnostic figures; the height follows the image."""
 TITLE_SPACE = 0.6
@@ -53,20 +49,18 @@ TITLE_SPACE = 0.6
 
 
 def fit_light(
-    log_medians: np.ndarray,
-    weights: np.ndarray,
-    pixels: np.ndarray,
-    max_sweeps: int = MAX_SWEEPS,
-    tolerance: float = TOLERANCE,
-) -> tuple[np.ndarray, np.ndarray, int]:
+    log_medians: np.ndarray, weights: np.ndarray, pixels: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Weighted least squares of ``log m_k(p) = a_k + l(p)``, per colour channel.
 
-    Alternating means (block coordinate descent of the convex quadratic): the colour of
-    a region is the weighted mean of ``log m_k(p) - l(p)`` over its patches, the light
-    of a patch the weighted mean of ``log m_k(p) - a_k`` over its regions. The light has
-    mean 0 over the pixels, which fixes the free constant (the overall brightness is
-    kept). With regions and patches in several unconnected groups, the levels of the
-    groups relative to each other are not determined (see `count_components`).
+    Exact solution of the normal equations. The light of a patch is the weighted mean
+    of ``log m_k(p) - a_k`` over its regions; inserted into the equations of the colours,
+    this leaves the K x K system ``S a = b`` (Schur complement, see the Notes of
+    `ColorStatisticsIlluminationCorrection`), solved by least squares (minimum norm).
+    The light has mean 0 over the pixels, which fixes the free constant (the overall
+    brightness is kept). With regions and patches in several unconnected groups, the
+    levels of the groups relative to each other are not determined (see
+    `count_components`).
 
     Parameters
     ----------
@@ -76,10 +70,6 @@ def fit_light(
         Weights (K, 3, R, C), 0 where a region has no own fit in a patch.
     pixels : np.ndarray
         Pixels (R, C) of the fitted regions per patch, for the mean of the light.
-    max_sweeps : int
-        Maximum sweeps; a warning is logged if they do not suffice.
-    tolerance : float
-        Largest change of the log light in a sweep below which the sweeps stop.
 
     Returns
     -------
@@ -87,36 +77,31 @@ def fit_light(
         Log light (3, R, C); 0 in patches without weight.
     np.ndarray
         Log colours (K, 3) of the regions.
-    int
-        Sweeps used.
 
     """
-    patch_weight = weights.sum(axis=0)
-    region_weight = np.maximum(weights.sum(axis=(2, 3)), 1e-300)
-    covered = patch_weight > 0
-    safe_patch_weight = np.maximum(patch_weight, 1e-300)
-    weighted = weights * log_medians
+    num_regions, channels = weights.shape[:2]
     light = np.zeros(log_medians.shape[1:])
-    colour = np.zeros(log_medians.shape[:2])
-    for sweep in range(1, max_sweeps + 1):
-        colour = (weighted - weights * light).sum(axis=(2, 3)) / region_weight
-        new = (weighted - weights * colour[..., None, None]).sum(axis=0)
-        new = np.where(covered, new / safe_patch_weight, 0.0)
-        # Gauge: mean 0 over the pixels, per channel.
-        mean = (new * pixels).sum(axis=(1, 2)) / max(pixels.sum(), 1e-300)
-        new = np.where(covered, new - mean[:, None, None], 0.0)
-        change = np.max(np.abs(new - light))
-        light = new
-        if change < tolerance:
-            break
-    else:
-        logger.warning(
-            f"Illumination: the light did not converge in {sweep} sweeps (last change "
-            f"{change:.1e} of the log light). Regions linked only through few patches "
-            "are fitted slowly, and their light relative to each other may be off; use "
-            "fewer or larger patches, or facies instead of labels."
-        )
-    return light, colour, sweep
+    colour = np.zeros((num_regions, channels))
+    for c in range(channels):
+        w = weights[:, c].reshape(num_regions, -1)
+        y = log_medians[:, c].reshape(num_regions, -1)
+        patch_weight = w.sum(axis=0)
+        covered = patch_weight > 0
+        w, y, patch_weight = w[:, covered], y[:, covered], patch_weight[covered]
+        patch_sum = (w * y).sum(axis=0)
+        # Schur complement: a weighted graph Laplacian of the regions.
+        share = w / patch_weight
+        schur = np.diag(w.sum(axis=1)) - share @ w.T
+        rhs = (w * y).sum(axis=1) - share @ patch_sum
+        colour[:, c] = np.linalg.lstsq(schur, rhs, rcond=None)[0]
+        channel = np.zeros(covered.size)
+        channel[covered] = (patch_sum - w.T @ colour[:, c]) / patch_weight
+        light[c] = channel.reshape(light.shape[1:])
+    # Gauge: mean 0 over the pixels, per channel; the colours take the shift.
+    mean = (light * pixels).sum(axis=(1, 2)) / max(pixels.sum(), 1e-300)
+    covered = weights.sum(axis=0) > 0
+    light = np.where(covered, light - mean[:, None, None], 0.0)
+    return light, colour + mean[None, :]
 
 
 def fit_residuals(
@@ -334,23 +319,33 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     brightness is kept, and :math:`e^{a_k}` is the colour of region :math:`k` under the
     mean light (`region_colours`).
 
-    `fit_light` solves the normal equations by alternating means (block coordinate
-    descent of the convex quadratic :math:`J`),
+    `fit_light` solves the normal equations exactly. With :math:`y_k(p) = \log m_k(p)`,
+    :math:`R_k = \sum_p w_k(p)` and :math:`D(p) = \sum_k w_k(p)` (covered patches,
+    :math:`D(p) > 0`), the equation of :math:`l` gives the light of a patch as the
+    weighted mean of the reports of its regions,
 
     .. math::
 
-        a_k = \frac{\sum_{p \in P_k} w_k(p) \bigl(\log m_k(p) - l(p)\bigr)}
-                   {\sum_{p \in P_k} w_k(p)}, \qquad
-        l(p) = \frac{\sum_{k : p \in P_k} w_k(p) \bigl(\log m_k(p) - a_k\bigr)}
-                    {\sum_{k : p \in P_k} w_k(p)},
+        l(p) = \frac{1}{D(p)} \sum_k w_k(p) \bigl(y_k(p) - a_k\bigr).
 
-    followed by a shift of :math:`l` to the gauge, until :math:`\max_p |\Delta l(p)| <`
-    `tolerance` (at most `max_sweeps` sweeps; a warning if they do not suffice).
-    Convergence is slow when the regions are linked through long chains of patches
-    (thousands of sweeps on a layered rig; each sweep is cheap). The step criterion
-    bounds the error only indirectly: with a contraction factor :math:`\rho` per
-    sweep, the remaining error is about :math:`\max_p |\Delta l(p)|\, \rho / (1 -
-    \rho)`, large when :math:`\rho` is close to 1 (regions linked by few patches).
+    Inserted into the equations of :math:`a` (Schur complement), this leaves a
+    :math:`K \times K` system for the colours,
+
+    .. math::
+
+        S a = b, \qquad
+        S_{kj} = \delta_{kj} R_k - c_{kj}, \quad
+        c_{kj} = \sum_p \frac{w_k(p)\, w_j(p)}{D(p)}, \qquad
+        b_k = \sum_p w_k(p) \Bigl(y_k(p) - \frac{1}{D(p)} \sum_j w_j(p)\, y_j(p)\Bigr).
+
+    :math:`S` is a weighted graph Laplacian of the regions (rows sum to 0): regions are
+    linked with the conductance :math:`c_{kj}` through the patches they share. Its
+    kernel are the constants on each connected group (see Identifiability), to which
+    :math:`b` is orthogonal; the least-squares solution of minimum norm is taken, then
+    :math:`l` from the equation above, then the shift to the gauge. :math:`K` is the
+    number of regions, so the solve is cheap and exact, without iteration or tolerance.
+    Regions linked through few patches (a small spectral gap of :math:`S`) have colours
+    that are sensitive to the data: a statistical, not a numerical, limitation.
 
     **Identifiability.** Let :math:`G` be the bipartite graph of regions and patches
     with an edge for :math:`p \in P_k`. :math:`J` vanishes for :math:`\varepsilon = 0`
@@ -495,8 +490,6 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         statistics: PatchedColorStatistics,
         ids: list[int] | None = None,
         min_median: float = MIN_MEDIAN,
-        max_sweeps: int = MAX_SWEEPS,
-        tolerance: float = TOLERANCE,
         coarse_width: int = COARSE_WIDTH,
     ) -> ColorStatisticsIlluminationCorrection:
         """Fit the gain field on a baseline.
@@ -515,11 +508,6 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         min_median : float
             Lower bound of the median colours (colours in [0, 1]), for a finite log;
             bounded medians get almost no weight.
-        max_sweeps : int
-            Maximum sweeps of the fit of the light (`fit_light`); a warning is logged if
-            they do not suffice.
-        tolerance : float
-            Largest change of the log light in a sweep below which the sweeps stop.
         coarse_width : int
             Approximate width of the raster the gain is evaluated on before it is
             upsampled bilinearly to the image (see `coarse`); kept for the correction.
@@ -532,8 +520,6 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         """
         for name, value in (
             ("min_median", min_median),
-            ("max_sweeps", max_sweeps),
-            ("tolerance", tolerance),
             ("coarse_width", coarse_width),
         ):
             if not value > 0:
@@ -566,9 +552,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                     "min_pixels."
                 )
             log_medians, weights = np.array(log_medians), np.array(weights)
-            light, colour, sweeps = fit_light(
-                log_medians, weights, pixels, max_sweeps, tolerance
-            )
+            light, colour = fit_light(log_medians, weights, pixels)
             region_residuals, self.patch_residuals = fit_residuals(
                 log_medians, weights, light, colour
             )
@@ -583,7 +567,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             self.region_pixels = np.array(region_pixels)
             self.region_patches = (weights.sum(axis=1) > 0).sum(axis=(1, 2))
             self.region_residuals = region_residuals
-            logger.info(f"Illumination: light fitted in {sweeps} sweeps.")
+            logger.info(
+                f"Illumination: light fitted ({len(kept)} regions, "
+                f"{weights[0, 0].size} patches)."
+            )
         self._log_diagnostics()
 
         field = next(iter(statistics.fields.values()))[0]
