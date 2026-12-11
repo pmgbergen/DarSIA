@@ -930,8 +930,6 @@ class Rig:
             statistics,
             ids=config.labels,
             min_median=config.min_median,
-            max_sweeps=config.max_sweeps,
-            tolerance=config.tolerance,
             coarse_width=config.coarse_width,
         )
         del regions
