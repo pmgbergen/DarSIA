@@ -250,3 +250,145 @@ def stretch_channels(img: darsia.Image) -> darsia.Image:
     result = img.copy()
     result.img = stretched
     return result
+
+
+PANEL_WIDTH = 6.0
+"""Default width (inches) of one map in `plot_patch_maps`; the height follows the image."""
+TITLE_SPACE = 0.6
+"""Height (inches) added per row of maps in `plot_patch_maps` for the panel title."""
+
+
+def _patch_edges(centres: np.ndarray, length: int) -> np.ndarray:
+    """Pixel edges of patches along one axis, from their centres.
+
+    Patches tiling ``[0, length)`` without gaps or overlap are recovered exactly: a
+    patch of the pixels ``start, ..., stop - 1`` has the centre ``(start + stop - 1) / 2``
+    and the edges ``start - 0.5`` and ``stop - 0.5``, so the edges follow from the
+    first one by ``e[i + 1] = 2 c[i] - e[i]``. Other centres get edges halfway between
+    neighbouring centres and the image border as outer edges.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        Increasing patch centres (pixels).
+    length : int
+        Number of pixels along the axis.
+
+    Returns
+    -------
+    np.ndarray
+        Edges (len(centres) + 1,), in pixel coordinates (pixel centres at integers).
+
+    """
+    centres = np.asarray(centres, dtype=float)
+    edges = np.empty(len(centres) + 1)
+    edges[0] = -0.5
+    for i, centre in enumerate(centres):
+        edges[i + 1] = 2 * centre - edges[i]
+    if np.all(np.diff(edges) > 0) and abs(edges[-1] - (length - 0.5)) < 1e-6:
+        return edges
+    middle = (centres[:-1] + centres[1:]) / 2
+    return np.concatenate([[-0.5], middle, [length - 0.5]])
+
+
+def _per_map(value, num: int, name: str) -> list:
+    """A keyword of `plot_patch_maps` per map: a list or tuple as given, else repeated."""
+    if isinstance(value, (list, tuple)):
+        if len(value) != num:
+            raise ValueError(f"{name} has {len(value)} entries for {num} maps.")
+        return list(value)
+    return [value] * num
+
+
+def plot_patch_maps(
+    maps: list[np.ndarray],
+    titles: list[str],
+    rows: np.ndarray,
+    cols: np.ndarray,
+    shape: tuple[int, ...],
+    suptitle: Optional[str] = None,
+    labels: str | list[str] = "",
+    cmap: str | list[str] = "viridis",
+    vmin: Optional[float] | list[Optional[float]] = None,
+    vmax: Optional[float] | list[Optional[float]] = None,
+    ncols: int = 2,
+    panel_width: float = PANEL_WIDTH,
+) -> plt.Figure:
+    """Figure of maps given per patch, each drawn over the image it covers.
+
+    Every map holds one value per patch of a grid of patches (e.g. a parameter of
+    `PatchedColorStatistics` or the light of `ColorStatisticsIlluminationCorrection`).
+    Each patch is drawn as a rectangle over its pixels, so the maps can be compared
+    with the image. The patch edges are reconstructed from the centres, exactly for
+    patches tiling the image (also of unequal size, e.g. a smaller last patch).
+
+    Parameters
+    ----------
+    maps : list[np.ndarray]
+        Values (R, C) per patch, one array per map. NaN is drawn blank.
+    titles : list[str]
+        Title per map.
+    rows, cols : np.ndarray
+        Patch centres (R,) and (C,) in pixels.
+    shape : tuple[int, ...]
+        Shape of the image the patches cover (rows, cols, ...).
+    suptitle : str, optional
+        Title of the figure.
+    labels, cmap : str or list[str]
+        Colour bar label and colour map, one for all maps or one per map.
+    vmin, vmax : float or list[float], optional
+        Colour range, one for all maps or one per map (None: from the data).
+    ncols : int
+        Maps per row of the figure.
+    panel_width : float
+        Width of one map in inches; the height follows the aspect ratio of the image.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The figure (not shown, not closed).
+
+    """
+    num = len(maps)
+    if len(titles) != num:
+        raise ValueError(f"{len(titles)} titles for {num} maps.")
+    options = zip(
+        _per_map(labels, num, "labels"),
+        _per_map(cmap, num, "cmap"),
+        _per_map(vmin, num, "vmin"),
+        _per_map(vmax, num, "vmax"),
+    )
+    height, width = shape[:2]
+    row_edges = _patch_edges(rows, height)
+    col_edges = _patch_edges(cols, width)
+    nrows = -(-num // ncols)
+    panel_height = panel_width * height / width + TITLE_SPACE
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(panel_width * ncols, panel_height * nrows),
+        squeeze=False,
+        layout="constrained",
+    )
+    for ax, data, title, (label, colours, low, high) in zip(
+        axes.flat, maps, titles, options
+    ):
+        mesh = ax.pcolormesh(
+            col_edges,
+            row_edges,
+            np.ma.masked_invalid(data),
+            cmap=colours,
+            vmin=low,
+            vmax=high,
+        )
+        ax.set_xlim(-0.5, width - 0.5)
+        ax.set_ylim(height - 0.5, -0.5)
+        ax.set_aspect("equal")
+        fig.colorbar(mesh, ax=ax, shrink=0.9).set_label(label)
+        ax.set_title(title, fontsize=10)
+        ax.axis("off")
+    for ax in axes.flat[num:]:
+        ax.axis("off")
+    if suptitle is not None:
+        fig.suptitle(suptitle)
+    return fig
