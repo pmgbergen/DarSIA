@@ -13,7 +13,7 @@ from .base import ColorStatistics, linear_score, percentiles
 
 
 class ArmStatistics(ColorStatistics):
-    """Dark arm, bright arm and side distance around the median colour.
+    r"""Dark arm, bright arm and side distance around the median colour.
 
     Shared parameter: the main axis `a` of the colours relative to their group median
     (oriented so that `t = (c - median) . a > 0` is brighter). Per group: the median
@@ -21,6 +21,67 @@ class ArmStatistics(ColorStatistics):
     distance (`|r - t a|`), the noise and key percentiles. A colour scores 1 up to the
     noise distance, 0 from the key distance on, linearly between; the score is the
     minimum of the switched-on terms.
+
+    Notes
+    -----
+    **Physics.** Under linear colour mixing, a pixel with grain fraction
+    :math:`\varphi` has the colour :math:`(1 - \varphi)\, m + \varphi\, g`, on the
+    segment from the typical colour :math:`m` of its facies to the grain colour
+    :math:`g`. Most grains differ from the pore space mainly in brightness, so the
+    colours of a facies spread along one main axis: dark grains on the dark arm,
+    bright grains and reflections on the bright arm. Grains of another hue leave the
+    axis sideways.
+
+    **Shared parameter: the main axis** (`fit_shared`, per label). From each group
+    :math:`G_j` of the label take a sample of colours and subtract the group median
+    :math:`m_j`, which removes what varies between patches (light, colour trends):
+    :math:`r_i = c_i - m_{j(i)}`. With :math:`\bar r` the mean of the pooled
+    :math:`r_i`,
+
+    .. math::
+
+        a = \operatorname*{arg\,max}_{|v| = 1} \sum_i \bigl((r_i - \bar r) \cdot
+        v\bigr)^2 ,
+
+    the first right singular vector of the centred matrix of the :math:`r_i` (the
+    first principal component), with the sign chosen so that :math:`\sum_c a_c \ge 0`:
+    for an axis that is mostly brightness, :math:`t > 0` is brighter. One axis for the
+    whole label, so that the arms mean the same in every patch and the parameters can
+    be interpolated.
+
+    **Group parameters** (`fit`). The marginal median :math:`m` of the group and, with
+
+    .. math::
+
+        t = (c - m) \cdot a, \qquad d = \bigl|c - m - t\, a\bigr| ,
+
+    the noise and key percentiles :math:`(\nu, \kappa)` (`noise_percentile`,
+    `key_percentile`) of three distances: the dark arm :math:`\{-t : t < 0\}`, the
+    bright arm :math:`\{t : t > 0\}` and the side distance :math:`\{d\}`. An arm
+    without colours gets :math:`(0, 0)`. Nine parameters:
+    :math:`\theta = (m, \nu_{dark}, \kappa_{dark}, \nu_{bright}, \kappa_{bright},
+    \nu_{side}, \kappa_{side})`.
+
+    **Score** (`evaluate`). With the linear score :math:`\sigma(x; \nu, \kappa) = 1 -
+    \operatorname{clip}\bigl((x - \nu)/(\kappa - \nu), 0, 1\bigr)` (1 everywhere if
+    :math:`\kappa \le \nu`),
+
+    .. math::
+
+        s(c) = \min\Bigl(\sigma_{arm}(t),\; \sigma(d; \nu_{side}, \kappa_{side})\Bigr),
+        \qquad \sigma_{arm}(t) = \begin{cases}
+        \sigma(-t; \nu_{dark}, \kappa_{dark}) & t < 0, \\
+        \sigma(t; \nu_{bright}, \kappa_{bright}) & t \ge 0,
+        \end{cases}
+
+    where a switched-off term (`dark`, `bright`, `side`) counts as 1.
+
+    **Equivariance.** Under a grey light :math:`c \mapsto \lambda c`, also one varying
+    between patches, the axis stays (if all patches share the same spread, the pooled
+    spread is a positive multiple of it), all distances scale by :math:`\lambda` and
+    the score is unchanged. Under a coloured light the axis rotates and the distances
+    stretch unevenly; only the median follows exactly (see `ColorStatistics`).
+
     """
 
     parameter_names = (
@@ -43,7 +104,8 @@ class ArmStatistics(ColorStatistics):
         noise_percentile: float = 90.0,
         key_percentile: float = 99.5,
     ) -> None:
-        """
+        """Choose the terms of the score and the two percentiles.
+
         Parameters
         ----------
         dark, bright, side : bool
@@ -63,7 +125,19 @@ class ArmStatistics(ColorStatistics):
         self.key_percentile = key_percentile
 
     def fit_shared(self, groups: list[np.ndarray]) -> np.ndarray:
-        """Main axis of the colours relative to their group medians."""
+        """Main axis of the colours relative to their group medians (SVD).
+
+        Parameters
+        ----------
+        groups : list[np.ndarray]
+            Colours (N_i, 3) of each group; empty groups are skipped.
+
+        Returns
+        -------
+        np.ndarray
+            Unit axis (3,), oriented so that its components sum to at least 0.
+
+        """
         relative = np.concatenate(
             [g - np.median(g, axis=0) for g in groups if len(g) > 0]
         )
@@ -81,6 +155,21 @@ class ArmStatistics(ColorStatistics):
         return t, d
 
     def fit(self, colors: np.ndarray, shared: np.ndarray) -> np.ndarray:
+        """Median colour and noise/key percentiles of the arms and the side distance.
+
+        Parameters
+        ----------
+        colors : np.ndarray
+            Colours (N, 3) of one group.
+        shared : np.ndarray
+            Main axis (3,) of the label (`fit_shared`).
+
+        Returns
+        -------
+        np.ndarray
+            Parameters (9,), in the order of `parameter_names`.
+
+        """
         median = np.median(colors, axis=0)
         t, d = self._coordinates(colors, median, shared)
         p = (self.noise_percentile, self.key_percentile)
@@ -96,6 +185,23 @@ class ArmStatistics(ColorStatistics):
     def evaluate(
         self, colors: np.ndarray, params: np.ndarray, shared: np.ndarray
     ) -> np.ndarray:
+        """Score colours: the minimum of the switched-on arm and side scores.
+
+        Parameters
+        ----------
+        colors : np.ndarray
+            Colours (N, 3).
+        params : np.ndarray
+            Parameters, constant (9,) or per colour (N, 9).
+        shared : np.ndarray
+            Main axis (3,).
+
+        Returns
+        -------
+        np.ndarray
+            Values (N,) in [0, 1].
+
+        """
         t, d = self._coordinates(colors, params[..., 0:3], shared)
         ones = np.ones(len(colors))
         dark = linear_score(-t, params[..., 3], params[..., 4]) if self.dark else ones

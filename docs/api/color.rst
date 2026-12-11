@@ -32,3 +32,21 @@ Label-to-colour maps
    LabelColorPathMap
    LabelColorSpectrumMap
    LabelColorPathMapRegression
+
+Colour statistics
+=================
+
+Characteristic colours of pixel groups (e.g. one facies in one patch) and scores of
+colours against them, fitted patch-wise and interpolated over the image. Used by the
+image porosity and by :class:`~darsia.ColorStatisticsIlluminationCorrection`. The
+model and the formulas are in the Notes of each class.
+
+.. currentmodule:: darsia.signals.color.statistics
+
+.. autosummary::
+   :toctree: generated/
+
+   ColorStatistics
+   ArmStatistics
+   NormStatistics
+   PatchedColorStatistics
