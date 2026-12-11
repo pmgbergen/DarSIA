@@ -14,8 +14,10 @@ import logging
 import numpy as np
 import scipy.interpolate
 import scipy.ndimage
+from matplotlib.figure import Figure
 
 import darsia
+from darsia.utils.augmented_plotting import plot_patch_maps
 
 from .base import ColorStatistics
 
@@ -239,6 +241,12 @@ class PatchedColorStatistics:
         """Pixels (R, C) per label and patch."""
         self.fields: dict[int, list[_SmoothField]] = {}
         """Interpolated parameter fields per label."""
+        self.shape: tuple[int, int] | None = None
+        """Shape (rows, cols) of the image fitted on."""
+        self.rows: np.ndarray | None = None
+        """Rows of the patch centres (pixels)."""
+        self.cols: np.ndarray | None = None
+        """Columns of the patch centres (pixels)."""
 
     @staticmethod
     def _sample(
@@ -281,6 +289,8 @@ class PatchedColorStatistics:
         col_centres = np.array(
             [(c.start + min(c.stop, width) - 1) / 2 for _, c in rois[0]]
         )
+        self.shape = (height, width)
+        self.rows, self.cols = row_centres, col_centres
 
         # Pass 1: pixel counts and small samples per label for the shared parameters.
         group_cap = max(1000, self.sample_size // (num_rows * num_cols))
@@ -392,6 +402,84 @@ class PatchedColorStatistics:
     def __call__(self, image: darsia.Image, labels: darsia.Image) -> darsia.Image:
         """Fit and evaluate on the same image."""
         return self.fit(image, labels).evaluate(image, labels)
+
+    def parameter_figure(
+        self,
+        label: int,
+        names: list[str] | None = None,
+        filled: bool = False,
+        ncols: int = 2,
+        gain: float = 1.0,
+    ) -> Figure:
+        """Maps of the parameters of one label per patch (`darsia.plot_patch_maps`).
+
+        Each map shows one parameter at patch resolution, each patch drawn over its
+        pixels: the values the fields interpolate (`grids`). With ``smoothing > 0``
+        these are the smoothed values.
+
+        Parameters
+        ----------
+        label : int
+            Label.
+        names : list[str], optional
+            Parameters to show, from `parameter_names` of the statistic,
+            ``"pixels"`` for the pixel counts of the label per patch, and
+            ``"median_rgb"`` for the median colour in true colours, if the statistic
+            has ``median_r``, ``median_g`` and ``median_b`` (default: all
+            parameters and the pixel counts).
+        filled : bool
+            Whether to show the values filled into patches without an own fit (fewer
+            than `min_pixels` pixels of the label); light grey otherwise.
+        ncols : int
+            Maps per row of the figure.
+        gain : float
+            Factor on the colours of ``"median_rgb"``, for dark images (display only).
+
+        Returns
+        -------
+        Figure
+            The figure (not shown, not closed).
+
+        """
+        if label not in self.grids:
+            raise ValueError(
+                f"Label {label} is not fitted; fitted: {sorted(self.grids)}."
+            )
+        known = self.statistics.parameter_names
+        medians = ["median_r", "median_g", "median_b"]
+        extra = ["pixels"] + (["median_rgb"] if set(medians) <= set(known) else [])
+        names = [*known, "pixels"] if names is None else list(names)
+        unknown = [n for n in names if n not in [*known, *extra]]
+        if unknown:
+            raise ValueError(
+                f"Unknown parameters {unknown}; known: {[*known, *extra]}."
+            )
+        counts = self.counts[label]
+        show = filled | (counts >= self.min_pixels)
+        grids = np.where(show, self.grids[label], np.nan)
+        maps = []
+        for n in names:
+            if n == "pixels":
+                maps.append(counts)
+            elif n == "median_rgb":
+                rgb = [grids[known.index(m)] for m in medians]
+                maps.append(gain * np.stack(rgb, axis=-1))
+            else:
+                maps.append(grids[known.index(n)])
+        titles = [
+            f"{n} (x {gain:g})" if n == "median_rgb" and gain != 1.0 else n
+            for n in names
+        ]
+        blank = "filled" if filled else "grey: no own fit"
+        return plot_patch_maps(
+            maps,
+            titles,
+            self.rows,
+            self.cols,
+            self.shape,
+            suptitle=f"{type(self.statistics).__name__}, label {label} ({blank})",
+            ncols=ncols,
+        )
 
     def summary(self) -> dict[int, dict]:
         """Per label: shared parameters, patches with an own fit, parameter ranges."""

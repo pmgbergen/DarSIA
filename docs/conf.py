@@ -101,6 +101,7 @@ sphinx_gallery_conf = {
     "within_subsection_order": "FileNameSortKey",
     "subsection_order": [
         "../examples/io",
+        "../examples/color_statistics",
         "../examples/corrections",
         "../examples/restoration",
         "../examples/segmentation",

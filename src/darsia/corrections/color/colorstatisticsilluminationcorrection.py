@@ -577,7 +577,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
         Maps at patch resolution, each patch drawn over its pixels
         (`darsia.plot_patch_maps`): the light in percent from the mean (symmetric
-        colour scale) and the residual, blank in patches without an own fit of a
+        colour scale) and the residual, grey in patches without an own fit of a
         region.
 
         Returns
@@ -595,7 +595,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         ]
         return plot_patch_maps(
             [*relative, 100 * self.patch_residuals],
-            [*titles, "RMS residual per patch (blank: no region of its own)"],
+            [*titles, "RMS residual per patch (grey: no region of its own)"],
             self.rows,
             self.cols,
             self.shape,

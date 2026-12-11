@@ -325,7 +325,8 @@ def plot_patch_maps(
     Parameters
     ----------
     maps : list[np.ndarray]
-        Values (R, C) per patch, one array per map. NaN is drawn blank.
+        Values (R, C) per patch, one array per map. NaN is drawn light grey. A map
+        (R, C, 3) is drawn as RGB colours, clipped to [0, 1], without colour bar.
     titles : list[str]
         Title per map.
     rows, cols : np.ndarray
@@ -373,20 +374,34 @@ def plot_patch_maps(
     for ax, data, title, (label, colours, low, high) in zip(
         axes.flat, maps, titles, options
     ):
-        mesh = ax.pcolormesh(
-            col_edges,
-            row_edges,
-            np.ma.masked_invalid(data),
-            cmap=colours,
-            vmin=low,
-            vmax=high,
-        )
+        if np.ndim(data) == 3:
+            # True colours; patches with NaN are transparent (light grey).
+            rgba = np.concatenate(
+                [
+                    np.clip(np.nan_to_num(data), 0.0, 1.0),
+                    np.all(np.isfinite(data), axis=-1, keepdims=True),
+                ],
+                axis=-1,
+            )
+            ax.pcolormesh(col_edges, row_edges, rgba)
+        else:
+            mesh = ax.pcolormesh(
+                col_edges,
+                row_edges,
+                np.ma.masked_invalid(data),
+                cmap=colours,
+                vmin=low,
+                vmax=high,
+            )
+            fig.colorbar(mesh, ax=ax, shrink=0.9).set_label(label)
         ax.set_xlim(-0.5, width - 0.5)
         ax.set_ylim(height - 0.5, -0.5)
         ax.set_aspect("equal")
-        fig.colorbar(mesh, ax=ax, shrink=0.9).set_label(label)
         ax.set_title(title, fontsize=10)
-        ax.axis("off")
+        # Frame of the image and a light background, so blank patches stay visible.
+        ax.set_facecolor("0.9")
+        ax.set_xticks([])
+        ax.set_yticks([])
     for ax in axes.flat[num:]:
         ax.axis("off")
     if suptitle is not None:

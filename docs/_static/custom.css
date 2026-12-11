@@ -24,3 +24,9 @@ table.autosummary td:first-child {
 .sphx-glr-thumbcontainer {
     min-height: 250px;
 }
+
+/* Hide the "Go to the end to download" note at the top of each gallery page;
+   the download links stay at the end. */
+div.sphx-glr-download-link-note {
+    display: none;
+}
