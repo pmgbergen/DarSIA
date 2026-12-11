@@ -108,6 +108,14 @@ Detection
    orthogonal_colors
    monochromatic_concentration_analysis
 
+Plotting
+========
+
+.. autosummary::
+   :toctree: generated/
+
+   plot_patch_maps
+
 Data types and miscellany
 =========================
 

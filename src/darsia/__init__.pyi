@@ -468,6 +468,7 @@ from .utils.augmented_plotting import (
     plot_distribution_on_image as plot_distribution_on_image,
 )
 from .utils.augmented_plotting import plot_image_statistics as plot_image_statistics
+from .utils.augmented_plotting import plot_patch_maps as plot_patch_maps
 from .utils.augmented_plotting import stretch_channels as stretch_channels
 from .utils.box import bounding_box as bounding_box
 from .utils.box import bounding_box_inverse as bounding_box_inverse

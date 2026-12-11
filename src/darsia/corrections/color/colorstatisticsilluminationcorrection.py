@@ -16,7 +16,6 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import skimage
@@ -28,6 +27,7 @@ from darsia.signals.color.statistics.patched import (
     _smooth_grid,
     _SmoothField,
 )
+from darsia.utils.augmented_plotting import plot_patch_maps
 
 try:
     from numba import njit, prange
@@ -42,10 +42,6 @@ MIN_MEDIAN = 1e-3
 """Default lower bound of the median colours (colours in [0, 1]; finite log)."""
 COARSE_WIDTH = 1000
 """Default approximate width of the raster the gain is evaluated on before upsampling."""
-PANEL_WIDTH = 6.0
-"""Width (inches) of one map in the diagnostic figures; the height follows the image."""
-TITLE_SPACE = 0.6
-"""Height (inches) added per row of maps for the panel title."""
 
 
 def fit_light(
@@ -177,60 +173,6 @@ def count_components(weights: np.ndarray) -> int:
     )
     _, component = connected_components(graph, directed=False)
     return int(np.unique(component[:num_regions]).size)
-
-
-# TODO: Move to darsia.utils.augmented_plotting (public) once a second user appears;
-# then pass arrays and titles instead of dicts, and draw at the patch centres
-# (pcolormesh), exact also for patches of unequal size.
-def _patch_maps_figure(
-    panels: list[dict], shape: tuple[int, ...], title: str, cols: int = 2
-) -> Figure:
-    """Figure of maps on a grid of patches, each stretched over the image.
-
-    Parameters
-    ----------
-    panels : list[dict]
-        One dict per map with keys `data` (R, C), `title`, `label` (colour bar), and
-        optionally `cmap`, `vmin`, `vmax`. NaN is drawn blank.
-    shape : tuple[int, ...]
-        Shape of the image the patches cover (rows, cols, ...), for the aspect ratio.
-    title : str
-        Title of the figure.
-    cols : int
-        Panels per row.
-
-    Returns
-    -------
-    Figure
-        The figure (not shown, not closed).
-
-    """
-    rows = -(-len(panels) // cols)
-    height = PANEL_WIDTH * shape[0] / shape[1] + TITLE_SPACE
-    fig, axes = plt.subplots(
-        rows,
-        cols,
-        figsize=(PANEL_WIDTH * cols, height * rows),
-        squeeze=False,
-        layout="constrained",
-    )
-    extent = (0, shape[1], shape[0], 0)
-    for ax, panel in zip(axes.flat, panels):
-        image = ax.imshow(
-            panel["data"],
-            extent=extent,
-            interpolation="nearest",
-            cmap=panel.get("cmap", "viridis"),
-            vmin=panel.get("vmin"),
-            vmax=panel.get("vmax"),
-        )
-        fig.colorbar(image, ax=ax, shrink=0.9).set_label(panel["label"])
-        ax.set_title(panel["title"], fontsize=10)
-        ax.axis("off")
-    for ax in axes.flat[len(panels) :]:
-        ax.axis("off")
-    fig.suptitle(title)
-    return fig
 
 
 def _linear_weights(
@@ -633,9 +575,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     def fit_figure(self) -> Figure:
         """Light per colour channel and RMS residual per patch.
 
-        Maps at patch resolution, stretched over the image: the light in percent from
-        the mean (symmetric colour scale) and the residual, blank in patches without
-        an own fit of a region.
+        Maps at patch resolution, each patch drawn over its pixels
+        (`darsia.plot_patch_maps`): the light in percent from the mean (symmetric
+        colour scale) and the residual, blank in patches without an own fit of a
+        region.
 
         Returns
         -------
@@ -646,27 +589,21 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         self._check_diagnostics()
         relative = 100 * (np.exp(self.light) - 1)
         bound = max(float(np.max(np.abs(relative))), 1e-6)
-        panels = [
-            {
-                "data": channel,
-                "title": f"light, {name} (percent from the mean)",
-                "label": "%",
-                "cmap": "coolwarm",
-                "vmin": -bound,
-                "vmax": bound,
-            }
-            for name, channel in zip(("red", "green", "blue"), relative)
+        titles = [
+            f"light, {name} (percent from the mean)"
+            for name in ("red", "green", "blue")
         ]
-        panels.append(
-            {
-                "data": 100 * self.patch_residuals,
-                "title": "RMS residual per patch (blank: no region of its own)",
-                "label": "%",
-                "vmin": 0,
-            }
-        )
-        return _patch_maps_figure(
-            panels, self.shape, f"Illumination fit ({self.components} group(s))"
+        return plot_patch_maps(
+            [*relative, 100 * self.patch_residuals],
+            [*titles, "RMS residual per patch (blank: no region of its own)"],
+            self.rows,
+            self.cols,
+            self.shape,
+            suptitle=f"Illumination fit ({self.components} group(s))",
+            labels="%",
+            cmap=["coolwarm"] * 3 + ["viridis"],
+            vmin=[-bound] * 3 + [0.0],
+            vmax=[bound] * 3 + [None],
         )
 
     def _log_diagnostics(self) -> None:
