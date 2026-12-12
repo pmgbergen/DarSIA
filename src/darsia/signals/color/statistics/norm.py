@@ -7,7 +7,15 @@ from typing import TYPE_CHECKING
 import numpy as np
 from matplotlib.patches import Circle
 
-from .base import PAIRS, ColorStatistics, linear_score, percentiles
+from .base import (
+    PAIRS,
+    ColorStatistics,
+    channel_quantiles,
+    check_levels,
+    linear_score,
+    percentiles,
+    quantile_names,
+)
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -30,7 +38,10 @@ class NormStatistics(ColorStatistics):
     parameter_names = ("median_r", "median_g", "median_b", "noise", "key")
 
     def __init__(
-        self, noise_percentile: float = 90.0, key_percentile: float = 99.5
+        self,
+        noise_percentile: float = 90.0,
+        key_percentile: float = 99.5,
+        channel_quantiles: tuple[float, ...] = (),
     ) -> None:
         """Choose the two percentiles of the distances.
 
@@ -40,10 +51,17 @@ class NormStatistics(ColorStatistics):
             Percentile of the distances below which a colour scores 1.
         key_percentile : float
             Percentile of the distances from which on a colour scores 0.
+        channel_quantiles : tuple[float, ...]
+            Levels (percent) of per-channel quantiles appended to the parameters
+            (see `ColorStatistics`); default none.
 
         """
         self.noise_percentile = noise_percentile
         self.key_percentile = key_percentile
+        self.channel_quantiles = check_levels(channel_quantiles)
+        self.parameter_names = NormStatistics.parameter_names + quantile_names(
+            self.channel_quantiles
+        )
 
     def fit(self, colors: np.ndarray, shared: np.ndarray) -> np.ndarray:
         """Median colour and noise/key percentiles of the distances from it.
@@ -58,13 +76,19 @@ class NormStatistics(ColorStatistics):
         Returns
         -------
         np.ndarray
-            Parameters (5,), in the order of `parameter_names`.
+            Parameters (5 + 3L,), in the order of `parameter_names`.
 
         """
         median = np.median(colors, axis=0)
         distance = np.linalg.norm(colors - median, axis=1)
         p = (self.noise_percentile, self.key_percentile)
-        return np.array([*median, *percentiles(distance, *p)])
+        return np.array(
+            [
+                *median,
+                *percentiles(distance, *p),
+                *channel_quantiles(colors, self.channel_quantiles),
+            ]
+        )
 
     def evaluate(
         self, colors: np.ndarray, params: np.ndarray, shared: np.ndarray
