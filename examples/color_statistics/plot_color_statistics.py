@@ -80,7 +80,10 @@ for ax in axes:
 #
 # :meth:`~darsia.signals.color.statistics.PatchedColorStatistics.parameter_figure`
 # draws the fitted parameters of one layer per patch, each patch over its pixels.
-# Grey patches have no fit of their own. First the median colour in true colours,
+# Grey patches have no fit of their own; they are filled from their neighbours, and
+# all parameters are interpolated between the patch centres (see the Notes of
+# :class:`~darsia.signals.color.statistics.PatchedColorStatistics`; ``filled=True``
+# shows the filled values). First the median colour in true colours,
 # brightened by the same gain as the photo above, next to the pixel counts of the
 # layer per patch.
 
@@ -125,74 +128,19 @@ statistics.parameter_figure(
 )
 
 # %%
-# Between the patches
-# -------------------
-# Each parameter is interpolated separately, by a cubic spline through the values at
-# the patch centres, continued linearly beyond the outer centres (dashed), so trends
-# towards the image border are followed. Patches without a fit of their own are first
-# filled from their neighbours (a Gaussian average weighted by the pixel counts, open
-# circles). Every pixel is then evaluated with the parameters at its location.
-#
-# The profiles follow the red median along two rows of patch centres: the row with
-# the most fits of the layer, and one at its lower edge with few. Between the centres
-# the cubic spline may overshoot the fitted values slightly.
-
-own = statistics.counts[layer] >= statistics.min_pixels
-fits = own.sum(axis=1)
-shown = [int(fits.argmax()), int(np.flatnonzero(fits > 0)[-1])]
-columns = np.arange(statistics.shape[1])
-
-fig, ax = plt.subplots(figsize=(8, 3), layout="constrained")
-for i, colour in zip(shown, ("C3", "C0")):
-    row = statistics.rows[i]
-    values = statistics.grids[layer][0, i]
-    profile = statistics.fields[layer][0](np.array([row]), columns)[0]
-    ax.plot(columns, profile, color=colour, label=f"row {row:.0f}")
-    ax.plot(statistics.cols[own[i]], values[own[i]], "o", color=colour)
-    ax.plot(statistics.cols[~own[i]], values[~own[i]], "o", mfc="none", color=colour)
-for col in statistics.cols[[0, -1]]:
-    ax.axvline(col, color="0.6", ls="--", lw=0.8)
-ax.set_xlabel("column (pixels)")
-ax.set_ylabel("median, red")
-ax.set_title(f"layer {layer}: filled dots own fit, open dots filled", fontsize=10)
-ax.legend(fontsize=8)
-
-# %%
 # One patch in colour space
 # -------------------------
 # The maps show numbers; the colours behind them are a cloud in the 3-D colour space.
-# Two patches of the layer: a typical one in the middle, and the one with the
-# brightest median, at the left end.
+# Two patches (row, column) of the layer, read off the maps above: a typical one in
+# the middle, and the one with the brightest median, at the left end.
 
-counts = statistics.counts[layer]
-full = np.argwhere(counts == counts.max())
-middle = np.array([(len(statistics.rows) - 1) / 2, (len(statistics.cols) - 1) / 2])
-typical = tuple(int(x) for x in full[np.abs(full - middle).sum(axis=1).argmin()])
-brightest = np.where(own, statistics.grids[layer][0], -np.inf).argmax()
-mixed = tuple(int(x) for x in np.unravel_index(brightest, own.shape))
+typical, mixed = (8, 14), (9, 2)
 
-aspect = baseline.img.shape[1] / baseline.img.shape[0]
-fig, axes = plt.subplots(
-    1, 3, figsize=(9.5, 2.6), layout="constrained", width_ratios=[aspect, 1, 1]
-)
-axes[0].imshow(np.clip(BRIGHTEN * baseline.img, 0, 1))
-for (i, j), name, colour in ((typical, "typical", "C1"), (mixed, "mixed", "C3")):
-    rows, cols = statistics.row_slices[i], statistics.col_slices[j]
-    axes[0].add_patch(
-        plt.Rectangle(
-            (cols.start - 0.5, rows.start - 0.5),
-            cols.stop - cols.start,
-            rows.stop - rows.start,
-            fill=False,
-            color=colour,
-            lw=1.5,
-        )
-    )
-    ax = axes[1] if name == "typical" else axes[2]
-    ax.imshow(np.clip(BRIGHTEN * baseline.img[rows, cols], 0, 1))
-    ax.contour(labels.img[rows, cols] == layer, levels=[0.5], colors=colour)
-    ax.set_title(f"{name}, patch {(i, j)}", fontsize=10)
-for ax in axes:
+fig, axes = plt.subplots(1, 2, figsize=(6, 3), layout="constrained")
+for ax, (name, (i, j)) in zip(axes, {"typical": typical, "mixed": mixed}.items()):
+    crop = baseline.img[statistics.row_slices[i], statistics.col_slices[j]]
+    ax.imshow(np.clip(BRIGHTEN * crop, 0, 1))
+    ax.set_title(f"{name}, patch {(i, j)} (brightened)", fontsize=10)
     ax.set_axis_off()
 
 # %%
