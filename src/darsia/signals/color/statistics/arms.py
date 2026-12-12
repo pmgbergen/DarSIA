@@ -1,11 +1,4 @@
-"""Colour statistics with a dark and a bright arm along the main colour axis.
-
-Under linear colour mixing, a pixel covering pore space and some grain lies on the line
-from the typical colour to the grain colour, at the grain fraction. Along the main
-colour axis of a facies (mostly brightness), darker colours lie on the dark arm (dark
-grains) and brighter ones on the bright arm (bright grains, reflections). The distance
-off the axis (side) catches grains of another hue.
-"""
+"""Colour statistics with a dark and a bright arm along the main colour axis."""
 
 from __future__ import annotations
 
@@ -22,56 +15,31 @@ if TYPE_CHECKING:
 class ArmStatistics(ColorStatistics):
     r"""Dark arm, bright arm and side distance around the median colour.
 
-    Shared parameter: the main axis `a` of the colours relative to their group median
-    (oriented so that `t = (c - median) . a > 0` is brighter). Per group: the median
-    colour and, for the dark arm (`-t`, t < 0), the bright arm (`t`, t > 0) and the side
-    distance (`|r - t a|`), the noise and key percentiles. A colour scores 1 up to the
-    noise distance, 0 from the key distance on, linearly between; the score is the
-    minimum of the switched-on terms.
-
     Notes
     -----
-    **Physics.** Under linear colour mixing, a pixel with grain fraction
-    :math:`\varphi` has the colour :math:`(1 - \varphi)\, m + \varphi\, g`, on the
-    segment from the typical colour :math:`m` of its facies to the grain colour
-    :math:`g`. Most grains differ from the pore space mainly in brightness, so the
-    colours of a facies spread along one main axis: dark grains on the dark arm,
-    bright grains and reflections on the bright arm. Grains of another hue leave the
-    axis sideways.
+    Under linear colour mixing a pixel with grain fraction :math:`\varphi` has the
+    colour :math:`(1 - \varphi)\, m + \varphi\, g`. Grains differ from the typical
+    colour :math:`m` mostly in brightness, so the colours of a facies spread along one
+    main axis: dark grains on the dark arm, bright grains and reflections on the bright
+    arm; grains of another hue leave the axis sideways.
 
-    **Shared parameter: the main axis** (`fit_shared`, per label). From each group
-    :math:`G_j` of the label take a sample of colours and subtract the group median
-    :math:`m_j`, which removes what varies between patches (light, colour trends):
-    :math:`r_i = c_i - m_{j(i)}`. With :math:`\bar r` the mean of the pooled
-    :math:`r_i`,
+    **Shared axis** (`fit_shared`, per label). With :math:`r_i = c_i - m_{j(i)}` the
+    colours relative to their group medians, pooled over the groups and centred,
+    :math:`a` is their first principal component (first right singular vector),
+    oriented so that :math:`\sum_c a_c \ge 0` (:math:`t > 0` is brighter).
 
-    .. math::
-
-        a = \operatorname*{arg\,max}_{|v| = 1} \sum_i \bigl((r_i - \bar r) \cdot
-        v\bigr)^2 ,
-
-    the first right singular vector of the centred matrix of the :math:`r_i` (the
-    first principal component), with the sign chosen so that :math:`\sum_c a_c \ge 0`:
-    for an axis that is mostly brightness, :math:`t > 0` is brighter. One axis for the
-    whole label, so that the arms mean the same in every patch and the parameters can
-    be interpolated.
-
-    **Group parameters** (`fit`). The marginal median :math:`m` of the group and, with
+    **Group parameters** (`fit`). The median :math:`m` and, with
 
     .. math::
 
         t = (c - m) \cdot a, \qquad d = \bigl|c - m - t\, a\bigr| ,
 
-    the noise and key percentiles :math:`(\nu, \kappa)` (`noise_percentile`,
-    `key_percentile`) of three distances: the dark arm :math:`\{-t : t < 0\}`, the
-    bright arm :math:`\{t : t > 0\}` and the side distance :math:`\{d\}`. An arm
-    without colours gets :math:`(0, 0)`. Nine parameters:
-    :math:`\theta = (m, \nu_{dark}, \kappa_{dark}, \nu_{bright}, \kappa_{bright},
-    \nu_{side}, \kappa_{side})`.
+    the noise and key percentiles :math:`(\nu, \kappa)` of the dark arm
+    :math:`\{-t : t < 0\}`, the bright arm :math:`\{t : t > 0\}` and the side
+    distance :math:`\{d\}`: nine parameters.
 
-    **Score** (`evaluate`). With the linear score :math:`\sigma(x; \nu, \kappa) = 1 -
-    \operatorname{clip}\bigl((x - \nu)/(\kappa - \nu), 0, 1\bigr)` (1 everywhere if
-    :math:`\kappa \le \nu`),
+    **Score** (`evaluate`). With :math:`\sigma(x; \nu, \kappa) = 1 -
+    \operatorname{clip}\bigl((x - \nu)/(\kappa - \nu), 0, 1\bigr)`,
 
     .. math::
 
@@ -81,13 +49,8 @@ class ArmStatistics(ColorStatistics):
         \sigma(t; \nu_{bright}, \kappa_{bright}) & t \ge 0,
         \end{cases}
 
-    where a switched-off term (`dark`, `bright`, `side`) counts as 1.
-
-    **Equivariance.** Under a grey light :math:`c \mapsto \lambda c`, also one varying
-    between patches, the axis stays (if all patches share the same spread, the pooled
-    spread is a positive multiple of it), all distances scale by :math:`\lambda` and
-    the score is unchanged. Under a coloured light the axis rotates and the distances
-    stretch unevenly; only the median follows exactly (see `ColorStatistics`).
+    where a switched-off term counts as 1. Under a coloured light the axis rotates and
+    the score changes (see `ColorStatistics`).
 
     """
 

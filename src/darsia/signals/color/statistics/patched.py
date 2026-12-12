@@ -1,11 +1,4 @@
-"""Colour statistics per patch and label, interpolated smoothly over the image.
-
-Illumination varies over an image, so the colour statistics of a facies vary in space.
-Assuming the same facies has the same colour distribution up to illumination, the
-statistics are fitted per patch and label and interpolated into smooth fields; every
-pixel is then scored with the statistics at its location. The steps are written out in
-the Notes of `PatchedColorStatistics`.
-"""
+"""Colour statistics per patch and label, interpolated smoothly over the image."""
 
 from __future__ import annotations
 
@@ -140,63 +133,32 @@ def _smooth_grid(values: np.ndarray, weights: np.ndarray, sigma: float) -> np.nd
 class PatchedColorStatistics:
     r"""A colour statistic per patch and label, as smooth fields over the image.
 
-    Fit: per label, the shared parameters from a sample of all patches; per patch and
-    label with at least `min_pixels` pixels, the parameters of the statistic. The
-    parameters at the patch centres are smoothed (normalised Gaussian, weights = pixel
-    counts; fills patches without enough pixels) and interpolated by cubic splines.
-    Evaluation: every pixel is scored with the parameters of its label at its location.
+    The light varies over an image, so the colours of a facies vary in space; the
+    statistic is fitted per patch and interpolated, and every pixel is scored with the
+    parameters of its label at its location.
 
     Notes
     -----
-    **Groups.** The image is divided into :math:`R \times C` patches :math:`p`
-    (`patches`, :class:`darsia.Patches`) with centres :math:`(y_p, x_p)` in pixels. A
-    group is the set of pixels of label :math:`k` in patch :math:`p`, with
-    :math:`n_k(p)` pixels (`counts`). The patch must be small enough that the light is
-    about constant across it and large enough for stable percentiles.
+    **Fit.** A group is label :math:`k` in patch :math:`p`, with :math:`n_k(p)`
+    pixels (`counts`). The shared parameters of a label come from random samples of
+    its patches (`sample_size`); a patch with :math:`n_k(p) \ge n_{\min}`
+    (`min_pixels`) gets its own fit :math:`\theta_k(p)`, on at most `group_size`
+    random pixels (`seed`).
 
-    **Shared parameters** (per label). From every patch with
-    :math:`n_k(p) \ge n_{\min}` (`min_pixels`), a random sample of at most
-    :math:`\max(1000, N_s / (R C))` pixels (:math:`N_s` = `sample_size`);
-    :math:`\eta_k` = `fit_shared` of these samples (`shared`). A label without such a
-    patch uses one sample of at most :math:`N_s` of all its pixels.
-
-    **Group parameters.** For every patch with :math:`n_k(p) \ge n_{\min}`,
-    :math:`\theta_k(p)` = `fit` on a random sample of at most `group_size` of its
-    pixels (for normally distributed colours, the median of :math:`10^5`
-    pixels has a standard error of about :math:`0.4\,\%` of their standard
-    deviation). Patches below :math:`n_{\min}` get no own fit. A
-    label without any own patch gets one fit of the pooled sample, constant in space.
-    The random samples are reproducible (`seed`).
-
-    **Smoothing and filling** (`grids`). With weights :math:`n_k(p)` on the own
-    patches (0 elsewhere) and a Gaussian :math:`G_\sigma` on the patch grid
-    (:math:`\sigma` = `smoothing`, in patches),
+    **Smoothing and filling** (`grids`). With a Gaussian :math:`G_\sigma` on the patch
+    grid (:math:`\sigma` = `smoothing`) and weights :math:`n_k` on the own patches,
 
     .. math::
 
         \tilde\theta_k(p) = \frac{\sum_q G_\sigma(p - q)\, n_k(q)\, \theta_k(q)}
         {\sum_q G_\sigma(p - q)\, n_k(q)} .
 
-    :math:`\sigma = 0` keeps the own values. Patches without an own fit are filled by
-    the same formula with :math:`\sigma` doubled (starting at 1) until all are filled.
-    Smoothing flattens trends towards the borders, hence the default 0.
+    :math:`\sigma = 0` keeps the own values; patches without an own fit are filled by
+    the same formula with :math:`\sigma` doubled until all are filled.
 
-    **Interpolation** (`fields`). Each parameter is interpolated separately: a cubic
-    spline through the values at the patch centres (degree lower for fewer than 4
-    patches along an axis), continued linearly beyond the outer centres with the slope
-    there, so trends towards the image border (e.g. vignetting) are followed. A
-    percentile interpolated this way is not the percentile of an interpolated
-    distribution; for parameters varying smoothly over the patches the difference is
-    small.
-
-    **Evaluation.** A pixel at :math:`x` with label :math:`k` and colour :math:`c`
-    gets :math:`s(c; \theta_k(x), \eta_k)`, and 0 for labels without a fit. The image
-    is processed in blocks of rows (`block_pixels`) to bound the memory.
-
-    **Equivariance.** Under a light that varies smoothly over the image, every patch
-    carries its local light, so the fields follow it. The per-channel medians follow
-    a coloured light exactly; the arm and norm distances only a grey one (see
-    :class:`ColorStatistics`).
+    **Interpolation** (`fields`). Per parameter, a cubic spline through the patch
+    centres, continued linearly beyond the outer centres, so trends towards the image
+    border (e.g. vignetting) are followed.
     """
 
     def __init__(
