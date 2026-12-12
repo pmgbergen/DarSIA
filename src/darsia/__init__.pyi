@@ -85,6 +85,10 @@ from .corrections.color.illuminationcorrection import (
 from .corrections.color.patchwiseilluminationcorrection import (
     PatchwiseIlluminationCorrection as PatchwiseIlluminationCorrection,
 )
+from .corrections.color.referencecolours import ArmColours as ArmColours
+from .corrections.color.referencecolours import MedianColours as MedianColours
+from .corrections.color.referencecolours import QuantileColours as QuantileColours
+from .corrections.color.referencecolours import ReferenceColours as ReferenceColours
 from .corrections.color.relativecolorcorrection import (
     RelativeColorCorrection as RelativeColorCorrection,
 )

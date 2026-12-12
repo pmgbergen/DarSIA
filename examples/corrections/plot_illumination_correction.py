@@ -42,15 +42,18 @@ def show_photo(ax, photo, title):
 
 
 def correction_for(
-    photo: darsia.Image, regions: darsia.Image | None = None
+    photo: darsia.Image,
+    regions: darsia.Image | None = None,
+    references: tuple = (darsia.MedianColours(),),
 ) -> darsia.ColorStatisticsIlluminationCorrection:
     """Illumination correction fitted on a photo, with the layers as regions unless
-    other regions are given."""
+    other regions are given, and the median colours unless other references are
+    given."""
     statistics = PatchedColorStatistics(
-        ArmStatistics(), patches=PATCHES, min_pixels=500
+        ArmStatistics(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
     )
     return darsia.ColorStatisticsIlluminationCorrection().setup(
-        photo, labels if regions is None else regions, statistics
+        photo, labels if regions is None else regions, statistics, references=references
     )
 
 
@@ -260,6 +263,66 @@ fig.colorbar(im, ax=axes[2], shrink=0.9)
 for c, name in enumerate("RGB"):
     low, high = np.percentile(recovered[..., c], [1, 99])
     print(f"{name}: fitted / expected gain between {low:.3f} and {high:.3f} (1-99 %)")
+
+# %%
+# More reference colours: the grains
+# ----------------------------------
+# The median is one colour per layer. The darker and brighter grains of a layer are the
+# same material in every patch too, so their colours follow the same light and can
+# serve as further reference colours (``references``), each with its own colour and
+# all with the same light. Per-channel quantiles
+# (:class:`~darsia.QuantileColours`, here the 10 % and 90 % levels) follow a light per
+# channel exactly, like the median. The ends of the arms (:class:`~darsia.ArmColours`)
+# lie on one colour axis per layer, which a light of changing colour turns, so they
+# follow it only approximately. The gradient above is such a light (30 % in red, 10 %
+# in blue), and the error of the recovered gradient shows the difference.
+
+REFERENCES = {
+    "median": (darsia.MedianColours(),),
+    "median + quantiles": (darsia.MedianColours(), darsia.QuantileColours()),
+    "median + arm ends": (darsia.MedianColours(), darsia.ArmColours()),
+}
+
+gains = {}
+fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
+for ax, (name, references) in zip(axes, REFERENCES.items()):
+    gains[name] = gain_of(correction_for(baseline, references=references))
+    error = gain_of(correction_for(lit, references=references)) * light / gains[name]
+    error /= np.median(error, axis=(0, 1))
+    im = ax.imshow(error[..., 0], cmap="coolwarm", vmin=0.9, vmax=1.1)
+    ax.set_title(f"error (red), {name}", fontsize=10)
+    ax.set_axis_off()
+    fig.colorbar(im, ax=ax, shrink=0.9)
+    low, high = np.percentile(error[..., 0], [1, 99])
+    print(f"{name:20s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
+
+# %%
+# The fit with the quantiles reports a mismatch per reference colour (in percent).
+# The dark quantiles fit worst: a little added light, such as the black level of the
+# camera, is a larger part of a dark colour, so dark colours do not follow a pure
+# product (assumption A2 of the class).
+
+table = correction_for(baseline, references=REFERENCES["median + quantiles"])
+table = table.region_table()
+print(
+    table.pivot(index="region", columns="reference", values="residual_percent").round(1)
+)
+
+# %%
+# On the baseline itself, the three fits differ most in blue: by 5-10 % in the sand,
+# with a tilt from top to bottom, and by more than 20 % along the top, where the almost
+# black region 0 lies, and at the bottom edge, where the gain is extrapolated. Blue is
+# the darkest channel of these sands, and an added offset weighs most in dark values,
+# so there the reference colours disagree most about the light. Red and green differ
+# by a few percent.
+
+fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), layout="constrained")
+for ax, name in zip(axes, ["median + quantiles", "median + arm ends"]):
+    ratio = gains[name][..., 2] / gains["median"][..., 2]
+    im = ax.imshow(ratio, cmap="coolwarm", vmin=0.8, vmax=1.25)
+    ax.set_title(f"gain (blue): {name} / median", fontsize=10)
+    ax.set_axis_off()
+    fig.colorbar(im, ax=ax, shrink=0.9)
 
 # %%
 # One target per layer

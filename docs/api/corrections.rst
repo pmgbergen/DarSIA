@@ -48,6 +48,10 @@ Illumination correction
    PatchwiseIlluminationCorrection
    DynamicIlluminationCorrection
    ColorStatisticsIlluminationCorrection
+   ReferenceColours
+   MedianColours
+   QuantileColours
+   ArmColours
 
 Colour balance
 ==============
