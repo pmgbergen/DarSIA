@@ -99,7 +99,12 @@ statistics.parameter_figure(layer, ["median_r", "median_g", "median_b"], ncols=3
 # bright along the upper edge and at the right end, darkest low in the middle. Part of
 # this is the light, part may be the sand itself (packing, fines); the statistics
 # record both and do not separate them. Separating them is the task of the
-# illumination correction, which compares several layers in the same patches.
+# illumination correction, which compares several layers in the same patches (see
+# :ref:`sphx_glr_auto_examples_corrections_plot_illumination_correction.py`). It
+# builds on the medians because they follow a light that multiplies each channel
+# exactly, :math:`m \mapsto D m` with :math:`D = \operatorname{diag}(L_r, L_g, L_b)`,
+# even a coloured one; the distances of the arms follow only a grey light (see the
+# Notes of :class:`~darsia.signals.color.statistics.ColorStatistics`).
 #
 # The brightest patches, at the left end, are of another kind: there the segmentation
 # has joined a thin bright stripe of sand, left of the fault, to the layer. These
@@ -235,6 +240,10 @@ norm.patch_figure(baseline, labels, layer, typical)
 # The scores of the layer, for both statistics (1 typical, 0 key colour or beyond).
 # The arms are stricter: they mark the dark lines that cross the layer, and more single
 # grains; the sphere marks the lines only faintly.
+#
+# These scores are what the image porosity uses with ``method = "color_statistics"``
+# (``statistic = "arms"`` or ``"norm"``); see the section "Colour statistics: arms and
+# norm" of :ref:`sphx_glr_auto_examples_porosity_plot_image_porosity.py`.
 
 layer_rows = np.flatnonzero((labels.img == layer).any(axis=1))
 window = slice(layer_rows[0], layer_rows[-1] + 1)
