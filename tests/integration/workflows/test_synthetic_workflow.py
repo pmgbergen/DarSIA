@@ -49,11 +49,14 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
     return 1.0 if union == 0 else np.count_nonzero(a & b) / union
 
 
-@pytest.fixture(scope="module", params=["crop", "no_crop", "illumination"])
+@pytest.fixture(
+    scope="module", params=["crop", "no_crop", "illumination", "illumination_no_rois"]
+)
 def experiment(request, tmp_path_factory) -> SyntheticExperiment:
     """The synthetic experiment (files and ground truth), with a curvature crop of the
     full image, or without (the physical size then comes from `[rig]` alone), or with
-    uneven light and the illumination correction from colour statistics (with crop)."""
+    uneven light and the illumination correction from colour statistics (with crop),
+    also with a red block in the top sand left out of the fit by `no_rois`."""
     keep = os.environ.get(KEEP)
     folder = (
         Path(keep) / request.param
@@ -63,7 +66,8 @@ def experiment(request, tmp_path_factory) -> SyntheticExperiment:
     return make_synthetic_experiment(
         folder,
         crop=request.param != "no_crop",
-        illumination=request.param == "illumination",
+        illumination=request.param.startswith("illumination"),
+        checker=request.param == "illumination_no_rois",
     )
 
 
@@ -152,7 +156,9 @@ def test_illumination_correction(experiment, results):
 
     The gain of the light varies by up to 20 % between the left and the right edge; after
     the correction, the median colour of each layer is the same on both sides within
-    2 %, and the ratio of sand to seal colour is the painted one within 3 %.
+    2 %, and the ratio of sand to seal colour is the painted one within 3 %. A red block
+    covering most of the top sand of a patch would be read as light there; left out of
+    the fit by a `no_rois` box, it changes nothing (it is left out of the check too).
     """
     if experiment.illumination is None:
         pytest.skip("Even light.")
@@ -167,6 +173,8 @@ def test_illumination_correction(experiment, results):
     left[:, : width // 4] = True
     right[:, -width // 4 :] = True
     clean = ~experiment.grains
+    if experiment.checker is not None:
+        clean &= ~experiment.checker
     raw = darsia.imread(experiment.images[0]).img
     for layer in (0, 1, 2):
         mask = (experiment.layers == layer) & clean

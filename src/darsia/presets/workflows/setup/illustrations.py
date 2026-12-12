@@ -22,7 +22,11 @@ def display_step(shape: tuple[int, ...]) -> int:
 
 
 def save_photo_illustration(
-    array: np.ndarray, path: Path, title: str, step: int = 1
+    array: np.ndarray,
+    path: Path,
+    title: str,
+    step: int = 1,
+    outline: np.ndarray | None = None,
 ) -> None:
     """Store a JPG illustration of a photo (colors clipped to [0, 1] if float).
 
@@ -37,6 +41,8 @@ def save_photo_illustration(
     step : int
         Draw every `step`-th pixel (e.g. `display_step(array.shape)`); taken before
         the clipping, so a full-size array is not copied.
+    outline : np.ndarray, optional
+        Boolean mask (H, W) whose boundary is drawn as a white line.
 
     """
     data = np.asarray(array)[::step, ::step]
@@ -44,6 +50,10 @@ def save_photo_illustration(
         data = np.clip(data, 0, 1)
     fig, ax = plt.subplots(figsize=(10, 5))
     ax.imshow(data)
+    if outline is not None:
+        inside = np.asarray(outline)[::step, ::step].astype(float)
+        if inside.min() < inside.max():
+            ax.contour(inside, levels=[0.5], colors="white", linewidths=1)
     ax.set_title(title)
     ax.axis("off")
     path.parent.mkdir(parents=True, exist_ok=True)
