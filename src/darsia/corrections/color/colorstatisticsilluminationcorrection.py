@@ -371,7 +371,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     :math:`L^{1/\gamma}`.
 
     **Assumptions.** (A1) Each region has one true colour; the patch median represents
-    it (the pore colour dominates the patch). (A2) The light is multiplicative per
+    it (the pore colour dominates the patch); other materials are left out by region
+    (`ids`) or, where the segmentation does not separate them (water above the sand, a
+    colour checker), by area (`mask`). (A2) The light is multiplicative per
     channel: no added light (stray light, reflections, the black level of the camera),
     which lifts dark regions by an offset no gain removes. (A3) The light is the same for
     all regions in a patch and varies slowly on the scale of the patches; there is no
@@ -449,6 +451,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         min_median: float = MIN_MEDIAN,
         coarse_width: int = COARSE_WIDTH,
         references: Sequence[ReferenceColours] = (MedianColours(),),
+        mask: darsia.Image | None = None,
     ) -> ColorStatisticsIlluminationCorrection:
         """Fit the gain field on a baseline.
 
@@ -472,6 +475,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         references : Sequence[ReferenceColours]
             Reference colours of each region (default: the median), e.g.
             ``(MedianColours(), QuantileColours())``; see the Notes.
+        mask : darsia.Image, optional
+            Boolean, on the grid of the baseline: the pixels to fit on (default: all),
+            e.g. without the water above the sand or the colour checker. The gain
+            applies to the whole image.
 
         Returns
         -------
@@ -486,7 +493,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             if not value > 0:
                 raise ValueError(f"{name} must be positive, got {value}.")
         with darsia.timed("illumination: colour statistics fit"):
-            statistics.fit(baseline, regions)
+            statistics.fit(baseline, regions, mask=mask)
 
         with darsia.timed("illumination: light per patch"):
             log_colours, weights, kept, names, region_pixels = [], [], [], [], []

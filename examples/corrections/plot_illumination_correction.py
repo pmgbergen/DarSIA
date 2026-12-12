@@ -29,6 +29,9 @@ BRIGHTEN = 2.5
 """Display gain for the dark photo (display only)."""
 PATCHES = (6, 10)
 """Patches (rows, cols) of the colour statistics."""
+SAND_TOP = 0.18
+"""Fraction of the height below which the photo shows only sand: below the water
+above the sand and the colour checker."""
 SAME_SAND_POINTS = ((0.2, 0.5), (0.66, 0.6), (0.76, 0.05))
 """A point (fraction of height, width) in each of the three bright layers, which are
 the same sand: the top layer and the two middle ones on either side of the fault."""
@@ -46,14 +49,18 @@ def correction_for(
     regions: darsia.Image | None = None,
     references: tuple = (darsia.MedianColours(),),
 ) -> darsia.ColorStatisticsIlluminationCorrection:
-    """Illumination correction fitted on a photo, with the layers as regions unless
-    other regions are given, and the median colours unless other references are
+    """Illumination correction fitted on the sand of a photo, with the layers as regions
+    unless other regions are given, and the median colours unless other references are
     given."""
     statistics = PatchedColorStatistics(
         ArmStatistics(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
     )
     return darsia.ColorStatisticsIlluminationCorrection().setup(
-        photo, labels if regions is None else regions, statistics, references=references
+        photo,
+        labels if regions is None else regions,
+        statistics,
+        references=references,
+        mask=sand,
     )
 
 
@@ -83,7 +90,7 @@ def spread(photo: np.ndarray) -> float:
     relative standard deviation of the patch medians (mean of R, G, B), in percent."""
     statistics = PatchedColorStatistics(
         ArmStatistics(), patches=PATCHES, min_pixels=500
-    ).fit(darsia.OpticalImage(photo, color_space="RGB"), labels)
+    ).fit(darsia.OpticalImage(photo, color_space="RGB"), labels, mask=sand)
     values = []
     for k, grid in statistics.grids.items():
         own = statistics.counts[k] >= statistics.min_pixels
@@ -101,6 +108,12 @@ def spread(photo: np.ndarray) -> float:
 # size to keep this page fast. The layers come from the gradient-based segmentation
 # (see :ref:`examples_segmentation`); in the workflows they are the ``labels`` of the
 # rig.
+#
+# Only the sand tells the light: the water above it (the black band at the top) and the
+# colour checker are other materials, whose colour need not follow the light alone.
+# The fit is restricted to the area below them (``mask``, outlined): a box turned into
+# a mask with :func:`~darsia.roi_to_mask`. Unlike leaving out labels, this does not
+# depend on how well the segmentation separates them from the sand.
 
 image = darsia.imread(Path("..") / "images" / "baseline.jpg", dim=2)
 image = image.subregion((slice(0, None), slice(55, 3140)))
@@ -124,9 +137,15 @@ height, width = labels.img.shape
 same_sand = [
     int(labels.img[int(r * height), int(c * width)]) for r, c in SAME_SAND_POINTS
 ]
+sand = darsia.roi_to_mask(
+    darsia.VoxelArray([[int(SAND_TOP * height), 0], [height, width]]),
+    labels,
+    mode="voxels",
+)
 
 fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), layout="constrained")
-show_photo(axes[0], baseline.img, "baseline (brightened)")
+show_photo(axes[0], baseline.img, "baseline (brightened), fitted area outlined")
+axes[0].contour(sand.img, levels=[0.5], colors="white", linewidths=1)
 axes[1].imshow(labels.img, cmap="tab20", interpolation="nearest")
 axes[1].set_title(f"labels ({len(np.unique(labels.img))} layers)", fontsize=10)
 axes[1].set_axis_off()
@@ -218,12 +237,9 @@ correction.fit_figure()
 print(correction.region_table().round(3).to_string(index=False))
 
 # %%
-# The table shows both ends. Region 0, almost black, has by far the
-# largest mismatch: in a very dark region, a little added light (stray light, the black
-# level of the camera) is a large part of the signal, so the light there is no longer a
-# product. A region with a single patch, such as region 1, fits exactly and says
-# nothing about the light. In the workflows, such regions are left out of the fit with
-# ``labels`` (e.g. only the sand); the gain still applies to the whole image.
+# Only the layers inside the outlined area are fitted; the water and the colour
+# checker no longer appear. Regions can also be left out by label (``ids``, in the
+# workflows ``labels``); either way the gain applies to the whole image.
 
 # %%
 # A known gradient of light
@@ -309,12 +325,12 @@ print(
 )
 
 # %%
-# On the baseline itself, the three fits differ most in blue: by 5-10 % in the sand,
-# with a tilt from top to bottom, and by more than 20 % along the top, where the almost
-# black region 0 lies, and at the bottom edge, where the gain is extrapolated. Blue is
-# the darkest channel of these sands, and an added offset weighs most in dark values,
-# so there the reference colours disagree most about the light. Red and green differ
-# by a few percent.
+# On the baseline itself, the three fits differ most in blue, with a tilt from top to
+# bottom: the blue gain of the upper layers is about 10 % higher with the quantiles
+# and 10-25 % with the arm ends, the middle about the same, and the bottom edge, where
+# the gain is extrapolated, 10-30 % lower. Blue is the darkest channel of these sands,
+# and an added offset weighs most in dark values, so there the reference colours
+# disagree most about the light. Red and green differ by a few percent.
 
 fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), layout="constrained")
 for ax, name in zip(axes, ["median + quantiles", "median + arm ends"]):

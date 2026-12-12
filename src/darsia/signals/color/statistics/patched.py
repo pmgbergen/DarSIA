@@ -227,7 +227,12 @@ class PatchedColorStatistics:
         rows, cols = np.divmod(idx, mask.shape[1])
         return np.asarray(img[rows, cols], dtype=float)
 
-    def fit(self, image: darsia.Image, labels: darsia.Image) -> PatchedColorStatistics:
+    def fit(
+        self,
+        image: darsia.Image,
+        labels: darsia.Image,
+        mask: darsia.Image | None = None,
+    ) -> PatchedColorStatistics:
         """Fit the statistic per patch and label and build the smooth fields.
 
         Parameters
@@ -236,6 +241,9 @@ class PatchedColorStatistics:
             Colour image.
         labels : darsia.Image
             Labels on the grid of the image.
+        mask : darsia.Image, optional
+            Boolean, on the grid of the image: the pixels to fit on (default: all).
+            Pixels outside count for no label (`counts`).
 
         Returns
         -------
@@ -243,10 +251,11 @@ class PatchedColorStatistics:
             Self.
 
         """
-        if labels.img.shape != image.img.shape[:2]:
-            raise ValueError(
-                f"Labels {labels.img.shape} and image {image.img.shape[:2]} differ."
-            )
+        for name, other in (("Labels", labels), ("Mask", mask)):
+            if other is not None and other.img.shape != image.img.shape[:2]:
+                raise ValueError(
+                    f"{name} {other.img.shape} and image {image.img.shape[:2]} differ."
+                )
         rng = np.random.default_rng(self.seed)
         height, width = labels.img.shape
         num_rows, num_cols = self.patches
@@ -267,21 +276,29 @@ class PatchedColorStatistics:
         # Pass 1: pixel counts and small samples per label for the shared parameters.
         group_cap = max(1000, self.sample_size // (num_rows * num_cols))
         samples: dict[int, list[np.ndarray]] = {}
+
+        def inside(i: int, j: int, shape: tuple[int, ...]) -> np.ndarray:
+            """Pixels of patch (i, j) to fit on (a view of the mask, or all)."""
+            if mask is None:
+                return np.ones(shape, dtype=bool)
+            return np.asarray(mask.img[rois[i][j]], dtype=bool)
+
         for i in range(num_rows):
             for j in range(num_cols):
                 lab = labels.img[rois[i][j]]
                 img = image.img[rois[i][j]]
-                values, counts = np.unique(lab, return_counts=True)
+                use = inside(i, j, lab.shape)
+                values, counts = np.unique(lab[use], return_counts=True)
                 for k, n in zip(values.tolist(), counts.tolist()):
                     self.counts.setdefault(k, np.zeros((num_rows, num_cols)))[i, j] = n
                     if n >= self.min_pixels:
                         samples.setdefault(k, []).append(
-                            self._sample(img, lab == k, group_cap, rng)
+                            self._sample(img, (lab == k) & use, group_cap, rng)
                         )
         for k in self.counts:
             if k not in samples:
                 # No patch with enough pixels: one group of all patches.
-                samples[k] = [self._pooled(image, labels, k, rng)]
+                samples[k] = [self._pooled(image, labels, mask, k, rng)]
             self.shared[k] = self.statistics.fit_shared(samples[k])
 
         # Pass 2: parameters per patch and label.
@@ -292,11 +309,12 @@ class PatchedColorStatistics:
             for j in range(num_cols):
                 lab = labels.img[rois[i][j]]
                 img = image.img[rois[i][j]]
+                use = inside(i, j, lab.shape)
                 for k in self.counts:
                     n = self.counts[k][i, j]
                     if n < self.min_pixels:
                         continue
-                    colors = self._sample(img, lab == k, self.group_size, rng)
+                    colors = self._sample(img, (lab == k) & use, self.group_size, rng)
                     raw[k][:, i, j] = self.statistics.fit(colors, self.shared[k])
                     weights[k][i, j] = n
 
@@ -319,11 +337,15 @@ class PatchedColorStatistics:
         self,
         image: darsia.Image,
         labels: darsia.Image,
+        mask: darsia.Image | None,
         label: int,
         rng: np.random.Generator,
     ) -> np.ndarray:
-        """Sample of all pixels of a label."""
-        return self._sample(image.img, labels.img == label, self.sample_size, rng)
+        """Sample of all pixels of a label (inside the mask)."""
+        select = labels.img == label
+        if mask is not None:
+            select &= np.asarray(mask.img, dtype=bool)
+        return self._sample(image.img, select, self.sample_size, rng)
 
     def evaluate(
         self, image: darsia.Image, labels: darsia.Image, block_pixels: int = 500_000
