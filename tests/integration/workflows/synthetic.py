@@ -7,7 +7,8 @@ cap under the seal and a yellow aqueous halo around it, mixed linearly with the 
 colour. Static dark grains, as in real sand, are the same in every image; a little
 Gaussian noise differs per image. Optionally, the light is uneven: a smooth gain per
 colour channel (`ILLUMINATION`) multiplies every image, corrected by the illumination
-correction from colour statistics.
+correction from colour statistics; and a red block (`CHECKER`, as a colour checker)
+inside the top sand of every image is left out of that fit by a `no_rois` box.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
 images (PNG, lossless), the coloured segmentation, the imaging and injection protocols
@@ -36,6 +37,8 @@ GAS = np.array([0.95, 0.95, 0.95])
 """Colour of CO2(g) (white)."""
 AQUEOUS = np.array([0.90, 0.80, 0.15])
 """Colour of CO2(aq) (yellow)."""
+CHECKER = np.array([0.85, 0.20, 0.20])
+"""Colour of a foreign block in the top sand, e.g. a colour checker (red)."""
 
 GAS_SATURATION = 0.8
 """Fraction of the gas colour in the gas cap (linear mixing with the sand)."""
@@ -89,6 +92,8 @@ class SyntheticExperiment:
     """Physical size (height, width) of the rig in metres."""
     illumination: np.ndarray | None = None
     """Gain of the uneven light (H, W, 3), if any (`illumination_gain`)."""
+    checker: np.ndarray | None = None
+    """Red block (H, W), bool, if any; the same in every image."""
 
 
 def _interfaces(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
@@ -142,6 +147,7 @@ def make_synthetic_experiment(
     grain_fraction: float = 0.02,
     crop: bool = True,
     illumination: bool = False,
+    checker: bool = False,
 ) -> SyntheticExperiment:
     """Write a synthetic experiment to `folder`.
 
@@ -165,6 +171,10 @@ def make_synthetic_experiment(
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
+    checker : bool
+        Whether a red block (`CHECKER`) covers most of the top sand in the top left
+        patch of the illumination fit, in every image; with `illumination`, a `no_rois`
+        box (`[[roi]] checker`) leaves it out of the fit.
 
     Returns
     -------
@@ -187,6 +197,14 @@ def make_synthetic_experiment(
     layers = np.where(rows < top[None, :], 0, np.where(rows < bottom[None, :], 1, 2))
     background = np.where((layers == 1)[..., None], SEAL, SAND)
     grains = rng.random(shape) < grain_fraction
+    block = None
+    if checker:
+        block = np.zeros(shape, dtype=bool)
+        block[
+            int(0.03 * height) : height // 4, int(0.03 * width) : int(0.23 * width)
+        ] = 1
+        grains &= ~block
+        background[block] = CHECKER
     background[grains] = GRAIN
 
     # Coloured segmentation (pure colours per layer).
@@ -204,6 +222,7 @@ def make_synthetic_experiment(
         layers=layers,
         grains=grains,
         illumination=illumination_gain(shape) if illumination else None,
+        checker=block,
     )
     for k in range(num_images + 1):
         image = background.copy()
@@ -265,12 +284,24 @@ def make_synthetic_experiment(
     last = f"00:{10 * num_images:02d}:00"
     active = ["curvature"] + (["color_statistics_illumination"] if illumination else [])
     active_toml = ", ".join(f'"{name}"' for name in active)
+    # The no_rois box covers the block (physical x to the right, y up from the bottom).
+    checker_section = (
+        f"""no_rois = ["checker"]
+
+[[roi]]
+name = "checker"
+corner_1 = [0.0, 0.7]
+corner_2 = [{0.25 * rig_width}, {rig_height}]
+"""
+        if checker
+        else ""
+    )
     illumination_section = (
-        """
+        f"""
 [corrections.color_statistics_illumination]
 patches = [2, 4]
 min_pixels = 100
-"""
+{checker_section}"""
         if illumination
         else ""
     )

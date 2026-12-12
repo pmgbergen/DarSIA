@@ -1,7 +1,9 @@
 # ROI Reference
 
-ROIs are used in mass/volume/fingers workflows and optionally for color-path calibration.
-They can also be used by `[expert_knowledge]` to constrain saturation and
+ROIs are used in mass/volume/fingers workflows and optionally for color-path calibration
+and the illumination correction from colour statistics
+(`[corrections.color_statistics_illumination] rois`/`no_rois`: where the light is
+fitted). They can also be used by `[expert_knowledge]` to constrain saturation and
 concentration fields (for both analysis and calibration).
 
 ## Global ROI registry
@@ -72,6 +74,9 @@ support `"label"`/`"facies"`/`"intersection"`/`"union"` shapes.
 Crop-style consumers stay box-only: `Image.subregion` only ever takes a
 plain box, and `corrections.color.roi`/`corrections.drift.roi` accept
 `"box"`/`"polygon"` but reduce either to its bounding box before use.
+`corrections.color_statistics_illumination.rois`/`no_rois` accept
+`"box"`/`"polygon"` (a polygon masked to its true footprint); regions are
+left out there by its `labels` instead.
 
 ### Expert knowledge
 Top-level `[expert_knowledge]` (not nested under `[analysis]`, since it

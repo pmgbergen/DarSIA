@@ -31,6 +31,7 @@ from darsia.presets.workflows.setup.illustrations import (
     save_photo_illustration,
     save_scalar_map_illustration,
 )
+from darsia.presets.workflows.utils.roi_masks import geometric_keep_mask
 from darsia.signals.color.statistics import ArmStatistics, PatchedColorStatistics
 
 if TYPE_CHECKING:
@@ -489,6 +490,7 @@ class Rig:
             self.illumination_correction = (
                 self.setup_color_statistics_illumination_correction(
                     corrections_config.color_statistics_illumination,
+                    roi_registry=roi_registry,
                     log=log,
                     show_plot=show_plot,
                 )
@@ -885,23 +887,27 @@ class Rig:
     def setup_color_statistics_illumination_correction(
         self,
         config: ColorStatisticsIlluminationCorrectionConfig,
+        roi_registry: "RoiRegistry | None" = None,
         log: Path | None = None,
         show_plot: bool = False,
     ) -> darsia.ColorStatisticsIlluminationCorrection:
         """Setup and return the illumination correction from colour statistics.
 
         The median colour of every region (`config.regions`) is fitted per patch of the
-        shape-corrected baseline; see `darsia.ColorStatisticsIlluminationCorrection`.
+        shape-corrected baseline, inside `config.rois` and outside `config.no_rois`; see
+        `darsia.ColorStatisticsIlluminationCorrection`.
 
         Parameters
         ----------
         config : ColorStatisticsIlluminationCorrectionConfig
             `[corrections.color_statistics_illumination]`.
+        roi_registry : RoiRegistry, optional
+            Registry of the keys in `config.rois` and `config.no_rois`.
         log : Path, optional
             Folder for the illustrations and diagnostics: `illumination_gain.jpg`,
-            `illumination_corrected_baseline.jpg`, `illumination_light.jpg` (light and
-            residual per patch) and `illumination_regions.csv` (fitted colour and
-            residual per region).
+            `illumination_corrected_baseline.jpg` (with the outline of the fitted area,
+            if restricted), `illumination_light.jpg` (light and residual per patch) and
+            `illumination_regions.csv` (fitted colour and residual per region).
         show_plot : bool
             Whether to show the gain and the light and residual per patch.
 
@@ -924,6 +930,13 @@ class Rig:
                 f"[corrections.color_statistics_illumination] labels {missing} are not "
                 f"in the {config.regions} (regions)."
             )
+        mask = geometric_keep_mask(
+            self.shape_corrected_baseline,
+            config.rois,
+            config.no_rois,
+            roi_registry,
+            "[corrections.color_statistics_illumination]",
+        )
         correction = darsia.ColorStatisticsIlluminationCorrection().setup(
             self.shape_corrected_baseline,
             regions,
@@ -931,6 +944,7 @@ class Rig:
             ids=config.labels,
             min_median=config.min_median,
             coarse_width=config.coarse_width,
+            mask=mask,
         )
         del regions
 
@@ -952,13 +966,16 @@ class Rig:
             save_photo_illustration(
                 corrected.img,
                 log / "illumination_corrected_baseline.jpg",
-                "Illumination-corrected baseline",
+                "Illumination-corrected baseline"
+                + ("" if mask is None else " (white line: edge of the fitted area)"),
                 step=step,
+                outline=None if mask is None else mask.img,
             )
             del corrected
             correction.region_table().to_csv(
                 log / "illumination_regions.csv", index=False, float_format="%.5g"
             )
+        del mask
         if log or show_plot:
             fit_figure = correction.fit_figure()
             if log:

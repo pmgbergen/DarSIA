@@ -160,6 +160,8 @@ setup and applied to every image after the shape corrections.
 [corrections.color_statistics_illumination]
 regions = "facies"   # or "labels", "global"
 labels = [1, 2]      # region IDs to fit the light on; empty (default): all
+rois = []            # [[roi]] keys to fit inside; empty (default): everywhere
+no_rois = ["water"]  # [[roi]] keys never to fit on; empty (default): none
 patches = [20, 20]
 min_pixels = 2000
 smoothing = 0.0      # in patches
@@ -185,7 +187,8 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
   assumptions as formulas: Notes of `darsia.ColorStatisticsIlluminationCorrection`.
 - Diagnostics in the rig figures folder (`setup/rig/figures/`), also logged:
   - `illumination_gain.jpg`: the gain (mean of R, G, B);
-  - `illumination_corrected_baseline.jpg`: the baseline times the gain;
+  - `illumination_corrected_baseline.jpg`: the baseline times the gain, with the edge
+    of the fitted area (`rois`, `no_rois`) as a white line;
   - `illumination_light.jpg`: the fitted light per patch and channel (percent from
     the mean) and the RMS residual per patch;
   - `illumination_regions.csv`: per region the pixels, patches, colour under the mean
@@ -207,6 +210,13 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
   gain applies to the whole image. `patches`, `min_pixels`, `smoothing` as in
   `[image_porosity.color_statistics]` (a patch counts for a region with at least
   `min_pixels` of its pixels).
+- `rois`, `no_rois`: keys of box or polygon `[[roi]]` entries (see the ROI reference).
+  The light is fitted inside the union of `rois` (empty: everywhere) and never inside
+  the union of `no_rois`; pixels outside count for no region, and the gain applies to
+  the whole image. They leave out areas of another material that `labels` cannot,
+  because the segmentation merges them with a sand layer: the water above the sand,
+  the meniscus, a colour checker. Grains stay in; this is not a porosity mask. The
+  setup stops with an error if no pixel is left.
 - Numerical options, all positive: `min_median` bounds the medians so their log is
   finite (bounded medians get almost no weight). The light is fitted exactly (a
   small linear system, no iteration). The gain is evaluated on a raster of about

@@ -1166,6 +1166,8 @@ class ColorStatisticsIlluminationCorrectionConfig:
         [corrections.color_statistics_illumination]
         regions = "facies"   # or "labels", "global"
         labels = [1, 2]      # region IDs to fit on; empty: all
+        rois = []            # [[roi]] keys to fit inside; empty: everywhere
+        no_rois = ["water"]  # [[roi]] keys never to fit on
         patches = [20, 20]
         min_pixels = 2000
         smoothing = 0.0      # in patches
@@ -1204,6 +1206,34 @@ class ColorStatisticsIlluminationCorrectionConfig:
         },
     )
     """IDs of the regions the light is fitted on; empty: all."""
+    rois: list[str] = field(
+        default_factory=list,
+        metadata={
+            "name": "ROIs",
+            "help": (
+                "Box or polygon ROIs the light is fitted inside, e.g. the sand; empty: "
+                "everywhere. Pixels outside count for no region. The gain applies to "
+                "the whole image."
+            ),
+            "widget": "key_list",
+            "key_list_sources": ROI_SOURCES,
+        },
+    )
+    """Registry keys of the ROIs the light is fitted inside; empty: everywhere."""
+    no_rois: list[str] = field(
+        default_factory=list,
+        metadata={
+            "name": "No-ROIs (exclude)",
+            "help": (
+                "Box or polygon ROIs never fitted on, regardless of 'ROIs': areas of "
+                "another material inside a region, e.g. the water above the sand or a "
+                "colour checker that the segmentation merges with a sand layer."
+            ),
+            "widget": "key_list",
+            "key_list_sources": ROI_SOURCES,
+        },
+    )
+    """Registry keys of the ROIs never fitted on."""
     patches: tuple[int, int] = field(
         default=(20, 20),
         metadata={
@@ -1263,13 +1293,17 @@ class ColorStatisticsIlluminationCorrectionConfig:
     )
     """Approximate width of the raster the gain is evaluated on."""
 
-    def load(self, sec: dict) -> "ColorStatisticsIlluminationCorrectionConfig":
+    def load(
+        self, sec: dict, roi_registry: "RoiRegistry | None" = None
+    ) -> "ColorStatisticsIlluminationCorrectionConfig":
         """Populate from the TOML table.
 
         Parameters
         ----------
         sec : dict
             The table `[corrections.color_statistics_illumination]`.
+        roi_registry : RoiRegistry, optional
+            Registry the keys in `rois` and `no_rois` must resolve in.
 
         Returns
         -------
@@ -1286,6 +1320,14 @@ class ColorStatisticsIlluminationCorrectionConfig:
         context = "[corrections.color_statistics_illumination]"
         self.regions = load_choice(sec, "regions", self.regions, RegionName, context)
         self.labels = [int(k) for k in sec.get("labels", self.labels)]
+        for key in ("rois", "no_rois"):
+            keys = _load_roi_key_list(
+                sec,
+                key,
+                context=f"corrections.color_statistics_illumination.{key}",
+                roi_registry=roi_registry,
+            )
+            setattr(self, key, keys)
         patches = sec.get("patches", list(self.patches))
         if len(patches) != 2 or min(int(p) for p in patches) < 1:
             raise ValueError(
@@ -1435,8 +1477,8 @@ class CorrectionsConfig:
         path : Path | list[Path]
             Path to TOML config file.
         roi_registry : RoiRegistry, optional
-            ROI registry to resolve a named 'roi' key against, for
-            corrections that support one (currently drift, color).
+            ROI registry to resolve named ROI keys against, for corrections that
+            support them (currently drift, color, color_statistics_illumination).
 
         Returns
         -------
@@ -1450,7 +1492,7 @@ class CorrectionsConfig:
             sub_sec = sec.get(name)
             if not sub_sec:
                 continue
-            if name in ("drift", "color"):
+            if name in ("drift", "color", "color_statistics_illumination"):
                 parsed = cls().load(sub_sec, roi_registry=roi_registry)
             elif name == "resize":
                 parsed = cls().load(sub_sec, context="corrections.resize")
