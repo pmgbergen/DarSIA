@@ -10,7 +10,7 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[restoration]`: restoration steps (resize, volume averaging, TVD) in free order.
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
-- `[depth]`: depth measurements, depth-map path, and optional interpolation-resolution for depth-grid construction.
+- `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
 - `[protocols]`: imaging, injection, blacklist, pressure_temperature inputs and imaging setup mode.
 - `[color]`: centralized color embedding registry (`[color.path.*]`, `[color.range.*]`, `[color.channel.*]`).
 - `[calibration]`: calibration entrypoints (`[calibration.color]`, `[calibration.mass]`).

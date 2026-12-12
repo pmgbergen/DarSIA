@@ -129,6 +129,7 @@ def test_setup_depth_map_exports_depth_jpg(monkeypatch, tmp_path: Path) -> None:
     depth_map_path = tmp_path / "depth_map"
     config = SimpleNamespace(
         depth=SimpleNamespace(
+            measurements_mode="Load from CSV",
             measurements=tmp_path / "depth.csv",
             depth_map=depth_map_path,
             target_resolution=(3, 4),

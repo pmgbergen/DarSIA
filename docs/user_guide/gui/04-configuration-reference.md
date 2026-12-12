@@ -184,11 +184,16 @@ labels = [0]
 
 ```toml
 [depth]
-measurements = ".../data/constant_depth_measurements.csv"
-target_resolution = [500, 1000]
+measurements_mode = "constant"   # or "Load from CSV"
+constant_depth = 0.01            # meters, > 0 ('constant' only)
+# measurements = "/path/to/experiment/depth_measurements.csv"  # 'Load from CSV' only
+# resolution = [20, 20]                                         # 'Load from CSV' only
 ```
-Depth measurements CSV plus the grid resolution used when interpolating a
-depth map from them.
+The depth setup (Setup > Depth) computes the depth map of the rig. In mode
+`constant`, the map is filled with `constant_depth`. In mode `Load from CSV`, the
+measurements in `measurements` (columns `x`, `y`, `depth`; coordinates in meters)
+are interpolated onto a map of `resolution` (height, width in pixels; default
+20 × 20).
 
 ## `[protocols]`
 

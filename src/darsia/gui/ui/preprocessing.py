@@ -1,5 +1,4 @@
-"""Preprocessing workflow tab for DarSIA GUI: protocols, depth measurements,
-crop correction.
+"""Preprocessing workflow tab for DarSIA GUI: protocols, crop correction.
 
 These are preparation steps that run ahead of, and independently from, the
 main Setup tab's routines (depth map, segmentation, facies, rig).
@@ -19,7 +18,7 @@ def resolve_overwrite_conflicts(
     """Ask the user what to do about output files that already exist.
 
     Shared by every preprocessing routine that can overwrite an existing file
-    (protocols, depth measurements, ...), so they all ask the same way.
+    (protocols, ...), so they all ask the same way.
 
     Parameters
     ----------
@@ -75,26 +74,6 @@ def resolve_protocol_conflicts(main_window, config_path: Path) -> bool | None:
     return resolve_overwrite_conflicts(main_window, conflicts, "Protocol files")
 
 
-def resolve_depth_measurements_conflict(main_window, config_path: Path) -> bool | None:
-    """Ask the user what to do if the depth-measurements target already exists.
-
-    No-op (returns False) unless [depth].measurements_mode is 'constant' — see
-    :func:`preview_depth_measurements_conflict`.
-    """
-    try:
-        from darsia.presets.workflows.setup.setup_depth import (
-            preview_depth_measurements_conflict,
-        )
-
-        conflicts = preview_depth_measurements_conflict([config_path])
-    except Exception as e:
-        main_window.print_log(f"Error checking depth-measurements conflicts: {str(e)}")
-        return None
-    return resolve_overwrite_conflicts(
-        main_window, conflicts, "Depth measurements file"
-    )
-
-
 class PreprocessingTab:
     """Manages the preprocessing tab UI and workflow execution."""
 
@@ -135,7 +114,6 @@ class PreprocessingTab:
         options = {
             "all": selected_id == "all",
             "protocols": selected_id == "protocols",
-            "depth_measurements": selected_id == "depth_measurements",
             "crop": selected_id == "crop",
             "show": show_plots,
             "force": False,
@@ -153,13 +131,6 @@ class PreprocessingTab:
             if decision is None:
                 return
             options["force"] = decision
-        if options["all"] or options["depth_measurements"]:
-            decision = resolve_depth_measurements_conflict(
-                self.main_window, config_paths[0]
-            )
-            if decision is None:
-                return
-            options["force"] = options["force"] or decision
 
         # Build command-line arguments for subprocess
         argv = [
@@ -173,8 +144,6 @@ class PreprocessingTab:
             argv.append("--all")
         if options["protocols"]:
             argv.append("--protocol")
-        if options["depth_measurements"]:
-            argv.append("--depth-measurements")
         if options["crop"]:
             argv.append("--crop")
         if options["force"]:
@@ -209,16 +178,6 @@ class PreprocessingTab:
                         "protocols",
                         "fa5s.circle",
                         get_help_text("preprocessing", "protocols", "Protocols"),
-                    ),
-                    (
-                        "Depth measurements",
-                        "depth_measurements",
-                        "fa5s.circle",
-                        get_help_text(
-                            "preprocessing",
-                            "depth_measurements",
-                            "Depth measurements",
-                        ),
                     ),
                     (
                         "Crop correction",
