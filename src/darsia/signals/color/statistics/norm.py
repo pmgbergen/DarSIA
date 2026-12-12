@@ -16,29 +16,14 @@ if TYPE_CHECKING:
 class NormStatistics(ColorStatistics):
     r"""Distance from the median colour.
 
-    Per group: the median colour and the noise and key percentiles of the distances
-    `|c - median|`. A colour scores 1 up to the noise distance, 0 from the key distance
-    on, linearly between.
-
     Notes
     -----
-    **Group parameters** (`fit`; no shared parameters). The marginal median :math:`m`
-    of the group and the noise and key percentiles :math:`(\nu, \kappa)`
-    (`noise_percentile`, `key_percentile`) of the Euclidean distances
-    :math:`d = |c - m|`. Five parameters: :math:`\theta = (m, \nu, \kappa)`.
-
-    **Score** (`evaluate`). :math:`s(c) = \sigma(|c - m|; \nu, \kappa)`, with the
-    linear score :math:`\sigma(x; \nu, \kappa) = 1 - \operatorname{clip}\bigl((x -
-    \nu)/(\kappa - \nu), 0, 1\bigr)` (1 everywhere if :math:`\kappa \le \nu`). The
-    level sets are spheres around :math:`m`: one scale in every direction, so a
-    facies whose colours spread mainly along one axis (`ArmStatistics`) flags colours
-    off that axis already at small distances.
-
-    **Equivariance.** Under a grey light :math:`c \mapsto \lambda c` the distances,
-    :math:`\nu` and :math:`\kappa` scale by :math:`\lambda` and the score is
-    unchanged. Under a coloured light the spheres become ellipsoids and the
-    percentiles change by a factor between the smallest and the largest channel gain;
-    only the median follows exactly (see `ColorStatistics`).
+    Group parameters (`fit`): the median :math:`m` and the noise and key percentiles
+    :math:`(\nu, \kappa)` of :math:`|c - m|`. Score (`evaluate`):
+    :math:`s(c) = \sigma(|c - m|; \nu, \kappa)`, with the linear score :math:`\sigma`
+    of `ArmStatistics`. The level sets are spheres: one scale in every direction, so for
+    colours spread along one axis, colours off the axis are judged as leniently as
+    those along it. Follows only a grey light (see `ColorStatistics`).
 
     """
 

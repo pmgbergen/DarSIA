@@ -1,11 +1,4 @@
-"""Base class of colour statistics.
-
-A colour statistic characterises the colours of a group of pixels (e.g. one facies in
-one patch) by a few numbers, and scores colours against them: 1 for a typical colour,
-0 for a key (outlier) colour. The numbers form a flat vector, so that they can be
-interpolated in space (`PatchedColorStatistics`). The model and the formulas are in
-the Notes of `ColorStatistics` and of its subclasses.
-"""
+"""Base class of colour statistics; the model is in the Notes of `ColorStatistics`."""
 
 from __future__ import annotations
 
@@ -24,59 +17,34 @@ PAIRS = ((0, 1), (0, 2), (1, 2))
 
 
 class ColorStatistics(ABC):
-    r"""Characteristic colours of a distribution and a score of colours against them.
-
-    Two kinds of parameters:
-
-    - shared parameters, fitted once on all groups together (e.g. a colour axis that
-      must be the same everywhere);
-    - parameters of one group (`parameter_names`), fitted per group with the shared
-      ones fixed.
+    r"""Characteristic colours of a group of pixels and a score of colours against them.
 
     Notes
     -----
-    **Groups.** A group :math:`G` is a set of pixels whose colours
-    :math:`c_i \in \mathbb{R}^3` are assumed to follow one distribution, e.g. the pixels
-    of one facies in one patch of the image (`PatchedColorStatistics`). A subclass
-    defines
+    A group :math:`G` is a set of pixels whose colours :math:`c_i \in \mathbb{R}^3`
+    follow one distribution, e.g. one label in one patch (`PatchedColorStatistics`).
+    A subclass defines
 
-    - shared parameters :math:`\eta` (`fit_shared`), from the groups
-      :math:`G_1, \dots, G_J` of one label together;
-    - group parameters :math:`\theta_G \in \mathbb{R}^P` (`fit`), from the colours
-      :math:`\{c_i\}_{i \in G}` with :math:`\eta` fixed, a flat vector named by
-      `parameter_names`;
-    - a score :math:`s(c; \theta, \eta) \in [0, 1]` (`evaluate`): 1 for a colour
-      typical of the group, 0 for a key colour (an outlier: a grain of another colour,
-      a reflection) or beyond.
+    - shared parameters :math:`\eta` (`fit_shared`), from all groups of a label;
+    - group parameters :math:`\theta_G \in \mathbb{R}^P` (`fit`, `parameter_names`),
+      a flat vector, so that it can be interpolated in space;
+    - a score :math:`s(c; \theta, \eta) \in [0, 1]` (`evaluate`): 1 for a typical
+      colour, 0 for a key colour (outlier) or beyond.
 
-    Being a flat vector, :math:`\theta` can be interpolated in space, parameter by
-    parameter, so that every pixel is scored with the parameters at its location.
+    The image porosity uses the score; :class:`~darsia.ColorStatisticsIlluminationCorrection`
+    only the median colours.
 
-    **Two uses.** The image porosity uses the score (``[image_porosity]``,
-    ``method = "color_statistics"``). The colour-statistics illumination correction
-    uses only the median colour of each group
-    (:class:`~darsia.ColorStatisticsIlluminationCorrection`).
+    **Median.** The subclasses centre a group at its marginal median
+    :math:`m = (\operatorname{med}_i c_{i,r}, \operatorname{med}_i c_{i,g},
+    \operatorname{med}_i c_{i,b})`: three 1-D medians, robust against outliers, but for
+    a group of two colour populations possibly the colour of neither.
 
-    **The median is per channel.** All subclasses here centre a group at its marginal
-    (component-wise) median :math:`m = (\operatorname{med}_i c_{i,r},
-    \operatorname{med}_i c_{i,g}, \operatorname{med}_i c_{i,b})`: three 1-D medians,
-    not a 3-D location. It is robust against outliers and exactly equivariant under a
-    light that multiplies each channel (below). It is not, in general, the colour of
-    any pixel: for a group of two colour populations (two grain types, wet and dry
-    sand, an object inside a facies) it can combine channels of both. The distances
-    measured from it (arms, norm) are 3-D.
-
-    **Equivariance under the light.** Let a light multiply each channel,
-    :math:`c \mapsto D c` with :math:`D = \operatorname{diag}(L_r, L_g, L_b)`,
-    :math:`L_c > 0`. Per-channel order statistics (medians, percentiles) follow
-    exactly, :math:`m \mapsto D m`, for any :math:`D`. Euclidean distances follow only
-    for a grey light, :math:`D = \lambda I`: then all distances scale by
-    :math:`\lambda`, so noise and key distances scale alike and the score is unchanged.
-    For a coloured light (:math:`L_r, L_g, L_b` not all equal), :math:`D` stretches
-    the colour space unevenly: distances change by a factor between
-    :math:`\min_c L_c` and :math:`\max_c L_c`, depending on the direction, and a
-    colour axis rotates. Statistics used to estimate a coloured light must therefore
-    be per channel.
+    **Equivariance.** Under a light :math:`c \mapsto D c`,
+    :math:`D = \operatorname{diag}(L_r, L_g, L_b)`, per-channel statistics (medians,
+    percentiles) follow exactly, :math:`m \mapsto D m`. Euclidean distances (arms,
+    side, norm) follow only a grey light, :math:`D = \lambda I`, and then the score is
+    unchanged; a coloured light stretches them unevenly and rotates a colour axis.
+    Statistics used to estimate a coloured light must therefore be per channel.
 
     """
 
