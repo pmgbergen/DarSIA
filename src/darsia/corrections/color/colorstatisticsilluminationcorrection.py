@@ -14,6 +14,7 @@ The model, the fit and the assumptions are written out in the Notes of
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,8 @@ from darsia.signals.color.statistics.patched import (
     _SmoothField,
 )
 from darsia.utils.augmented_plotting import plot_patch_maps
+
+from .referencecolours import MedianColours, ReferenceColours
 
 try:
     from numba import njit, prange
@@ -339,6 +342,16 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     light, :math:`d \approx (\beta_A - \beta_B)\, l`, means materials responding
     differently to the light, :math:`\log m_k = a_k + \beta_k l` (not modelled).
 
+    **Reference colours.** Above, :math:`k` runs over the regions with their medians
+    (`MedianColours`, the default). With `references`, each region adds further colours
+    of the same material, e.g. per-channel quantiles of its grains (`QuantileColours`)
+    or the ends of its arms (`ArmColours`); each is one more row :math:`k` with its own
+    colour :math:`a_k` and the same light, and the formulas above hold with "region"
+    read as "reference colour". The reference colours of one region share its patches,
+    so even a patch with a single region now tests the model: its darker and brighter
+    colours must report the same light, which an added offset (A2) or a tone curve
+    breaks.
+
     **Uncovered patches and interpolation.** Patches without an own fit of any region
     take a smooth extension of :math:`l` from their neighbours. The gain at the patch
     centres is :math:`g(p) = e^{-l(p)}`; :math:`\log g` is interpolated smoothly over
@@ -409,15 +422,17 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         """Approximate width of the raster the gain is evaluated on (see `coarse`)."""
         # Diagnostics of the fit (setup only; stored, not needed to correct).
         self.region_ids: np.ndarray | None = None
-        """IDs of the regions the light was fitted on (K,)."""
+        """Region of each reference colour the light was fitted on (K,)."""
+        self.region_references: np.ndarray | None = None
+        """Name of each reference colour (K,), e.g. ``"median"``, ``"q10"``."""
         self.region_colours: np.ndarray | None = None
-        """Colour of each region under the mean light, ``exp(a_k)``, (K, 3)."""
+        """Each reference colour under the mean light, ``exp(a_k)``, (K, 3)."""
         self.region_pixels: np.ndarray | None = None
-        """Pixels of each region in its own patches (K,)."""
+        """Pixels of the region of each reference colour in its own patches (K,)."""
         self.region_patches: np.ndarray | None = None
-        """Patches with an own fit of each region (K,)."""
+        """Patches with an own fit of each reference colour (K,)."""
         self.region_residuals: np.ndarray | None = None
-        """RMS of the log residuals of each region (K,), see `fit_residuals`."""
+        """RMS of the log residuals of each reference colour (K,), `fit_residuals`."""
         self.patch_residuals: np.ndarray | None = None
         """RMS of the log residuals per patch (R, C); NaN without an own fit."""
         self.components: int | None = None
@@ -433,6 +448,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         ids: list[int] | None = None,
         min_median: float = MIN_MEDIAN,
         coarse_width: int = COARSE_WIDTH,
+        references: Sequence[ReferenceColours] = (MedianColours(),),
     ) -> ColorStatisticsIlluminationCorrection:
         """Fit the gain field on a baseline.
 
@@ -448,11 +464,14 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             Regions to fit the light on, e.g. the sand layers without the frame or the
             air above the sand (default: all). The gain applies to the whole image.
         min_median : float
-            Lower bound of the median colours (colours in [0, 1]), for a finite log;
-            bounded medians get almost no weight.
+            Lower bound of the reference colours (colours in [0, 1]), for a finite log;
+            bounded colours get almost no weight.
         coarse_width : int
             Approximate width of the raster the gain is evaluated on before it is
             upsampled bilinearly to the image (see `coarse`); kept for the correction.
+        references : Sequence[ReferenceColours]
+            Reference colours of each region (default: the median), e.g.
+            ``(MedianColours(), QuantileColours())``; see the Notes.
 
         Returns
         -------
@@ -470,9 +489,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             statistics.fit(baseline, regions)
 
         with darsia.timed("illumination: light per patch"):
-            log_medians, weights, kept, region_pixels = [], [], [], []
+            log_colours, weights, kept, names, region_pixels = [], [], [], [], []
             pixels = np.zeros(statistics.patches)
-            for k, grid in statistics.grids.items():
+            for k in statistics.grids:
                 if ids and k not in ids:
                     continue
                 counts = statistics.counts[k]
@@ -482,21 +501,24 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                     # No patch with an own fit: no information on the illumination.
                     logger.info(f"Illumination: region {k} has no patch of its own.")
                     continue
-                median = np.maximum(grid[0:3], min_median)
-                log_medians.append(np.log(median))
-                weights.append(own * median**2)
-                kept.append(int(k))
-                region_pixels.append(int(own.sum()))
-            if not log_medians:
+                for reference in references:
+                    for name, colours in reference(statistics, k).items():
+                        colours = np.maximum(colours, min_median)
+                        log_colours.append(np.log(colours))
+                        weights.append(own * colours**2)
+                        kept.append(int(k))
+                        names.append(name)
+                        region_pixels.append(int(own.sum()))
+            if not log_colours:
                 raise ValueError(
                     "No (chosen) region has a patch with enough pixels (min_pixels) for "
                     "an illumination correction; use fewer patches or smaller "
                     "min_pixels."
                 )
-            log_medians, weights = np.array(log_medians), np.array(weights)
-            light, colour = fit_light(log_medians, weights, pixels)
+            log_colours, weights = np.array(log_colours), np.array(weights)
+            light, colour = fit_light(log_colours, weights, pixels)
             region_residuals, self.patch_residuals = fit_residuals(
-                log_medians, weights, light, colour
+                log_colours, weights, light, colour
             )
             self.components = count_components(weights)
             covered = weights.sum(axis=(0, 1)) > 0
@@ -505,13 +527,14 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                 light = _smooth_grid(light, covered.astype(float), 0.0)
             self.grid = np.exp(-light)
             self.region_ids = np.array(kept)
+            self.region_references = np.array(names)
             self.region_colours = np.exp(colour)
             self.region_pixels = np.array(region_pixels)
             self.region_patches = (weights.sum(axis=1) > 0).sum(axis=(1, 2))
             self.region_residuals = region_residuals
             logger.info(
-                f"Illumination: light fitted ({len(kept)} regions, "
-                f"{weights[0, 0].size} patches)."
+                f"Illumination: light fitted ({len(set(kept))} regions, "
+                f"{len(kept)} reference colours, {weights[0, 0].size} patches)."
             )
         self._log_diagnostics()
 
@@ -548,14 +571,15 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             )
 
     def region_table(self) -> pd.DataFrame:
-        """Fit per region: pixels, patches, colour and RMS residual.
+        """Fit per reference colour: pixels, patches, colour and RMS residual.
 
         Returns
         -------
         pd.DataFrame
-            One row per fitted region, with the columns `region`, `pixels`, `patches`
-            (with an own fit), `colour_r`, `colour_g`, `colour_b` (colour under the
-            mean light, ``exp(a_k)``, encoded) and `residual_percent` (RMS residual).
+            One row per reference colour (per region with the median only), with the
+            columns `region`, `reference`, `pixels`, `patches` (with an own fit),
+            `colour_r`, `colour_g`, `colour_b` (colour under the mean light,
+            ``exp(a_k)``, encoded) and `residual_percent` (RMS residual).
 
         """
         self._check_diagnostics()
@@ -563,6 +587,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         return pd.DataFrame(
             {
                 "region": self.region_ids,
+                "reference": self.region_references,
                 "pixels": self.region_pixels,
                 "patches": self.region_patches,
                 "colour_r": colours[:, 0],
@@ -609,18 +634,19 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     def _log_diagnostics(self) -> None:
         """Log the fitted colours, residuals and light (one line per region)."""
         logger.info(
-            "Illumination: region, pixels, patches, colour under the mean light "
-            "(R, G, B), RMS residual"
+            "Illumination: region (reference colour), pixels, patches, colour under "
+            "the mean light (R, G, B), RMS residual"
         )
-        for k, n, p, c, r in zip(
+        for k, name, n, p, c, r in zip(
             self.region_ids,
+            self.region_references,
             self.region_pixels,
             self.region_patches,
             self.region_colours,
             self.region_residuals,
         ):
             logger.info(
-                f"Illumination: region {k}: {n} px, {p} patches, colour "
+                f"Illumination: region {k} ({name}): {n} px, {p} patches, colour "
                 f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), residual {100 * r:.1f} %"
             )
         relative = np.exp(self.light)
@@ -719,6 +745,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     _DIAGNOSTICS = (
         "region_ids",
+        "region_references",
         "region_colours",
         "region_pixels",
         "region_patches",
@@ -779,6 +806,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         )
         for name in self._DIAGNOSTICS:
             setattr(self, name, data[name] if name in data.files else None)
+        if self.region_references is None and self.region_ids is not None:
+            # Saved before the reference colours: the medians only.
+            self.region_references = np.full(len(self.region_ids), "median")
         self.components = (
             int(data["components"]) if "components" in data.files else None
         )

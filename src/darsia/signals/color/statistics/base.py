@@ -32,7 +32,7 @@ class ColorStatistics(ABC):
       colour, 0 for a key colour (outlier) or beyond.
 
     The image porosity uses the score; :class:`~darsia.ColorStatisticsIlluminationCorrection`
-    only the median colours.
+    the median colours (and on request the channel quantiles or arm ends).
 
     **Median.** The subclasses centre a group at its marginal median
     :math:`m = (\operatorname{med}_i c_{i,r}, \operatorname{med}_i c_{i,g},
