@@ -1,9 +1,18 @@
 """Reference colours of a region for `ColorStatisticsIlluminationCorrection`.
 
-A reference colour is a statistic of a region that describes the same material in every
-patch, so that it follows the light, ``c_k(p) = L(p) rho_k``. The correction fits one
-light to all reference colours of all regions; each reference colour gets its own colour
-``rho_k``.
+A region (one material) has one colour distribution, the same in every patch, and a
+reference colour is a discrete point of it: a statistic that follows the light,
+``c_k(p) = L(p) rho_k``. The correction fits one light to all reference colours of all
+regions; each reference colour gets its own colour ``rho_k`` and is compared only with
+itself across patches. The variants describe the distribution at increasing resolution:
+
+* `MedianColours`: one point, the centre;
+* `QuantileColours`: per-channel quantiles, the spread in each channel;
+* `ArmColours`: the ends of the dark and bright arm, typical dark and bright grains in
+  colour space.
+
+Under a product light every point reports the same light; points that disagree mean
+that the shape of the distribution changes with the light, which no gain corrects.
 """
 
 from __future__ import annotations
