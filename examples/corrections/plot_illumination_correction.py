@@ -6,7 +6,7 @@ The light on a rig is rarely even: lamps, reflections and the camera lens make o
 of the photo brighter than another. A colour calibration then sees two colours for the
 same sand, and the same CO2 concentration looks different across the rig.
 
-One layer (facies) of sand has one true colour everywhere, so its *local* median colour,
+One layer (facies) of sand has the same colours everywhere, so its *local* median colour,
 measured per patch, follows the light; and the light does not depend on the layer. The
 colour of every layer and the light of every patch are fitted together; patches that
 contain two layers tie their colours together, so the light is found across layer
@@ -283,10 +283,13 @@ for c, name in enumerate("RGB"):
 # %%
 # More reference colours: the grains
 # ----------------------------------
-# The median is one colour per layer. The darker and brighter grains of a layer are the
-# same material in every patch too, so their colours follow the same light and can
-# serve as further reference colours (``references``), each with its own colour and
-# all with the same light. Per-channel quantiles
+# A layer is not one colour but one colour *distribution*, the same in every patch:
+# pores and grains, darker and brighter. The median is one point of it. Further points,
+# the darker and brighter grains, follow the same light and can serve as further
+# reference colours (``references``), each with its own colour and all with the same
+# light; each is compared only with itself across patches (the 10 % quantile of a layer
+# with its 10 % quantile elsewhere). The variants describe the distribution at
+# increasing resolution. Per-channel quantiles
 # (:class:`~darsia.QuantileColours`, here the 10 % and 90 % levels) follow a light per
 # channel exactly, like the median. The ends of the arms (:class:`~darsia.ArmColours`)
 # lie on one colour axis per layer, which a light of changing colour turns, so they
@@ -313,10 +316,10 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
     print(f"{name:20s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
 
 # %%
-# The fit with the quantiles reports a mismatch per reference colour (in percent).
-# The dark quantiles fit worst: a little added light, such as the black level of the
-# camera, is a larger part of a dark colour, so dark colours do not follow a pure
-# product (assumption A2 of the class).
+# The fit with the quantiles reports a mismatch per reference colour (in percent). The
+# dark quantiles fit worst, most in the thick layers: the points of a distribution do
+# not quite agree about the light, and the fit splits the difference. Why, is the
+# subject of the next section.
 
 table = correction_for(baseline, references=REFERENCES["median + quantiles"])
 table = table.region_table()
@@ -329,8 +332,8 @@ print(
 # bottom: the blue gain of the upper layers is about 10 % higher with the quantiles
 # and 10-25 % with the arm ends, the middle about the same, and the bottom edge, where
 # the gain is extrapolated, 10-30 % lower. Blue is the darkest channel of these sands,
-# and an added offset weighs most in dark values, so there the reference colours
-# disagree most about the light. Red and green differ by a few percent.
+# and there the reference colours disagree most about the light. Red and green differ
+# by a few percent.
 
 fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), layout="constrained")
 for ax, name in zip(axes, ["median + quantiles", "median + arm ends"]):
@@ -339,6 +342,79 @@ for ax, name in zip(axes, ["median + quantiles", "median + arm ends"]):
     ax.set_title(f"gain (blue): {name} / median", fontsize=10)
     ax.set_axis_off()
     fig.colorbar(im, ax=ax, shrink=0.9)
+
+# %%
+# Is the light a product?
+# -----------------------
+# Under a light that multiplies the colours, the whole colour distribution of a layer
+# scales with it, so its shape is the same in every patch, and all its points report
+# the same light. The correction fitted on the medians alone is tested on the quantiles
+# it has not seen: the light of the correction is taken off the log quantiles of each
+# layer, patch by patch, and what remains should be one colour per layer. Its scatter
+# over the patches (weighted RMS, in percent, per channel R, G, B) is the colour error
+# the correction leaves for colours away from the median of a layer, such as a tracer.
+
+statistics = PatchedColorStatistics(
+    ArmStatistics(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
+).fit(baseline, labels, mask=sand)
+names = statistics.statistics.parameter_names
+layers = sorted({int(k) for k in correction.region_ids})
+for k in layers:
+    own = statistics.counts[k] >= statistics.min_pixels
+    for level in ("q10", "q90"):
+        errors = []
+        for c, channel in enumerate("rgb"):
+            quantile = statistics.grids[k][names.index(f"{level}_{channel}")][own]
+            report = np.log(quantile) - correction.light[c][own]
+            weight = statistics.counts[k][own] * quantile**2
+            mean = np.average(report, weights=weight)
+            errors.append(np.sqrt(np.average((report - mean) ** 2, weights=weight)))
+        print(f"layer {k} {level}: " + ", ".join(f"{100 * e:4.1f} %" for e in errors))
+
+# %%
+# The quantiles miss most in the thick layers, where the light varies most over a
+# layer. How they miss shows the position of the 10 % and 90 % quantiles relative to
+# the median of a layer, :math:`\log(q / m)`, against the light the medians report in
+# the patch, both relative to their mean over the layer (one dot per patch and layer).
+# Under a product both are flat. Added light (black level, stray light), a larger part
+# of dark colours, would pull the quantiles towards the median in darker patches. The
+# opposite is seen: in darker patches the 10 % quantile is darker and the 90 % quantile
+# brighter than a product allows; the distribution widens.
+
+fig, axes = plt.subplots(1, 3, figsize=(13, 3.2), layout="constrained", sharey=True)
+for c, (ax, channel) in enumerate(zip(axes, "rgb")):
+    points = {"q10": ([], []), "q90": ([], [])}
+    for k in layers:
+        own = statistics.counts[k] >= statistics.min_pixels
+        if own.sum() < 3:
+            continue
+        grid = statistics.grids[k]
+        light_k = correction.light[c][own]
+        for level, (xs, ys) in points.items():
+            ratio = np.log(grid[names.index(f"{level}_{channel}")][own] / grid[c][own])
+            xs.append(light_k - light_k.mean())
+            ys.append(ratio - ratio.mean())
+    ax.axhline(0, color="0.6", linewidth=1, linestyle="--", label="product")
+    for colour, (level, (xs, ys)) in zip(("tab:purple", "tab:orange"), points.items()):
+        x, y = 100 * np.concatenate(xs), 100 * np.concatenate(ys)
+        slope = np.polyfit(x, y, 1)[0]
+        ax.scatter(x, y, s=10, color=colour, label=f"{level}, slope {slope:+.2f}")
+        ax.plot(np.sort(x), slope * np.sort(x), color=colour, linewidth=2)
+    ax.set_title(f"{channel.upper()}", fontsize=10)
+    ax.set_xlabel("light relative to the layer mean (%)")
+    ax.legend(fontsize=8, frameon=False)
+axes[0].set_ylabel("log(q / median) relative to\nthe layer mean (%)")
+
+# %%
+# So the light here is close to, but not exactly, a product: the medians fit to a few
+# percent, the darker and brighter colours of the thick layers spread more in darker
+# patches, and added light is not the cause. A gain moves the whole distribution of a
+# layer; a change of its shape it cannot correct. One photo cannot tell the possible
+# causes apart: a tone curve of the camera with more contrast in its shadows, noise
+# (largest in the dark blue), or a true change of the sand inside the thick layers that
+# goes with darker medians (assumption A1). The colour checker in the photo, patches of
+# known colour from dark to bright, would measure the tone curve; repeated photos of
+# the baseline would measure the noise.
 
 # %%
 # One target per layer
@@ -366,8 +442,8 @@ show_photo(axes[2], flattened.img, "one global mean: layers flattened")
 # %%
 # What this model assumes
 # -----------------------
-# * Each region (layer or facies) has one true colour; a real colour trend inside a
-#   region is corrected away as if it were light.
+# * Each region (layer or facies) has one colour distribution, the same in every
+#   patch; a real colour trend inside a region is corrected away as if it were light.
 # * The light multiplies each colour channel on its own: brighter or dimmer, and
 #   possibly warmer or cooler, but without mixing the channels.
 # * The colours the fit knows are those of the baseline. That the gain is also right

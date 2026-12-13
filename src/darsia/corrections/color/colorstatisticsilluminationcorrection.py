@@ -233,8 +233,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     (facies or label) let :math:`n_k(p)` be its number of pixels in patch :math:`p`,
     :math:`P_k = \{p : n_k(p) \ge n_{\min}\}` its own patches (:math:`n_{\min}` =
     `min_pixels`), and :math:`m_k(p)` the median of its pixel values in :math:`p`,
-    bounded below by `min_median`. Only the medians of the colour statistics are used;
-    the arm parameters are computed but not used.
+    bounded below by `min_median`. By default only the medians of the colour statistics
+    are used (further colours: Reference colours, below).
 
     **Model.** A region has one true colour, the light multiplies it:
     :math:`m_k(p) = \rho_k\, L(p)\, e^{\varepsilon_k(p)}`. With :math:`a_k = \log
@@ -342,15 +342,17 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     light, :math:`d \approx (\beta_A - \beta_B)\, l`, means materials responding
     differently to the light, :math:`\log m_k = a_k + \beta_k l` (not modelled).
 
-    **Reference colours.** Above, :math:`k` runs over the regions with their medians
-    (`MedianColours`, the default). With `references`, each region adds further colours
-    of the same material, e.g. per-channel quantiles of its grains (`QuantileColours`)
-    or the ends of its arms (`ArmColours`); each is one more row :math:`k` with its own
-    colour :math:`a_k` and the same light, and the formulas above hold with "region"
-    read as "reference colour". The reference colours of one region share its patches,
-    so even a patch with a single region now tests the model: its darker and brighter
-    colours must report the same light, which an added offset (A2) or a tone curve
-    breaks.
+    **Reference colours.** The reference colours of a region are discrete points of its
+    colour distribution: the median (`MedianColours`, the default), per-channel
+    quantiles (`QuantileColours`), the ends of its arms (`ArmColours`). Above, :math:`k`
+    runs over the regions with their medians. With `references`, each further point is
+    one more row :math:`k` with its own colour :math:`a_k` and the same light, compared
+    only with itself across patches, and the formulas above hold with "region" read as
+    "reference colour". Under a product the whole distribution scales with the light,
+    so all points report the same light. The points of one region share its patches,
+    so even a patch with a single region now tests the model: a distribution whose
+    shape changes with the light (an added offset (A2), a tone curve, noise) makes its
+    points disagree; one gain cannot match them all, and the fit splits the difference.
 
     **Uncovered patches and interpolation.** Patches without an own fit of any region
     take a smooth extension of :math:`l` from their neighbours. The gain at the patch
@@ -370,19 +372,19 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     the model holds for the encoded values as they are, with the light
     :math:`L^{1/\gamma}`.
 
-    **Assumptions.** (A1) Each region has one true colour; the patch median represents
-    it (the pore colour dominates the patch); other materials are left out by region
-    (`ids`) or, where the segmentation does not separate them (water above the sand, a
-    colour checker), by area (`mask`). (A2) The light is multiplicative per
-    channel: no added light (stray light, reflections, the black level of the camera),
-    which lifts dark regions by an offset no gain removes. (A3) The light is the same for
-    all regions in a patch and varies slowly on the scale of the patches; there is no
-    smoothness term beyond the interpolation. (A4) Pixel noise of equal size in all
-    regions and channels (the weights). (A5) The graph :math:`G` is connected. (A6) The
-    light acts on each colour channel on its own (diagonal, von Kries model): exact when
-    the spectrum of the light changes only in intensity within each band of the sensor;
-    broad, overlapping bands under a light whose colour changes over the rig couple the
-    channels, which is not modelled.
+    **Assumptions.** (A1) Each region has one colour distribution, the same in every
+    patch; the patch median represents it (the pore colour dominates the patch); other
+    materials are left out by region (`ids`) or, where the segmentation does not
+    separate them (water above the sand, a colour checker), by area (`mask`). (A2) The
+    light is multiplicative per channel: no added light (stray light, reflections, the
+    black level of the camera), which lifts dark regions by an offset no gain removes.
+    (A3) The light is the same for all regions in a patch and varies slowly on the scale
+    of the patches; there is no smoothness term beyond the interpolation. (A4) Pixel
+    noise of equal size in all regions and channels (the weights). (A5) The graph
+    :math:`G` is connected. (A6) The light acts on each colour channel on its own
+    (diagonal, von Kries model): exact when the spectrum of the light changes only in
+    intensity within each band of the sensor; broad, overlapping bands under a light
+    whose colour changes over the rig couple the channels, which is not modelled.
 
     **Strengths.** No images besides the baseline; the contrast between regions is kept;
     the fit is a convex, linear least-squares problem in the log; the gain is positive;
