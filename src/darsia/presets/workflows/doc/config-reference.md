@@ -193,9 +193,9 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
     the mean) and the RMS residual per patch;
   - `illumination_regions.csv`: per region the pixels, patches, colour under the mean
     light (R, G, B), and per channel the spread of its colour over its patches before
-    the correction (`spread_r_percent`, ...: the light it sees over the rig) and after
-    it (`residual_r_percent`, ...: the colour error left), also in colour units 0-1
-    (`spread_r`, `residual_r`, ...). The residual is measured on the fitted colours
+    the correction (`before_r_percent`, ...: the light it sees over the rig) and after
+    it (`after_r_percent`, ...: the colour error left), also in colour units 0-1
+    (`before_r`, `after_r`, ...). The residual is measured on the fitted colours
     (zero in patches with a single region), so it is a lower bound of the error for
     other colours. A large residual means the region is not one colour (e.g. a colour
     checker inside a facies) or the light is not multiplicative there (stray light).

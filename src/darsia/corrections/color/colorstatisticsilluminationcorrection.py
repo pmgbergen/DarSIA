@@ -664,8 +664,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             columns `region`, `reference`, `pixels`, `patches` (with an own fit),
             `colour_r`, `colour_g`, `colour_b` (colour under the mean light,
             ``exp(a_k)``, encoded), and per channel `c` (`fit_spreads`):
-            `spread_c_percent` and `residual_c_percent` (relative spread over the
-            patches before and after the correction), `spread_c` and `residual_c`
+            `before_c_percent` and `after_c_percent` (relative spread over the
+            patches before and after the correction), `before_c` and `after_c`
             (the same in colour units). NaN for a correction saved without them.
 
         """
@@ -679,10 +679,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             **{f"colour_{c}": colours[:, i] for i, c in enumerate("rgb")},
         }
         for name, values, scale, unit in (
-            ("spread", self.region_spreads, 100, "_percent"),
-            ("residual", self.region_residuals_rgb, 100, "_percent"),
-            ("spread", self.region_spreads_abs, 1, ""),
-            ("residual", self.region_residuals_abs, 1, ""),
+            ("before", self.region_spreads, 100, "_percent"),
+            ("after", self.region_residuals_rgb, 100, "_percent"),
+            ("before", self.region_spreads_abs, 1, ""),
+            ("after", self.region_residuals_abs, 1, ""),
         ):
             if values is None:
                 values = np.full(colours.shape, np.nan)
