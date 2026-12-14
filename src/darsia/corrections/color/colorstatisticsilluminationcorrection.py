@@ -145,6 +145,62 @@ def fit_residuals(
     return per_region, per_patch
 
 
+def fit_spreads(
+    log_colours: np.ndarray,
+    weights: np.ndarray,
+    light: np.ndarray,
+    colour: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    r"""Spread of each reference colour over its patches, before and after the light.
+
+    Per reference colour :math:`k` and channel, over its own patches: before, the RMS
+    deviation of its colour :math:`m_k(p)` from its mean; after, the RMS deviation of
+    the corrected colour :math:`m_k(p)\, e^{-l(p)}` from :math:`e^{a_k}` (the
+    residual). Relative values are in the log, weighted as the fit (pixels x colour^2);
+    absolute values in colour units, weighted by pixels. Before is the light the
+    reference colour sees over the rig, after the colour error the correction leaves.
+
+    Parameters
+    ----------
+    log_colours, weights : np.ndarray
+        As in `fit_light`, (K, 3, R, C).
+    light : np.ndarray
+        Log light (3, R, C).
+    colour : np.ndarray
+        Log colours (K, 3).
+
+    Returns
+    -------
+    np.ndarray
+        Relative spread before (K, 3).
+    np.ndarray
+        Relative spread after (K, 3).
+    np.ndarray
+        Absolute spread before (K, 3).
+    np.ndarray
+        Absolute spread after (K, 3).
+
+    """
+    colours = np.exp(log_colours)
+    pixels = weights / colours**2
+
+    def rms(
+        values: np.ndarray, weight: np.ndarray, centre: np.ndarray | None
+    ) -> np.ndarray:
+        total = np.maximum(weight.sum(axis=(2, 3)), 1e-300)
+        if centre is None:
+            centre = (weight * values).sum(axis=(2, 3)) / total
+        squares = weight * (values - centre[..., None, None]) ** 2
+        return np.sqrt(squares.sum(axis=(2, 3)) / total)
+
+    return (
+        rms(log_colours, weights, None),
+        rms(log_colours - light[None], weights, colour),
+        rms(colours, pixels, None),
+        rms(colours * np.exp(-light)[None], pixels, np.exp(colour)),
+    )
+
+
 def count_components(weights: np.ndarray) -> int:
     """Connected parts of the graph of regions and patches that fix the light.
 
@@ -407,10 +463,15 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     w}` per region, over its patches and the channels) and `patch_residuals` (per patch,
     over its regions and the channels) are relative deviations from the model: a large
     value marks a region that is not one colour, or light that is not multiplicative
-    there (A1, A2). `region_table` lists the fit per region (pixels, patches, colour
-    :math:`e^{a_k}`, residual), `fit_figure` maps the light :math:`l` and the residual
-    per patch. In the workflows they are written to `illumination_regions.csv` and
-    `illumination_light.jpg` in the rig figures.
+    there (A1, A2). `fit_spreads` gives per region and channel the spread of its colour
+    over its patches before the correction (the light it sees over the rig) and after
+    (the residual: the colour error the correction leaves), relative and in colour
+    units. The residual is measured on the colours the light was fitted on, and is zero
+    by construction in patches with a single region, so it is a lower bound of the
+    error for other colours. `region_table` lists the fit per region (pixels, patches,
+    colour :math:`e^{a_k}`, spreads), `fit_figure` maps the light :math:`l` and the
+    residual per patch. In the workflows they are written to `illumination_regions.csv`
+    and `illumination_light.jpg` in the rig figures.
     """
 
     def __init__(self) -> None:
@@ -437,6 +498,14 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         """Patches with an own fit of each reference colour (K,)."""
         self.region_residuals: np.ndarray | None = None
         """RMS of the log residuals of each reference colour (K,), `fit_residuals`."""
+        self.region_spreads: np.ndarray | None = None
+        """Relative spread of each reference colour before the correction (K, 3)."""
+        self.region_residuals_rgb: np.ndarray | None = None
+        """Relative spread after the correction, the residual per channel (K, 3)."""
+        self.region_spreads_abs: np.ndarray | None = None
+        """Absolute spread before the correction, colour units (K, 3)."""
+        self.region_residuals_abs: np.ndarray | None = None
+        """Absolute spread after the correction, colour units (K, 3)."""
         self.patch_residuals: np.ndarray | None = None
         """RMS of the log residuals per patch (R, C); NaN without an own fit."""
         self.components: int | None = None
@@ -529,6 +598,12 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             region_residuals, self.patch_residuals = fit_residuals(
                 log_colours, weights, light, colour
             )
+            (
+                self.region_spreads,
+                self.region_residuals_rgb,
+                self.region_spreads_abs,
+                self.region_residuals_abs,
+            ) = fit_spreads(log_colours, weights, light, colour)
             self.components = count_components(weights)
             covered = weights.sum(axis=(0, 1)) > 0
             if not covered.all():
@@ -580,7 +655,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             )
 
     def region_table(self) -> pd.DataFrame:
-        """Fit per reference colour: pixels, patches, colour and RMS residual.
+        """Fit per reference colour: colour, and its spread before and after.
 
         Returns
         -------
@@ -588,23 +663,32 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             One row per reference colour (per region with the median only), with the
             columns `region`, `reference`, `pixels`, `patches` (with an own fit),
             `colour_r`, `colour_g`, `colour_b` (colour under the mean light,
-            ``exp(a_k)``, encoded) and `residual_percent` (RMS residual).
+            ``exp(a_k)``, encoded), and per channel `c` (`fit_spreads`):
+            `spread_c_percent` and `residual_c_percent` (relative spread over the
+            patches before and after the correction), `spread_c` and `residual_c`
+            (the same in colour units). NaN for a correction saved without them.
 
         """
         self._check_diagnostics()
         colours = np.asarray(self.region_colours)
-        return pd.DataFrame(
-            {
-                "region": self.region_ids,
-                "reference": self.region_references,
-                "pixels": self.region_pixels,
-                "patches": self.region_patches,
-                "colour_r": colours[:, 0],
-                "colour_g": colours[:, 1],
-                "colour_b": colours[:, 2],
-                "residual_percent": 100 * np.asarray(self.region_residuals),
-            }
-        )
+        table = {
+            "region": self.region_ids,
+            "reference": self.region_references,
+            "pixels": self.region_pixels,
+            "patches": self.region_patches,
+            **{f"colour_{c}": colours[:, i] for i, c in enumerate("rgb")},
+        }
+        for name, values, scale, unit in (
+            ("spread", self.region_spreads, 100, "_percent"),
+            ("residual", self.region_residuals_rgb, 100, "_percent"),
+            ("spread", self.region_spreads_abs, 1, ""),
+            ("residual", self.region_residuals_abs, 1, ""),
+        ):
+            if values is None:
+                values = np.full(colours.shape, np.nan)
+            for i, c in enumerate("rgb"):
+                table[f"{name}_{c}{unit}"] = scale * np.asarray(values)[:, i]
+        return pd.DataFrame(table)
 
     def fit_figure(self) -> Figure:
         """Light per colour channel and RMS residual per patch.
@@ -641,22 +725,45 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         )
 
     def _log_diagnostics(self) -> None:
-        """Log the fitted colours, residuals and light (one line per region)."""
+        """Log the fitted colours, spreads and light (one line per region)."""
         logger.info(
             "Illumination: region (reference colour), pixels, patches, colour under "
-            "the mean light (R, G, B), RMS residual"
+            "the mean light (R, G, B), spread over the patches before -> after the "
+            "correction (RMS over R, G, B; relative, and in colour units)"
         )
-        for k, name, n, p, c, r in zip(
+        spreads = [
+            np.sqrt(np.mean(np.asarray(values) ** 2, axis=1))
+            for values in (
+                self.region_spreads,
+                self.region_residuals_rgb,
+                self.region_spreads_abs,
+                self.region_residuals_abs,
+            )
+        ]
+        for k, name, n, p, c, s in zip(
             self.region_ids,
             self.region_references,
             self.region_pixels,
             self.region_patches,
             self.region_colours,
-            self.region_residuals,
+            zip(*spreads),
         ):
             logger.info(
                 f"Illumination: region {k} ({name}): {n} px, {p} patches, colour "
-                f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), residual {100 * r:.1f} %"
+                f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), spread {100 * s[0]:.1f} % -> "
+                f"{100 * s[1]:.1f} % ({s[2]:.4f} -> {s[3]:.4f})"
+            )
+        medians = np.asarray(self.region_references) == "median"
+        if medians.any():
+            before, after, before_abs, after_abs = (
+                np.average(s[medians], weights=np.asarray(self.region_pixels)[medians])
+                for s in spreads
+            )
+            logger.info(
+                "Illumination: colour spread of the regions over the rig (medians, "
+                f"mean weighted by pixels): {100 * before:.1f} % before, "
+                f"{100 * after:.1f} % after ({before_abs:.4f} before, {after_abs:.4f} "
+                "after, colour units)"
             )
         relative = np.exp(self.light)
         logger.info(
@@ -759,6 +866,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         "region_pixels",
         "region_patches",
         "region_residuals",
+        "region_spreads",
+        "region_residuals_rgb",
+        "region_spreads_abs",
+        "region_residuals_abs",
         "patch_residuals",
     )
     """Diagnostic arrays stored with the gain (all small)."""
