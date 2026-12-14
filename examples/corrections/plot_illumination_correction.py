@@ -85,22 +85,6 @@ def gain_of(correction) -> np.ndarray:
     return correction.correct_array(ones)
 
 
-def spread(photo: np.ndarray) -> float:
-    """Spread of the layer colours over the rig: the median over the layers of the
-    relative standard deviation of the patch medians (mean of R, G, B), in percent."""
-    statistics = PatchedColorStatistics(
-        ArmStatistics(), patches=PATCHES, min_pixels=500
-    ).fit(darsia.OpticalImage(photo, color_space="RGB"), labels, mask=sand)
-    values = []
-    for k, grid in statistics.grids.items():
-        own = statistics.counts[k] >= statistics.min_pixels
-        if own.sum() < 3:
-            continue
-        medians = grid[0:3][:, own]
-        values.append(np.mean(np.std(medians, axis=1) / np.mean(medians, axis=1)))
-    return 100 * float(np.median(values))
-
-
 # %%
 # The baseline and its layers
 # ---------------------------
@@ -157,6 +141,11 @@ axes[1].set_axis_off()
 # above 1 where the photo is darker than typical, below 1 where it is brighter. The
 # median colour is robust to grains as long as the pore colour dominates a patch, so
 # no porosity mask is needed.
+#
+# How much the correction removes is measured by the spread of each layer's colour
+# over its patches: before the correction it is the light the layer sees over the rig,
+# after it the colour error left. Printed is the mean over the layers, weighted by
+# their pixels, per channel; the region table below has them per layer.
 
 correction = correction_for(baseline)
 gain = gain_of(correction)
@@ -169,10 +158,13 @@ axes[1].set_title("gain (mean of R, G, B)", fontsize=10)
 axes[1].set_axis_off()
 fig.colorbar(im, ax=axes[1], shrink=0.9)
 show_photo(axes[2], corrected.img, "corrected")
-print(
-    f"spread of the layer colours: {spread(baseline.img):.1f} % before, "
-    f"{spread(corrected.img):.1f} % after"
-)
+fit_table = correction.region_table()
+for c in "rgb":
+    before, after = (
+        np.average(fit_table[f"{name}_{c}_percent"], weights=fit_table["pixels"])
+        for name in ("spread", "residual")
+    )
+    print(f"{c.upper()}: spread of the layer colours {before:.1f} % -> {after:.1f} %")
 
 # %%
 # The spread above measures each layer on its own. It does not say whether different
@@ -232,9 +224,20 @@ show_photo(axes[2], corrected_merged.img, "corrected, bright layers merged")
 # after the correction. A few percent is usual; a mismatch that follows the layer
 # boundaries means a layer is not one colour, or the layers respond differently to
 # the light.
+#
+# The region table lists per layer its colour and, per channel, the spread over its
+# patches before (``spread_r_percent``, ...) and after the correction
+# (``residual_r_percent``, ...); the columns ``spread_r``, ``residual_r``, ... give the
+# same in colour units. The residual is measured on the colours the light was fitted
+# on, and is zero in patches with a single layer, so it is a lower bound of the error
+# for other colours. Shown here are the relative columns.
 
 correction.fit_figure()
-print(correction.region_table().round(3).to_string(index=False))
+print(
+    fit_table.filter(regex="region|pixels|patches|percent")
+    .round(1)
+    .to_string(index=False)
+)
 
 # %%
 # Only the layers inside the outlined area are fitted; the water and the colour
@@ -316,15 +319,17 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
     print(f"{name:20s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
 
 # %%
-# The fit with the quantiles reports a mismatch per reference colour (in percent). The
-# dark quantiles fit worst, most in the thick layers: the points of a distribution do
-# not quite agree about the light, and the fit splits the difference. Why, is the
-# subject of the next section.
+# The fit with the quantiles reports a mismatch per reference colour (in percent, here
+# blue, the darkest channel). The dark quantiles fit worst, most in the thick layers:
+# the points of a distribution do not quite agree about the light, and the fit splits
+# the difference. Why, is the subject of the next section.
 
 table = correction_for(baseline, references=REFERENCES["median + quantiles"])
 table = table.region_table()
 print(
-    table.pivot(index="region", columns="reference", values="residual_percent").round(1)
+    table.pivot(index="region", columns="reference", values="residual_b_percent").round(
+        1
+    )
 )
 
 # %%

@@ -113,8 +113,10 @@ the interpolation of the gain; the defaults suit all usual rigs. The light itsel
 fitted exactly, without iterations to tune.
 
 *Checking the fit.* The rig setup writes `illumination_light.jpg` and
-`illumination_regions.csv` to the rig figures. The light map shows the measured light
-per patch: it may have steps, while the gain applied to the images
+`illumination_regions.csv` to the rig figures. The table gives per facies and channel
+the spread of its colour over the rig before the correction and after it (relative and
+in colour units); the log prints their mean over the facies. The light map shows the
+measured light per patch: it may have steps, while the gain applied to the images
 (`illumination_gain.jpg`) is smooth and the same for all facies. The mismatch map is
 zero inside a facies by construction and shows only where facies meet; a few percent
 there is usual, and it is the colour error left after the correction. A mismatch that

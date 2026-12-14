@@ -907,7 +907,8 @@ class Rig:
             Folder for the illustrations and diagnostics: `illumination_gain.jpg`,
             `illumination_corrected_baseline.jpg` (with the outline of the fitted area,
             if restricted), `illumination_light.jpg` (light and residual per patch) and
-            `illumination_regions.csv` (fitted colour and residual per region).
+            `illumination_regions.csv` (fitted colour, spread before and after the
+            correction per region and channel).
         show_plot : bool
             Whether to show the gain and the light and residual per patch.
 
