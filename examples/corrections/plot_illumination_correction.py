@@ -162,7 +162,7 @@ fit_table = correction.region_table()
 for c in "rgb":
     before, after = (
         np.average(fit_table[f"{name}_{c}_percent"], weights=fit_table["pixels"])
-        for name in ("spread", "residual")
+        for name in ("before", "after")
     )
     print(f"{c.upper()}: spread of the layer colours {before:.1f} % -> {after:.1f} %")
 
@@ -226,8 +226,8 @@ show_photo(axes[2], corrected_merged.img, "corrected, bright layers merged")
 # the light.
 #
 # The region table lists per layer its colour and, per channel, the spread over its
-# patches before (``spread_r_percent``, ...) and after the correction
-# (``residual_r_percent``, ...); the columns ``spread_r``, ``residual_r``, ... give the
+# patches before (``before_r_percent``, ...) and after the correction
+# (``after_r_percent``, ...); the columns ``before_r``, ``after_r``, ... give the
 # same in colour units. The residual is measured on the colours the light was fitted
 # on, and is zero in patches with a single layer, so it is a lower bound of the error
 # for other colours. Shown here are the relative columns.
@@ -327,9 +327,7 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
 table = correction_for(baseline, references=REFERENCES["median + quantiles"])
 table = table.region_table()
 print(
-    table.pivot(index="region", columns="reference", values="residual_b_percent").round(
-        1
-    )
+    table.pivot(index="region", columns="reference", values="after_b_percent").round(1)
 )
 
 # %%
