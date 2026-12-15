@@ -13,6 +13,23 @@ itself across patches. The variants describe the distribution at increasing reso
 
 Under a product light every point reports the same light; points that disagree mean
 that the shape of the distribution changes with the light, which no gain corrects.
+
+**Histogram view.** Per channel, the quantiles are samples of the quantile function of
+the distribution (the inverse of its cumulative histogram); the median is the 50 %
+level, so ``QuantileColours((50,))`` is the median alone and ``QuantileColours((10, 50,
+90))`` a coarse histogram. A gain shifts the log colours, so every quantile moves with
+the light, while the count of a fixed colour bin does not: a histogram enters the fit
+through its quantiles, not through bin counts. Per channel, the Wasserstein-2 distance
+of two 1-D distributions is the L2 distance of their quantile functions. It gives a
+score, how far the distribution of a region in a patch is from its colour (the spread
+before and after the correction), and a map, the optimal transport map ``T_p = Q o
+F_p`` that takes each colour of the patch to the colour at the same level of the region
+(``F_p`` the cumulative histogram in the patch, ``Q`` the quantile function of the
+region). The correction restricts this map to a shift of the log colours, one gain per
+patch shared by all regions, fitted by least squares over the levels: histogram
+matching under a gain. Per-channel quantiles are points of the 1-D marginals, combined
+channel by channel; the arm ends are points of the joint 3-D distribution, on one axis
+per region.
 """
 
 from __future__ import annotations
@@ -50,36 +67,14 @@ class ReferenceColours(ABC):
         """
 
 
-class MedianColours(ReferenceColours):
-    """The median colour of the region (the default reference colour)."""
-
-    def __call__(
-        self, statistics: PatchedColorStatistics, k: int
-    ) -> dict[str, np.ndarray]:
-        """Median colour of region `k`.
-
-        Parameters
-        ----------
-        statistics : PatchedColorStatistics
-            Fitted statistics.
-        k : int
-            Region.
-
-        Returns
-        -------
-        dict[str, np.ndarray]
-            ``{"median": (3, R, C)}``.
-
-        """
-        return {"median": statistics.grids[k][0:3]}
-
-
 class QuantileColours(ReferenceColours):
     """Per-channel quantiles of the region, one reference colour per level.
 
     Darker and brighter colours of the same material (e.g. its grains). Like the median
     they follow a per-channel light exactly. The statistic must compute the levels
-    (`channel_quantiles` of `ArmStatistics` or `NormStatistics`).
+    (`channel_quantiles` of `ArmStatistics` or `NormStatistics`), except the level 50:
+    the median of the statistic (reference colour ``"median"``), so that one object
+    samples the whole quantile function, e.g. ``QuantileColours((10, 50, 90))``.
 
     """
 
@@ -89,7 +84,8 @@ class QuantileColours(ReferenceColours):
         Parameters
         ----------
         levels : tuple[float, ...], optional
-            Levels (percent) to use (default: all levels of the statistic).
+            Levels (percent) to use, 50 for the median (default: all channel quantiles
+            of the statistic).
 
         """
         self.levels = None if levels is None else check_levels(levels)
@@ -109,12 +105,12 @@ class QuantileColours(ReferenceColours):
         Returns
         -------
         dict[str, np.ndarray]
-            ``{"q10": (3, R, C), ...}``, one entry per level.
+            ``{"q10": (3, R, C), "median": ..., ...}``, one entry per level.
 
         """
         available = getattr(statistics.statistics, "channel_quantiles", ())
         levels = available if self.levels is None else self.levels
-        missing = sorted(set(levels) - set(available))
+        missing = sorted(set(levels) - set(available) - {50.0})
         if missing or not levels:
             raise ValueError(
                 f"The colour statistic has no channel quantiles {missing or ''}; "
@@ -123,9 +119,26 @@ class QuantileColours(ReferenceColours):
         names = statistics.statistics.parameter_names
         grid = statistics.grids[k]
         return {
-            f"q{level:g}": grid[[names.index(f"q{level:g}_{c}") for c in "rgb"]]
+            ("median" if level == 50 else f"q{level:g}"): (
+                grid[0:3]
+                if level == 50
+                else grid[[names.index(f"q{level:g}_{c}") for c in "rgb"]]
+            )
             for level in levels
         }
+
+
+class MedianColours(QuantileColours):
+    """The median colour of the region (the default reference colour).
+
+    The 50 % level of the per-channel quantiles, ``QuantileColours((50,))``; needs no
+    channel quantiles of the statistic.
+
+    """
+
+    def __init__(self) -> None:
+        """The level 50."""
+        super().__init__((50,))
 
 
 class ArmColours(ReferenceColours):

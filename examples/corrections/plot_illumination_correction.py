@@ -53,7 +53,9 @@ def correction_for(
     unless other regions are given, and the median colours unless other references are
     given."""
     statistics = PatchedColorStatistics(
-        ArmStatistics(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
+        ArmStatistics(channel_quantiles=(10, 25, 75, 90)),
+        patches=PATCHES,
+        min_pixels=500,
     )
     return darsia.ColorStatisticsIlluminationCorrection().setup(
         photo,
@@ -291,22 +293,34 @@ for c, name in enumerate("RGB"):
 # the darker and brighter grains, follow the same light and can serve as further
 # reference colours (``references``), each with its own colour and all with the same
 # light; each is compared only with itself across patches (the 10 % quantile of a layer
-# with its 10 % quantile elsewhere). The variants describe the distribution at
-# increasing resolution. Per-channel quantiles
-# (:class:`~darsia.QuantileColours`, here the 10 % and 90 % levels) follow a light per
-# channel exactly, like the median. The ends of the arms (:class:`~darsia.ArmColours`)
-# lie on one colour axis per layer, which a light of changing colour turns, so they
-# follow it only approximately. The gradient above is such a light (30 % in red, 10 %
-# in blue), and the error of the recovered gradient shows the difference.
+# with its 10 % quantile elsewhere).
+#
+# Per channel, the quantiles sample the quantile function of the layer, the inverse of
+# its cumulative histogram; the median is the 50 % level. So the levels
+# ``(10, 50, 90)`` of :class:`~darsia.QuantileColours` are a coarse histogram of each
+# layer, ``(10, 25, 50, 75, 90)`` a finer one. A gain shifts the log colours, so each
+# quantile moves with the light, while the count of a fixed colour bin would not.
+# Matching two 1-D distributions in the Wasserstein-2 sense compares their quantile
+# functions level by level: it gives a score, how far apart they are, and a map, which
+# colour goes to which. The correction matches the histograms of all layers in a patch
+# under one shift of the log colours: histogram matching under a gain.
+#
+# Per-channel quantiles follow a light per channel exactly, like the median. The ends of
+# the arms (:class:`~darsia.ArmColours`) are points of the joint colour distribution on
+# one colour axis per layer, which a light of changing colour turns, so they follow it
+# only approximately. The gradient above is such a light (30 % in red, 10 % in blue),
+# and the error of the recovered gradient shows the difference.
 
 REFERENCES = {
     "median": (darsia.MedianColours(),),
-    "median + quantiles": (darsia.MedianColours(), darsia.QuantileColours()),
+    "quantiles 10, 50, 90": (darsia.QuantileColours((10, 50, 90)),),
+    "quantiles 10, 25, 50, 75, 90": (darsia.QuantileColours((10, 25, 50, 75, 90)),),
     "median + arm ends": (darsia.MedianColours(), darsia.ArmColours()),
 }
 
 gains = {}
-fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
+fig, axes = plt.subplots(2, 2, figsize=(9, 5.2), layout="constrained")
+axes = axes.ravel()
 for ax, (name, references) in zip(axes, REFERENCES.items()):
     gains[name] = gain_of(correction_for(baseline, references=references))
     error = gain_of(correction_for(lit, references=references)) * light / gains[name]
@@ -316,7 +330,7 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
     ax.set_axis_off()
     fig.colorbar(im, ax=ax, shrink=0.9)
     low, high = np.percentile(error[..., 0], [1, 99])
-    print(f"{name:20s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
+    print(f"{name:28s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
 
 # %%
 # The fit with the quantiles reports a mismatch per reference colour (in percent, here
@@ -324,22 +338,24 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
 # the points of a distribution do not quite agree about the light, and the fit splits
 # the difference. Why, is the subject of the next section.
 
-table = correction_for(baseline, references=REFERENCES["median + quantiles"])
+table = correction_for(baseline, references=REFERENCES["quantiles 10, 50, 90"])
 table = table.region_table()
 print(
     table.pivot(index="region", columns="reference", values="after_b_percent").round(1)
 )
 
 # %%
-# On the baseline itself, the three fits differ most in blue, with a tilt from top to
-# bottom: the blue gain of the upper layers is about 10 % higher with the quantiles
-# and 10-25 % with the arm ends, the middle about the same, and the bottom edge, where
-# the gain is extrapolated, 10-30 % lower. Blue is the darkest channel of these sands,
-# and there the reference colours disagree most about the light. Red and green differ
-# by a few percent.
+# On the baseline itself, the fits differ from the median alone most in blue, with a
+# tilt from top to bottom: the blue gain of the upper layers is about 10 % higher with
+# the quantiles and 10-25 % with the arm ends, the middle about the same, and the bottom
+# edge, where the gain is extrapolated, 10-30 % lower. The finer histogram (five levels)
+# gives almost the same gain as the coarse one (three levels): more levels add points
+# between those already there, not new information about the light. Blue is the darkest
+# channel of these sands, and there the reference colours disagree most about the
+# light. Red and green differ by a few percent.
 
-fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), layout="constrained")
-for ax, name in zip(axes, ["median + quantiles", "median + arm ends"]):
+fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
+for ax, name in zip(axes, list(REFERENCES)[1:]):
     ratio = gains[name][..., 2] / gains["median"][..., 2]
     im = ax.imshow(ratio, cmap="coolwarm", vmin=0.8, vmax=1.25)
     ax.set_title(f"gain (blue): {name} / median", fontsize=10)
