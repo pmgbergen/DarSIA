@@ -10,6 +10,7 @@ from darsia.corrections.color.colorstatisticsilluminationcorrection import (
     COARSE_WIDTH,
     MIN_MEDIAN,
 )
+from darsia.signals.color.statistics.base import check_levels
 
 from ._key_list_sources import ROI_SOURCES
 from .facies import RegionName
@@ -1152,14 +1153,19 @@ class PatchwiseIlluminationCorrectionConfig:
         return self
 
 
+QuantileWeights = Literal["equal", "normal"]
+"""Weights of the quantile levels of the illumination fit: all alike, or by their
+sampling noise under a normal distribution (`darsia.normal_quantile_weight`)."""
+
+
 @dataclass
 class ColorStatisticsIlluminationCorrectionConfig:
-    """Illumination correction from colour statistics (median gain per colour channel).
+    """Illumination correction from colour statistics (gain per colour channel).
 
-    The median colour of every region is fitted per patch of the shape-corrected
-    baseline; the colour of every region and the light of every patch are fitted
-    together, and the inverse light is one smooth gain per colour channel that
-    multiplies every image.
+    Per patch of the shape-corrected baseline, quantiles of the colour of every region
+    (per channel; by default the median) are measured; the colour of every region and
+    level and the light of every patch are fitted together, and the inverse light is one
+    smooth gain per colour channel that multiplies every image.
 
     Config section (TOML)::
 
@@ -1171,6 +1177,8 @@ class ColorStatisticsIlluminationCorrectionConfig:
         patches = [20, 20]
         min_pixels = 2000
         smoothing = 0.0      # in patches
+        quantiles = [50]     # levels (percent) per channel; e.g. [10, 50, 90]
+        quantile_weights = "equal"  # or "normal"
         # Numerical options; the defaults suit all usual rigs.
         min_median = 1e-3
         coarse_width = 1000
@@ -1268,6 +1276,33 @@ class ColorStatisticsIlluminationCorrectionConfig:
         },
     )
     """Gaussian standard deviation on the patch grid, in patches."""
+    quantiles: list[float] = field(
+        default_factory=lambda: [50.0],
+        metadata={
+            "name": "Quantile levels (%)",
+            "help": (
+                "Levels (percent) of the colour distribution of each region, per "
+                "channel, the light is fitted on: [50] is the median (default); "
+                "[10, 50, 90] adds the dark and the bright grains, which see the same "
+                "light. One row per region and level in illumination_regions.csv."
+            ),
+            "placeholder": "e.g., [10, 50, 90]",
+        },
+    )
+    """Quantile levels (percent) per channel the light is fitted on; ``[50]``: median."""
+    quantile_weights: QuantileWeights = field(
+        default="equal",
+        metadata={
+            "name": "Quantile weights",
+            "help": (
+                "'equal' (default): all levels count alike; 'normal': levels away from "
+                "the median count less, by their sampling noise (0.54 at 10 and 90 %, "
+                "1 at the median)."
+            ),
+            "options": list(get_args(QuantileWeights)),
+        },
+    )
+    """Weights of the quantile levels, one of `QuantileWeights`."""
     min_median: float = field(
         default=MIN_MEDIAN,
         metadata={
@@ -1313,8 +1348,8 @@ class ColorStatisticsIlluminationCorrectionConfig:
         Raises
         ------
         ValueError
-            For unknown regions, invalid patches, negative smoothing or non-positive
-            numerical options.
+            For unknown regions, invalid patches, negative smoothing, invalid
+            quantile levels or weights, or non-positive numerical options.
 
         """
         context = "[corrections.color_statistics_illumination]"
@@ -1338,6 +1373,16 @@ class ColorStatisticsIlluminationCorrectionConfig:
         self.smoothing = float(sec.get("smoothing", self.smoothing))
         if self.smoothing < 0:
             raise ValueError(f"{context} smoothing must be >= 0, got {self.smoothing}")
+        quantiles = sec.get("quantiles", self.quantiles)
+        try:
+            self.quantiles = list(check_levels(tuple(quantiles)))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{context} quantiles: {error}") from error
+        if not self.quantiles:
+            raise ValueError(f"{context} quantiles must not be empty.")
+        self.quantile_weights = load_choice(
+            sec, "quantile_weights", self.quantile_weights, QuantileWeights, context
+        )
         self.min_median = float(sec.get("min_median", self.min_median))
         self.coarse_width = int(sec.get("coarse_width", self.coarse_width))
         for name in ("min_median", "coarse_width"):
@@ -1404,7 +1449,8 @@ class CorrectionsConfig:
         across the image using patchwise interpolation.
     color_statistics_illumination
         ColorStatisticsIlluminationCorrectionConfig (default: None): gain per colour
-        channel from the median colour of the regions per patch.
+        channel from quantiles (default: the median) of the colour of the regions per
+        patch.
     """
 
     # Configuration objects for each correction type

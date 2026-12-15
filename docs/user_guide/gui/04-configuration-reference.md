@@ -107,7 +107,15 @@ labels = [1, 2]      # fit on the sand only, not the air/frame above it
 patches = [20, 20]
 min_pixels = 2000
 smoothing = 0.0
+quantiles = [50]     # or [10, 50, 90]: also the dark and bright grains
+quantile_weights = "equal"
 ```
+*Quantile levels.* By default the light is fitted on the median colour of each facies.
+Further levels of each facies' colour distribution, e.g. `[10, 50, 90]`, add its dark
+and bright grains, which see the same light; the gain then holds for more than the
+typical colour. With "normal" weights, levels far from the median count less, as they
+are noisier. The table `illumination_regions.csv` gets one row per facies and level.
+
 The fields marked "(numerical)" — `min_median`, `coarse_width` — tune the fit and
 the interpolation of the gain; the defaults suit all usual rigs. The light itself is
 fitted exactly, without iterations to tune.
