@@ -89,6 +89,9 @@ from .corrections.color.referencecolours import ArmColours as ArmColours
 from .corrections.color.referencecolours import MedianColours as MedianColours
 from .corrections.color.referencecolours import QuantileColours as QuantileColours
 from .corrections.color.referencecolours import ReferenceColours as ReferenceColours
+from .corrections.color.referencecolours import (
+    normal_quantile_weight as normal_quantile_weight,
+)
 from .corrections.color.relativecolorcorrection import (
     RelativeColorCorrection as RelativeColorCorrection,
 )

@@ -35,6 +35,8 @@ distribution, on one axis per region.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from statistics import NormalDist
+from typing import Callable
 
 import numpy as np
 
@@ -65,6 +67,54 @@ class ReferenceColours(ABC):
             Name to colours (3, R, C) per patch (encoded).
 
         """
+
+    def weight(self, name: str) -> float:
+        """Factor on the fit weight of reference colour `name` (default 1).
+
+        Parameters
+        ----------
+        name : str
+            Name of the reference colour, as returned by `__call__`.
+
+        Returns
+        -------
+        float
+            Factor on the weight :math:`n_k m_k^2` of the fit.
+
+        """
+        return 1.0
+
+
+def normal_quantile_weight(level: float) -> float:
+    r"""Inverse sampling variance of a quantile relative to the median, normal colours.
+
+    The quantile at level :math:`\alpha` of :math:`n` samples of a distribution with
+    density :math:`f` has variance :math:`\alpha (1 - \alpha) / (n f(q_\alpha)^2)`. For a
+    normal distribution, relative to the median,
+
+    .. math::
+
+        \frac{\varphi(z_\alpha)^2}{4 \alpha (1 - \alpha)\, \varphi(0)^2},
+
+    with :math:`\varphi` the standard normal density and :math:`z_\alpha` its quantile:
+    1 at 50 %, 0.85 at 25/75 %, 0.54 at 10/90 %, 0.35 at 5/95 %. It counts sampling
+    noise only, not a shape of the distribution that changes with the light.
+
+    Parameters
+    ----------
+    level : float
+        Level in percent, in (0, 100).
+
+    Returns
+    -------
+    float
+        Weight factor, 1 at the median.
+
+    """
+    alpha = check_levels((level,))[0] / 100
+    normal = NormalDist()
+    density = normal.pdf(normal.inv_cdf(alpha))
+    return density**2 / (4 * alpha * (1 - alpha) * normal.pdf(0) ** 2)
 
 
 class MedianColours(ReferenceColours):
@@ -103,20 +153,29 @@ class QuantileColours(ReferenceColours):
     they follow a per-channel light exactly. The statistic must compute the levels
     (`channel_quantiles` of `ArmStatistics` or `NormStatistics`). The levels sample the
     quantile function, e.g. ``QuantileColours((10, 50, 90))``; the level 50 equals the
-    median.
+    median. Levels away from the median are noisier; `weight` can weight them down, e.g.
+    ``QuantileColours((10, 50, 90), weight=normal_quantile_weight)``.
 
     """
 
-    def __init__(self, levels: tuple[float, ...] | None = None) -> None:
-        """Choose the levels.
+    def __init__(
+        self,
+        levels: tuple[float, ...] | None = None,
+        weight: Callable[[float], float] | None = None,
+    ) -> None:
+        """Choose the levels and their weights.
 
         Parameters
         ----------
         levels : tuple[float, ...], optional
             Levels (percent) to use (default: all levels of the statistic).
+        weight : Callable[[float], float], optional
+            Factor on the fit weight as a function of the level (percent), e.g.
+            `normal_quantile_weight` (default: 1 for all levels).
 
         """
         self.levels = None if levels is None else check_levels(levels)
+        self.level_weight = weight
 
     def __call__(
         self, statistics: PatchedColorStatistics, k: int
@@ -150,6 +209,24 @@ class QuantileColours(ReferenceColours):
             f"q{level:g}": grid[[names.index(f"q{level:g}_{c}") for c in "rgb"]]
             for level in levels
         }
+
+    def weight(self, name: str) -> float:
+        """Factor on the fit weight of the level of `name` (``"q10"``: 10).
+
+        Parameters
+        ----------
+        name : str
+            Name of the reference colour, ``"q<level>"``.
+
+        Returns
+        -------
+        float
+            `weight` of the level, 1 without.
+
+        """
+        if self.level_weight is None:
+            return 1.0
+        return float(self.level_weight(float(name[1:])))
 
 
 class ArmColours(ReferenceColours):

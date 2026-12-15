@@ -52,6 +52,7 @@ Illumination correction
    MedianColours
    QuantileColours
    ArmColours
+   normal_quantile_weight
 
 Colour balance
 ==============

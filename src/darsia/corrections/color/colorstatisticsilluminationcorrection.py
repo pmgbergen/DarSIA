@@ -404,11 +404,13 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     runs over the regions with their medians. With `references`, each further point is
     one more row :math:`k` with its own colour :math:`a_k` and the same light, compared
     only with itself across patches, and the formulas above hold with "region" read as
-    "reference colour". Under a product the whole distribution scales with the light,
-    so all points report the same light. The points of one region share its patches,
-    so even a patch with a single region now tests the model: a distribution whose
-    shape changes with the light (an added offset (A2), a tone curve, noise) makes its
-    points disagree; one gain cannot match them all, and the fit splits the difference.
+    "reference colour"; its weight :math:`w_k` may carry a factor
+    (`ReferenceColours.weight`, e.g. `normal_quantile_weight`). Under a product the
+    whole distribution scales with the light, so all points report the same light. The
+    points of one region share its patches, so even a patch with a single region now
+    tests the model: a distribution whose shape changes with the light (an added offset
+    (A2), a tone curve, noise) makes its points disagree; one gain cannot match them
+    all, and the fit splits the difference.
 
     **Histogram view.** Per channel, the quantiles :math:`q_{k,\alpha}(p)` sample the
     quantile function of region :math:`k` in patch :math:`p` (the inverse of its
@@ -481,8 +483,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     in dark channels; a tone mapping that varies over the image (adaptive range or HDR
     modes of the camera) breaks it altogether, so photos should be taken without. The
     model is for (encoded) RGB, not for perceptual spaces such as LAB, in which the
-    light is no longer a product. All reference colours are weighted alike
-    (:math:`n_k m_k^2`), although quantiles far from the median are noisier; levels
+    light is no longer a product. By default all reference colours are weighted alike
+    (:math:`n_k m_k^2`), although quantiles far from the median are noisier;
+    `normal_quantile_weight` weights them by their sampling noise under a normal
+    distribution, which does not account for a shape that changes with the light. Levels
     close to 0 or 100 % pick up outliers (reflections, other grains).
 
     **Diagnostics.** `region_residuals` (:math:`\sqrt{\sum_p w \varepsilon^2 / \sum_p
@@ -609,7 +613,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                     for name, colours in reference(statistics, k).items():
                         colours = np.maximum(colours, min_median)
                         log_colours.append(np.log(colours))
-                        weights.append(own * colours**2)
+                        weights.append(own * colours**2 * reference.weight(name))
                         kept.append(int(k))
                         names.append(name)
                         region_pixels.append(int(own.sum()))
