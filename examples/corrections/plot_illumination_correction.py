@@ -315,12 +315,16 @@ REFERENCES = {
     "median": (darsia.MedianColours(),),
     "quantiles 10, 50, 90": (darsia.QuantileColours((10, 50, 90)),),
     "quantiles 10, 25, 50, 75, 90": (darsia.QuantileColours((10, 25, 50, 75, 90)),),
+    "quantiles 10, 50, 90, weighted": (
+        darsia.QuantileColours((10, 50, 90), weight=darsia.normal_quantile_weight),
+    ),
     "median + arm ends": (darsia.MedianColours(), darsia.ArmColours()),
 }
 
 gains = {}
-fig, axes = plt.subplots(2, 2, figsize=(9, 5.2), layout="constrained")
+fig, axes = plt.subplots(2, 3, figsize=(13, 5.2), layout="constrained")
 axes = axes.ravel()
+axes[-1].set_axis_off()
 for ax, (name, references) in zip(axes, REFERENCES.items()):
     gains[name] = gain_of(correction_for(baseline, references=references))
     error = gain_of(correction_for(lit, references=references)) * light / gains[name]
@@ -330,7 +334,7 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
     ax.set_axis_off()
     fig.colorbar(im, ax=ax, shrink=0.9)
     low, high = np.percentile(error[..., 0], [1, 99])
-    print(f"{name:28s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
+    print(f"{name:30s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
 
 # %%
 # The fit with the quantiles reports a mismatch per reference colour (in percent, here
@@ -350,12 +354,15 @@ print(
 # the quantiles and 10-25 % with the arm ends, the middle about the same, and the bottom
 # edge, where the gain is extrapolated, 10-30 % lower. The finer histogram (five levels)
 # gives almost the same gain as the coarse one (three levels): more levels add points
-# between those already there, not new information about the light. Blue is the darkest
+# between those already there, not new information about the light. Weighting the
+# levels by their sampling noise (:func:`~darsia.normal_quantile_weight`: 0.54 at 10 and
+# 90 %, 1 at the median) moves the gain part of the way back to that of the median; on
+# the gradient, all quantile fits recover the light equally well. Blue is the darkest
 # channel of these sands, and there the reference colours disagree most about the
 # light. Red and green differ by a few percent.
 
-fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
-for ax, name in zip(axes, list(REFERENCES)[1:]):
+fig, axes = plt.subplots(2, 2, figsize=(9, 5.2), layout="constrained")
+for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
     ratio = gains[name][..., 2] / gains["median"][..., 2]
     im = ax.imshow(ratio, cmap="coolwarm", vmin=0.8, vmax=1.25)
     ax.set_title(f"gain (blue): {name} / median", fontsize=10)
