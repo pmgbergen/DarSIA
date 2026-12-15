@@ -410,6 +410,30 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     shape changes with the light (an added offset (A2), a tone curve, noise) makes its
     points disagree; one gain cannot match them all, and the fit splits the difference.
 
+    **Histogram view.** Per channel, the quantiles :math:`q_{k,\alpha}(p)` sample the
+    quantile function of region :math:`k` in patch :math:`p` (the inverse of its
+    cumulative histogram :math:`F_{k,p}`); the median is :math:`\alpha = 50\,\%`, so the
+    levels ``(10, 50, 90)`` of `QuantileColours` are a coarse histogram. A gain shifts
+    the log colours, :math:`\log q_{k,\alpha}(p) = a_{k,\alpha} + l(p)`, so the quantiles
+    move with the light, while the count of a fixed colour bin does not. The
+    Wasserstein-2 distance of two 1-D distributions is the :math:`L^2` distance of their
+    quantile functions,
+
+    .. math::
+
+        W_2^2(\mu, \nu) = \int_0^1 \bigl(Q_\mu(\alpha) - Q_\nu(\alpha)\bigr)^2
+        \,\mathrm{d}\alpha,
+
+    and the fit above is its sampled form in the log, minimised over one shift
+    :math:`l(p)` per patch, shared by all regions: histogram matching under a gain. The
+    distance is a score (the spreads in the Diagnostics); its minimiser is a map, the
+    optimal transport map :math:`T_{k,p} = Q_k \circ F_{k,p}` that takes each colour of
+    the patch to the colour at the same level of the region. The correction keeps only
+    the shift of this map; a map that also changes the shape (a gamma, an offset, a
+    free monotone map: a colour-dependent correction) is not modelled. Per-channel
+    quantiles are points of the 1-D marginals, combined channel by channel; the arm
+    ends are points of the joint distribution, on one 3-D axis per region.
+
     **Uncovered patches and interpolation.** Patches without an own fit of any region
     take a smooth extension of :math:`l` from their neighbours. The gain at the patch
     centres is :math:`g(p) = e^{-l(p)}`; :math:`\log g` is interpolated smoothly over
@@ -457,7 +481,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     in dark channels; a tone mapping that varies over the image (adaptive range or HDR
     modes of the camera) breaks it altogether, so photos should be taken without. The
     model is for (encoded) RGB, not for perceptual spaces such as LAB, in which the
-    light is no longer a product.
+    light is no longer a product. All reference colours are weighted alike
+    (:math:`n_k m_k^2`), although quantiles far from the median are noisier; levels
+    close to 0 or 100 % pick up outliers (reflections, other grains).
 
     **Diagnostics.** `region_residuals` (:math:`\sqrt{\sum_p w \varepsilon^2 / \sum_p
     w}` per region, over its patches and the channels) and `patch_residuals` (per patch,
@@ -753,18 +779,14 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                 f"({c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f}), spread {100 * s[0]:.1f} % -> "
                 f"{100 * s[1]:.1f} % ({s[2]:.4f} -> {s[3]:.4f})"
             )
-        medians = np.asarray(self.region_references) == "median"
-        if medians.any():
-            before, after, before_abs, after_abs = (
-                np.average(s[medians], weights=np.asarray(self.region_pixels)[medians])
-                for s in spreads
-            )
-            logger.info(
-                "Illumination: colour spread of the regions over the rig (medians, "
-                f"mean weighted by pixels): {100 * before:.1f} % before, "
-                f"{100 * after:.1f} % after ({before_abs:.4f} before, {after_abs:.4f} "
-                "after, colour units)"
-            )
+        before, after, before_abs, after_abs = (
+            np.average(s, weights=self.region_pixels) for s in spreads
+        )
+        logger.info(
+            "Illumination: colour spread of the reference colours over the rig (mean "
+            f"weighted by pixels): {100 * before:.1f} % before, {100 * after:.1f} % "
+            f"after ({before_abs:.4f} before, {after_abs:.4f} after, colour units)"
+        )
         relative = np.exp(self.light)
         logger.info(
             "Illumination: light relative to the mean per channel (R, G, B): "
