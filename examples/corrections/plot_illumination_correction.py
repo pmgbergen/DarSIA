@@ -23,7 +23,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import darsia
-from darsia.signals.color.statistics import ArmStatistics, PatchedColorStatistics
+from darsia.signals.color.statistics import AxialDistance, PatchwiseColorStatistics
 
 BRIGHTEN = 2.5
 """Display gain for the dark photo (display only)."""
@@ -47,13 +47,13 @@ def show_photo(ax, photo, title):
 def correction_for(
     photo: darsia.Image,
     regions: darsia.Image | None = None,
-    references: tuple = (darsia.MedianColours(),),
+    references: tuple = (darsia.MedianColors(),),
 ) -> darsia.ColorStatisticsIlluminationCorrection:
     """Illumination correction fitted on the sand of a photo, with the layers as regions
     unless other regions are given, and the median colours unless other references are
     given."""
-    statistics = PatchedColorStatistics(
-        ArmStatistics(channel_quantiles=(10, 25, 50, 75, 90)),
+    statistics = PatchwiseColorStatistics(
+        AxialDistance(channel_quantiles=(10, 25, 50, 75, 90)),
         patches=PATCHES,
         min_pixels=500,
     )
@@ -297,7 +297,7 @@ for c, name in enumerate("RGB"):
 #
 # Per channel, the quantiles sample the quantile function of the layer, the inverse of
 # its cumulative histogram; the median is the 50 % level. So the levels
-# ``(10, 50, 90)`` of :class:`~darsia.QuantileColours` are a coarse histogram of each
+# ``(10, 50, 90)`` of :class:`~darsia.QuantileColors` are a coarse histogram of each
 # layer, ``(10, 25, 50, 75, 90)`` a finer one. A gain shifts the log colours, so each
 # quantile moves with the light, while the count of a fixed colour bin would not.
 # Matching two 1-D distributions in the Wasserstein-2 sense compares their quantile
@@ -305,20 +305,20 @@ for c, name in enumerate("RGB"):
 # colour goes to which. The correction matches the histograms of all layers in a patch
 # under one shift of the log colours: histogram matching under a gain.
 #
-# Per-channel quantiles follow a light per channel exactly, like the median. The ends of
-# the arms (:class:`~darsia.ArmColours`) are points of the joint colour distribution on
-# one colour axis per layer, which a light of changing colour turns, so they follow it
-# only approximately. The gradient above is such a light (30 % in red, 10 % in blue),
-# and the error of the recovered gradient shows the difference.
+# Per-channel quantiles follow a light per channel exactly, like the median. Points on
+# the main colour axis (:class:`~darsia.AxisColors`) are points of the joint colour
+# distribution on one colour axis per layer, which a light of changing colour turns,
+# so they follow it only approximately. The gradient above is such a light (30 % in
+# red, 10 % in blue), and the error of the recovered gradient shows the difference.
 
 REFERENCES = {
-    "median": (darsia.MedianColours(),),
-    "quantiles 10, 50, 90": (darsia.QuantileColours((10, 50, 90)),),
-    "quantiles 10, 25, 50, 75, 90": (darsia.QuantileColours((10, 25, 50, 75, 90)),),
+    "median": (darsia.MedianColors(),),
+    "quantiles 10, 50, 90": (darsia.QuantileColors((10, 50, 90)),),
+    "quantiles 10, 25, 50, 75, 90": (darsia.QuantileColors((10, 25, 50, 75, 90)),),
     "quantiles 10, 50, 90, weighted": (
-        darsia.QuantileColours((10, 50, 90), weight=darsia.normal_quantile_weight),
+        darsia.QuantileColors((10, 50, 90), weight=darsia.normal_quantile_weight),
     ),
-    "median + arm ends": (darsia.MedianColours(), darsia.ArmColours()),
+    "median + axis points": (darsia.MedianColors(), darsia.AxisColors()),
 }
 
 gains = {}
@@ -351,7 +351,7 @@ print(
 # %%
 # On the baseline itself, the fits differ from the median alone most in blue, with a
 # tilt from top to bottom: the blue gain of the upper layers is about 10 % higher with
-# the quantiles and 10-25 % with the arm ends, the middle about the same, and the bottom
+# the quantiles and 10-25 % with the axis points, the middle about the same, and the bottom
 # edge, where the gain is extrapolated, 10-30 % lower. The finer histogram (five levels)
 # gives almost the same gain as the coarse one (three levels): more levels add points
 # between those already there, not new information about the light. Weighting the
@@ -380,10 +380,10 @@ for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
 # over the patches (weighted RMS, in percent, per channel R, G, B) is the colour error
 # the correction leaves for colours away from the median of a layer, such as a tracer.
 
-statistics = PatchedColorStatistics(
-    ArmStatistics(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
+statistics = PatchwiseColorStatistics(
+    AxialDistance(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
 ).fit(baseline, labels, mask=sand)
-names = statistics.statistics.parameter_names
+names = statistics.model.parameter_names
 layers = sorted({int(k) for k in correction.region_ids})
 for k in layers:
     own = statistics.counts[k] >= statistics.min_pixels

@@ -136,48 +136,49 @@ show_maps(
 )
 
 # %%
-# Colour statistics: arms and norm
-# --------------------------------
+# Colour statistics: axial and isotropic distance
+# -----------------------------------------------
 # ``method = "color_statistics"`` compares each pixel with the colour distribution of
 # its layer *at its location*. Per layer, the typical (median) colour and the spread
 # around it are measured. A pixel closer to the typical colour than the
 # ``noise_percentile`` of the distances counts as typical (1), one farther than the
 # ``key_percentile`` as not (0), linear in between.
 #
-# * ``statistic = "arms"`` measures the distance along the main colour axis of the
-#   layer, darker (dark arm) or brighter (bright arm), and off it (side: another
+# * ``statistic = "axial"`` measures the distance along the main colour axis of the
+#   layer, darker (``dark``) or brighter (``bright``), and off it (``side``: another
 #   hue), each against its own percentiles. The three kinds of grains are judged on
 #   their own scales, and each term can be switched off (``dark``, ``bright``,
 #   ``side``).
-# * ``statistic = "norm"`` measures the distance in any direction: one scale for all
+# * ``statistic = "isotropic"`` measures the distance in any direction: one scale for all
 #   deviations.
 #
-# On this image both find the same grains; arms flags slightly more of the faint ones.
+# On this image both find the same grains; axial flags slightly more of the faint
+# ones.
 
 statistics = {"patches": [6, 10], "min_pixels": 500}
-arms = porosity({"method": "color_statistics", "color_statistics": statistics})
-norm = porosity(
+axial = porosity({"method": "color_statistics", "color_statistics": statistics})
+isotropic = porosity(
     {
         "method": "color_statistics",
-        "color_statistics": {**statistics, "statistic": "norm"},
+        "color_statistics": {**statistics, "statistic": "isotropic"},
     }
 )
-show_maps({'statistic "arms"': arms, 'statistic "norm"': norm})
+show_maps({'statistic "axial"': axial, 'statistic "isotropic"': isotropic})
 
 # %%
 # The close-up, at full resolution, shows single grains: bright specks in the photo
 # become dark pixels of the image porosity.
 
-arms_options = {"method": "color_statistics", "color_statistics": statistics}
-arms_full = porosity(arms_options, full=True)
-norm_full = porosity(
+axial_options = {"method": "color_statistics", "color_statistics": statistics}
+axial_full = porosity(axial_options, full=True)
+isotropic_full = porosity(
     {
         "method": "color_statistics",
-        "color_statistics": {**statistics, "statistic": "norm"},
+        "color_statistics": {**statistics, "statistic": "isotropic"},
     },
     full=True,
 )
-show_maps({"arms": arms_full, "norm": norm_full}, close_up=True)
+show_maps({"axial": axial_full, "isotropic": isotropic_full}, close_up=True)
 
 # %%
 # What counts as typical: the percentiles
@@ -187,7 +188,7 @@ show_maps({"arms": arms_full, "norm": norm_full}, close_up=True)
 
 show_maps(
     {
-        "noise 90, key 99.5 (default)": arms_full,
+        "noise 90, key 99.5 (default)": axial_full,
         "noise 80, key 95": porosity(
             {
                 "method": "color_statistics",
@@ -244,7 +245,7 @@ show_maps(
                 "color_statistics": {**statistics, "patches": [1, 1]},
             }
         ),
-        "patches [6, 10]": arms,
+        "patches [6, 10]": axial,
     }
 )
 
@@ -262,7 +263,7 @@ global_region = darsia.zeros_like(labels, dtype=np.uint8)
 options = {"method": "color_statistics", "color_statistics": statistics}
 show_maps(
     {
-        'regions "labels"': arms,
+        'regions "labels"': axial,
         'regions "global"': porosity(options, global_region),
     }
 )
@@ -279,7 +280,7 @@ show_maps(
         'method "kmeans", patches [4, 4]': porosity(
             {"method": "kmeans", "kmeans": {"patches": [4, 4]}}
         ),
-        'method "color_statistics", arms': arms,
+        'method "color_statistics", axial': axial,
     }
 )
 
@@ -306,8 +307,8 @@ axes[1].set_axis_off()
 # %%
 # A configuration to start from
 # -----------------------------
-# Colour statistics with arms, per label, are the recommended start. The setup step
-# "Image porosity" (GUI: Setup > Image porosity) computes and stores the map:
+# Colour statistics with the axial distance, per label, are the recommended start. The
+# setup step "Image porosity" (GUI: Setup > Image porosity) computes and stores the map:
 #
 # .. code-block:: toml
 #
@@ -319,7 +320,7 @@ axes[1].set_axis_off()
 #     boundary_band = 5
 #
 #     [image_porosity.color_statistics]
-#     statistic = "arms"
+#     statistic = "axial"
 #     patches = [20, 20]
 #     noise_percentile = 90
 #     key_percentile = 99.5

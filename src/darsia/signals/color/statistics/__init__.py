@@ -1,22 +1,32 @@
-"""Colour statistics: characteristic colours of pixel groups and scores against them.
+"""Colour statistics: parameters of pixel colour groups, by family of colour analysis.
 
-`ColorStatistics` subclasses characterise a colour distribution (`ArmStatistics`: dark
-and bright arm along the main colour axis plus side distance; `NormStatistics`:
-distance from the median colour). `PatchedColorStatistics` fits any of them per patch
-and label and interpolates the parameters smoothly over the image.
+`ColorStatistics` is the base. Its subclasses belong to one of three families, which
+differ in how their parameters follow a change of light (see `ColorStatistics`):
 
-Used by the image porosity (the score) and by
-:class:`~darsia.ColorStatisticsIlluminationCorrection` (the median colours).
+- *marginal*: per-channel 1-D statistics (medians, quantiles); they follow a coloured
+  light exactly and are used to estimate it
+  (:class:`~darsia.ColorStatisticsIlluminationCorrection`). For now the medians and the
+  `channel_quantiles` of the scalar statistics;
+- *scalar* (`ScalarColorStatistics`): colours condensed to distances from a typical
+  colour and scored in [0, 1], used by the image porosity: `AxialDistance` (along and
+  off the main colour axis), `IsotropicDistance` (same scale in every direction);
+- *joint*: structures in 3-D colour space. For now the main colour axis (SVD) of
+  `AxialDistance`; outside this package the colour spectra
+  (:class:`~darsia.ColorSpectrum`, 3-D histograms) and colour paths
+  (:class:`~darsia.ColorPath`).
+
+`PatchwiseColorStatistics` fits any of them per patch and label and interpolates the
+parameters smoothly over the image.
 """
 
-from .arms import ArmStatistics
 from .base import ColorStatistics
-from .norm import NormStatistics
-from .patched import PatchedColorStatistics
+from .patchwise import PatchwiseColorStatistics
+from .scalar import AxialDistance, IsotropicDistance, ScalarColorStatistics
 
 __all__ = [
-    "ArmStatistics",
+    "AxialDistance",
     "ColorStatistics",
-    "NormStatistics",
-    "PatchedColorStatistics",
+    "IsotropicDistance",
+    "PatchwiseColorStatistics",
+    "ScalarColorStatistics",
 ]

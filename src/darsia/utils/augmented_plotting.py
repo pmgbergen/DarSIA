@@ -317,7 +317,7 @@ def plot_patch_maps(
     """Figure of maps given per patch, each drawn over the image it covers.
 
     Every map holds one value per patch of a grid of patches (e.g. a parameter of
-    `PatchedColorStatistics` or the light of `ColorStatisticsIlluminationCorrection`).
+    `PatchwiseColorStatistics` or the light of `ColorStatisticsIlluminationCorrection`).
     Each patch is drawn as a rectangle over its pixels, so the maps can be compared
     with the image. The patch edges are reconstructed from the centres, exactly for
     patches tiling the image (also of unequal size, e.g. a smaller last patch).

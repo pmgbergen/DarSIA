@@ -15,6 +15,7 @@ import darsia
 from darsia.utils.augmented_plotting import plot_patch_maps
 
 from .base import PAIRS, ColorStatistics
+from .scalar import ScalarColorStatistics
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ def _smooth_grid(values: np.ndarray, weights: np.ndarray, sigma: float) -> np.nd
         s = max(2 * s, 1.0)
 
 
-class PatchedColorStatistics:
+class PatchwiseColorStatistics:
     r"""A colour statistic per patch and label, as smooth fields over the image.
 
     The light varies over an image, so the colours of a facies vary in space; the
@@ -163,7 +164,7 @@ class PatchedColorStatistics:
 
     def __init__(
         self,
-        statistics: ColorStatistics,
+        model: ColorStatistics,
         patches: tuple[int, int] = (20, 20),
         min_pixels: int = 2000,
         smoothing: float = 0.0,
@@ -174,7 +175,7 @@ class PatchedColorStatistics:
         """
         Parameters
         ----------
-        statistics : ColorStatistics
+        model : ColorStatistics
             Statistic fitted per patch and label.
         patches : tuple[int, int]
             Number of patches (rows, cols).
@@ -190,7 +191,8 @@ class PatchedColorStatistics:
             Seed of the random samples.
 
         """
-        self.statistics = statistics
+        self.model = model
+        """Statistic fitted per patch and label."""
         self.patches = (int(patches[0]), int(patches[1]))
         self.min_pixels = int(min_pixels)
         self.smoothing = float(smoothing)
@@ -232,7 +234,7 @@ class PatchedColorStatistics:
         image: darsia.Image,
         labels: darsia.Image,
         mask: darsia.Image | None = None,
-    ) -> PatchedColorStatistics:
+    ) -> PatchwiseColorStatistics:
         """Fit the statistic per patch and label and build the smooth fields.
 
         Parameters
@@ -247,7 +249,7 @@ class PatchedColorStatistics:
 
         Returns
         -------
-        PatchedColorStatistics
+        PatchwiseColorStatistics
             Self.
 
         """
@@ -299,10 +301,10 @@ class PatchedColorStatistics:
             if k not in samples:
                 # No patch with enough pixels: one group of all patches.
                 samples[k] = [self._pooled(image, labels, mask, k, rng)]
-            self.shared[k] = self.statistics.fit_shared(samples[k])
+            self.shared[k] = self.model.fit_shared(samples[k])
 
         # Pass 2: parameters per patch and label.
-        num_params = self.statistics.num_parameters
+        num_params = self.model.num_parameters
         raw = {k: np.zeros((num_params, num_rows, num_cols)) for k in self.counts}
         weights = {k: np.zeros((num_rows, num_cols)) for k in self.counts}
         for i in range(num_rows):
@@ -315,14 +317,14 @@ class PatchedColorStatistics:
                     if n < self.min_pixels:
                         continue
                     colors = self._sample(img, (lab == k) & use, self.group_size, rng)
-                    raw[k][:, i, j] = self.statistics.fit(colors, self.shared[k])
+                    raw[k][:, i, j] = self.model.fit(colors, self.shared[k])
                     weights[k][i, j] = n
 
         # Smooth fields.
         for k in self.counts:
             if weights[k].max() <= 0:
                 colors = np.concatenate(samples[k])
-                params = self.statistics.fit(colors, self.shared[k])
+                params = self.model.fit(colors, self.shared[k])
                 self.grids[k] = np.broadcast_to(
                     params[:, None, None], raw[k].shape
                 ).copy()
@@ -366,7 +368,17 @@ class PatchedColorStatistics:
         darsia.Image
             Values in [0, 1] (float32); 0 for labels without a fit.
 
+        Raises
+        ------
+        TypeError
+            If the statistic has no score (not a `ScalarColorStatistics`).
+
         """
+        if not isinstance(self.model, ScalarColorStatistics):
+            raise TypeError(
+                f"{type(self.model).__name__} has no score; evaluate needs a "
+                "ScalarColorStatistics."
+            )
         result = darsia.zeros_like(image, mode="voxels", dtype=np.float32)
         height, width = labels.img.shape
         block = max(1, block_pixels // width)
@@ -388,7 +400,7 @@ class PatchedColorStatistics:
                 for p, field in enumerate(self.fields[k]):
                     params[p] = field(rows, cols)[sub]
                 colors = np.asarray(img[:, c0:c1][sub], dtype=float)
-                out[:, c0:c1][sub] = self.statistics.evaluate(
+                out[:, c0:c1][sub] = self.model.evaluate(
                     colors, params.T, self.shared[k]
                 )
         return result
@@ -439,7 +451,7 @@ class PatchedColorStatistics:
             raise ValueError(
                 f"Label {label} is not fitted; fitted: {sorted(self.grids)}."
             )
-        known = self.statistics.parameter_names
+        known = self.model.parameter_names
         medians = ["median_r", "median_g", "median_b"]
         extra = ["pixels"] + (["median_rgb"] if set(medians) <= set(known) else [])
         names = [*known, "pixels"] if names is None else list(names)
@@ -471,7 +483,7 @@ class PatchedColorStatistics:
             self.rows,
             self.cols,
             self.shape,
-            suptitle=f"{type(self.statistics).__name__}, label {label} ({blank})",
+            suptitle=f"{type(self.model).__name__}, label {label} ({blank})",
             ncols=ncols,
         )
 
@@ -529,7 +541,7 @@ class PatchedColorStatistics:
         rng = np.random.default_rng(self.seed)
         colors = self._sample(image.img[rows, cols], mask, self.group_size, rng)
         params = self.grids[label][:, i, j]
-        names = self.statistics.parameter_names
+        names = self.model.parameter_names
         medians = ["median_r", "median_g", "median_b"]
 
         fig, axes = plt.subplots(2, 3, figsize=(12, 7.5), layout="constrained")
@@ -558,21 +570,21 @@ class PatchedColorStatistics:
                 )
             for c, ax in enumerate(marginals):
                 ax.axvline(median[c], color="k", lw=1.2)
-        self.statistics.plot_overlay(pairs, marginals, params, self.shared[label])
+        self.model.plot_overlay(pairs, marginals, params, self.shared[label])
         for ax in pairs:
             ax.set_aspect("equal", adjustable="datalim")
         if pairs[0].get_legend_handles_labels()[0]:
             pairs[0].legend(fontsize=7)
         fit = "own fit" if self.counts[label][i, j] >= self.min_pixels else "filled"
         fig.suptitle(
-            f"{type(self.statistics).__name__}, label {label}, patch {tuple(patch)}: "
+            f"{type(self.model).__name__}, label {label}, patch {tuple(patch)}: "
             f"{int(mask.sum())} pixels ({fit})"
         )
         return fig
 
     def summary(self) -> dict[int, dict]:
         """Per label: shared parameters, patches with an own fit, parameter ranges."""
-        names = self.statistics.parameter_names
+        names = self.model.parameter_names
         return {
             k: {
                 "shared": np.round(self.shared[k], 4).tolist(),

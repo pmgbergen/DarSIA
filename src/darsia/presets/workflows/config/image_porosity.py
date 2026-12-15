@@ -124,7 +124,7 @@ class ImagePorosityConfig:
         patches = [10, 10]
 
         [image_porosity.color_statistics]   # see `ColorStatisticsConfig`
-        statistic = "arms"
+        statistic = "axial"
 
     Only how the image porosity is computed; whether it is used is decided by each
     consumer. A missing section means the defaults.

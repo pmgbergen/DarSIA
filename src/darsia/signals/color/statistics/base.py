@@ -1,4 +1,4 @@
-"""Base class of colour statistics; the model is in the Notes of `ColorStatistics`."""
+"""Base class of colour statistics; the families are in the Notes of `ColorStatistics`."""
 
 from __future__ import annotations
 
@@ -6,8 +6,6 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-import darsia
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -17,40 +15,45 @@ PAIRS = ((0, 1), (0, 2), (1, 2))
 
 
 class ColorStatistics(ABC):
-    r"""Characteristic colours of a group of pixels and a score of colours against them.
+    r"""Parameters of a group of pixel colours; base of the three families.
 
     Notes
     -----
     A group :math:`G` is a set of pixels whose colours :math:`c_i \in \mathbb{R}^3`
-    follow one distribution, e.g. one label in one patch (`PatchedColorStatistics`).
+    follow one distribution, e.g. one label in one patch (`PatchwiseColorStatistics`).
     A subclass defines
 
     - shared parameters :math:`\eta` (`fit_shared`), from all groups of a label;
     - group parameters :math:`\theta_G \in \mathbb{R}^P` (`fit`, `parameter_names`),
-      a flat vector, so that it can be interpolated in space;
-    - a score :math:`s(c; \theta, \eta) \in [0, 1]` (`evaluate`): 1 for a typical
-      colour, 0 for a key colour (outlier) or beyond.
+      a flat vector, so that it can be interpolated in space.
 
-    The image porosity uses the score; :class:`~darsia.ColorStatisticsIlluminationCorrection`
-    the median colours (and on request the channel quantiles or arm ends).
+    **Families.** How a colour distribution is analysed decides how its parameters
+    follow a light :math:`c \mapsto D c`, :math:`D = \operatorname{diag}(L_r, L_g,
+    L_b)`, and so what they are used for:
+
+    - *marginal*: per-channel 1-D statistics (medians, quantiles). They keep their
+      order under a positive gain and follow a coloured light exactly,
+      :math:`q \mapsto D q`: the basis to estimate the light
+      (:class:`~darsia.ColorStatisticsIlluminationCorrection`);
+    - *scalar* (`ScalarColorStatistics`): colours condensed to a distance from a
+      typical colour, scored in [0, 1] (image porosity). Euclidean distances follow
+      only a grey light, :math:`D = \lambda I`; a coloured light stretches them
+      unevenly and rotates a colour axis;
+    - *joint*: structures in 3-D colour space (a principal axis, histograms, colour
+      paths), coupling hue and brightness; they rotate under a coloured light.
+
+    Statistics used to estimate a coloured light must therefore be marginal.
 
     **Median.** The subclasses centre a group at its marginal median
     :math:`m = (\operatorname{med}_i c_{i,r}, \operatorname{med}_i c_{i,g},
     \operatorname{med}_i c_{i,b})`: three 1-D medians, robust against outliers, but for
     a group of two colour populations possibly the colour of neither.
 
-    **Equivariance.** Under a light :math:`c \mapsto D c`,
-    :math:`D = \operatorname{diag}(L_r, L_g, L_b)`, per-channel statistics (medians,
-    percentiles) follow exactly, :math:`m \mapsto D m`. Euclidean distances (arms,
-    side, norm) follow only a grey light, :math:`D = \lambda I`, and then the score is
-    unchanged; a coloured light stretches them unevenly and rotates a colour axis.
-    Statistics used to estimate a coloured light must therefore be per channel.
-
     **Channel quantiles.** On request (`channel_quantiles` of the subclasses), the
     parameters end with per-channel quantiles :math:`q_\alpha = (P_\alpha c_r,
     P_\alpha c_g, P_\alpha c_b)`, three per level :math:`\alpha`. Like the median they
     follow a per-channel light exactly, but describe darker or brighter colours of the
-    group (e.g. its grains). They do not enter the score.
+    group (e.g. its grains). They do not enter a score.
 
     """
 
@@ -96,28 +99,6 @@ class ColorStatistics(ABC):
 
         """
 
-    @abstractmethod
-    def evaluate(
-        self, colors: np.ndarray, params: np.ndarray, shared: np.ndarray
-    ) -> np.ndarray:
-        """Score colours: 1 typical, 0 key colour or beyond.
-
-        Parameters
-        ----------
-        colors : np.ndarray
-            Colours (N, 3).
-        params : np.ndarray
-            Parameters, constant (P,) or per colour (N, P).
-        shared : np.ndarray
-            Shared parameters.
-
-        Returns
-        -------
-        np.ndarray
-            Values (N,) in [0, 1].
-
-        """
-
     def plot_overlay(
         self,
         pairs: list[Axes],
@@ -127,7 +108,7 @@ class ColorStatistics(ABC):
     ) -> None:
         """Draw the model of one group over its colours (default: nothing).
 
-        Used by `PatchedColorStatistics.patch_figure`. Everything drawn is an
+        Used by `PatchwiseColorStatistics.patch_figure`. Everything drawn is an
         orthogonal projection of the model in colour space: onto the colour planes
         of `PAIRS` and onto the channel axes.
 
@@ -143,37 +124,6 @@ class ColorStatistics(ABC):
             Shared parameters.
 
         """
-
-    def __call__(
-        self, image: darsia.Image, mask: np.ndarray | None = None
-    ) -> darsia.Image:
-        """Fit on the (masked) pixels of an image and score all its pixels.
-
-        One set of parameters for the whole image; see `PatchedColorStatistics` for
-        parameters varying in space.
-
-        Parameters
-        ----------
-        image : darsia.Image
-            Colour image.
-        mask : np.ndarray, optional
-            Pixels to fit on (default: all).
-
-        Returns
-        -------
-        darsia.Image
-            Values in [0, 1] (float32).
-
-        """
-        colors = image.img.reshape(-1, 3)
-        sample = colors if mask is None else image.img[mask]
-        shared = self.fit_shared([sample])
-        params = self.fit(sample, shared)
-        result = darsia.zeros_like(image, mode="voxels", dtype=np.float32)
-        result.img[...] = self.evaluate(colors, params, shared).reshape(
-            result.img.shape
-        )
-        return result
 
 
 def linear_score(

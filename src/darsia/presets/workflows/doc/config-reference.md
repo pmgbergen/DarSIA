@@ -96,13 +96,13 @@ tol_color_distance = 0.1
 tol_color_gradient = 0.02
 
 [image_porosity.color_statistics]
-statistic = "arms"     # or "norm"
+statistic = "axial"    # or "isotropic"
 patches = [20, 20]
 min_pixels = 2000      # pixels of a label a patch needs for its own fit
 smoothing = 0.0        # Gaussian smoothing of the patch values, in patches
 noise_percentile = 90  # percent (0-100); local distances below: 1
 key_percentile = 99.5  # percent, >= noise_percentile + 1; above: 0, linear between
-dark = true            # arms only (GUI: shown for arms): dark arm, bright arm, side
+dark = true            # axial only (GUI: shown for axial): darker, brighter, off axis
 bright = true
 side = true
 ```
@@ -117,9 +117,9 @@ side = true
   so they follow illumination trends; each pixel is scored against the statistics of
   its label at its location: 1 up to the `noise_percentile` of the local distances from
   the typical (median) colour, 0 from the `key_percentile` on, linear in between (under
-  linear colour mixing: 1 - grain fraction). `statistic = "arms"` measures the distance
-  along the main colour axis of the facies, darker (dark arm) or brighter (bright arm),
-  and off it (side: other hue); `"norm"` the distance in any direction. The options
+  linear colour mixing: 1 - grain fraction). `statistic = "axial"` measures the distance
+  along the main colour axis of the facies, darker (`dark`) or brighter (`bright`),
+  and off it (`side`: other hue); `"isotropic"` the distance in any direction. The options
   table is `ColorStatisticsConfig` (`config/color_statistics.py`), usable elsewhere.
   Each method keeps its own options table and output folder.
 - Regions (`regions`): the methods compare pixels within each region (above: "per
@@ -173,7 +173,7 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
 ```
 - Idea: one region has one true colour, so its local median colour follows the light,
   and the light does not depend on the region. The median colour of each region is
-  fitted per patch (`PatchedColorStatistics`, as the image porosity
+  fitted per patch (`PatchwiseColorStatistics`, as the image porosity
   `"color_statistics"`). Per colour channel, `log median_k(patch) = colour_k +
   light(patch)` is fitted by weighted least squares (weights: pixels x median^2, the
   inverse variance of the log median); patches shared by two regions tie their colours
