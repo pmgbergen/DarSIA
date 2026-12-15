@@ -36,10 +36,13 @@ Label-to-colour maps
 Colour statistics
 =================
 
-Characteristic colours of pixel groups (e.g. one facies in one patch) and scores of
-colours against them, fitted patch-wise and interpolated over the image. Used by the
-image porosity and by :class:`~darsia.ColorStatisticsIlluminationCorrection`. The
-model and the formulas are in the Notes of each class.
+Parameters of the colours of pixel groups (e.g. one facies in one patch), fitted
+patch-wise and interpolated over the image. The families of colour analysis (marginal,
+scalar, joint) and how they follow the light are in the Notes of `ColorStatistics`.
+Scalar statistics score colours against the typical colour (image porosity); the
+medians and channel quantiles feed
+:class:`~darsia.ColorStatisticsIlluminationCorrection`. The model and the formulas
+are in the Notes of each class.
 
 .. currentmodule:: darsia.signals.color.statistics
 
@@ -47,6 +50,7 @@ model and the formulas are in the Notes of each class.
    :toctree: generated/
 
    ColorStatistics
-   ArmStatistics
-   NormStatistics
-   PatchedColorStatistics
+   ScalarColorStatistics
+   AxialDistance
+   IsotropicDistance
+   PatchwiseColorStatistics

@@ -85,11 +85,11 @@ from .corrections.color.illuminationcorrection import (
 from .corrections.color.patchwiseilluminationcorrection import (
     PatchwiseIlluminationCorrection as PatchwiseIlluminationCorrection,
 )
-from .corrections.color.referencecolours import ArmColours as ArmColours
-from .corrections.color.referencecolours import MedianColours as MedianColours
-from .corrections.color.referencecolours import QuantileColours as QuantileColours
-from .corrections.color.referencecolours import ReferenceColours as ReferenceColours
-from .corrections.color.referencecolours import (
+from .corrections.color.referencecolors import AxisColors as AxisColors
+from .corrections.color.referencecolors import MedianColors as MedianColors
+from .corrections.color.referencecolors import QuantileColors as QuantileColors
+from .corrections.color.referencecolors import ReferenceColors as ReferenceColors
+from .corrections.color.referencecolors import (
     normal_quantile_weight as normal_quantile_weight,
 )
 from .corrections.color.relativecolorcorrection import (

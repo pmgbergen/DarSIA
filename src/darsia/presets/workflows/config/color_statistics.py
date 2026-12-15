@@ -8,9 +8,9 @@ from typing import Literal, get_args
 
 from .utils import load_choice
 
-ColorStatisticName = Literal["arms", "norm"]
-"""Statistics: dark/bright arms along the main colour axis plus side distance, or the
-distance from the median colour."""
+ColorStatisticName = Literal["axial", "isotropic"]
+"""Statistics: `AxialDistance` (distances along the main colour axis, darker and brighter,
+and off it) or `IsotropicDistance` (distance from the median colour)."""
 
 PERCENTILE_RANGE = (0.0, 100.0)
 """Allowed range of the noise and key percentile (percent, not a fraction)."""
@@ -24,26 +24,26 @@ class ColorStatisticsConfig:
 
     Config section (TOML)::
 
-        statistic = "arms"        # or "norm"
+        statistic = "axial"       # or "isotropic"
         patches = [20, 20]
         min_pixels = 2000
         smoothing = 0.0           # in patches
         noise_percentile = 90.0   # 0-100; local distances below: value 1
         key_percentile = 99.5     # 0-100, >= noise + 1; above: value 0
-        dark = true               # arms only
+        dark = true               # axial only
         bright = true
         side = true
 
     """
 
     statistic: ColorStatisticName = field(
-        default="arms",
+        default="axial",
         metadata={
             "name": "Statistic",
             "help": (
-                "'arms': distance from the typical colour along the main colour axis, "
-                "darker (dark arm) or brighter (bright arm), and off the axis (side). "
-                "'norm': distance from the typical colour in any direction."
+                "'axial': distance from the typical colour along the main colour axis, "
+                "darker (dark) or brighter (bright), and off the axis (side). "
+                "'isotropic': distance from the typical colour in any direction."
             ),
             "options": list(get_args(ColorStatisticName)),
         },
@@ -91,8 +91,8 @@ class ColorStatisticsConfig:
                 "Percentile (0-100, not a fraction) of the local distances from the "
                 "typical colour of a region in a patch. Colours closer than this count "
                 "as typical (value 1); e.g. 90: the closest 90 % of the pixels. With "
-                "'arms' it applies to the dark arm, the bright arm and the side "
-                "separately. At least 1 below the key percentile."
+                "'axial' it applies to the dark side, the bright side and the "
+                "distance off the axis separately. At least 1 below the key percentile."
             ),
             "range": PERCENTILE_RANGE,
             "less_than": {"field": "key_percentile", "gap": MIN_PERCENTILE_GAP},
@@ -115,36 +115,36 @@ class ColorStatisticsConfig:
     dark: bool = field(
         default=True,
         metadata={
-            "name": "Dark arm",
+            "name": "Darker along the axis",
             "help": "Count colours darker than the typical colour (dark grains).",
-            "depends_on": {"field": "statistic", "value": "arms"},
+            "depends_on": {"field": "statistic", "value": "axial"},
         },
     )
-    """Whether the dark arm counts (arms only)."""
+    """Whether the distance along the axis on the dark side counts (axial only)."""
     bright: bool = field(
         default=True,
         metadata={
-            "name": "Bright arm",
+            "name": "Brighter along the axis",
             "help": (
                 "Count colours brighter than the typical colour (bright grains, "
                 "reflections)."
             ),
-            "depends_on": {"field": "statistic", "value": "arms"},
+            "depends_on": {"field": "statistic", "value": "axial"},
         },
     )
-    """Whether the bright arm counts (arms only)."""
+    """Whether the distance along the axis on the bright side counts (axial only)."""
     side: bool = field(
         default=True,
         metadata={
-            "name": "Side",
+            "name": "Off the axis",
             "help": (
                 "Count colours of another hue than the typical colour (off the main "
                 "colour axis, e.g. orange or greenish grains)."
             ),
-            "depends_on": {"field": "statistic", "value": "arms"},
+            "depends_on": {"field": "statistic", "value": "axial"},
         },
     )
-    """Whether the side distance counts (arms only)."""
+    """Whether the distance off the axis counts (axial only)."""
 
     def load(
         self, sec: dict, context: str = "[color_statistics]"
@@ -155,7 +155,7 @@ class ColorStatisticsConfig:
         ------
         ValueError
             For an unknown statistic, invalid patches, percentiles or smoothing, or
-            arms with all terms switched off.
+            axial with all terms switched off.
 
         """
         self.statistic = load_choice(
@@ -189,6 +189,6 @@ class ColorStatisticsConfig:
         self.dark = bool(sec.get("dark", self.dark))
         self.bright = bool(sec.get("bright", self.bright))
         self.side = bool(sec.get("side", self.side))
-        if self.statistic == "arms" and not (self.dark or self.bright or self.side):
+        if self.statistic == "axial" and not (self.dark or self.bright or self.side):
             raise ValueError(f"{context} needs at least one of dark, bright, side.")
         return self

@@ -48,10 +48,10 @@ Illumination correction
    PatchwiseIlluminationCorrection
    DynamicIlluminationCorrection
    ColorStatisticsIlluminationCorrection
-   ReferenceColours
-   MedianColours
-   QuantileColours
-   ArmColours
+   ReferenceColors
+   MedianColors
+   QuantileColors
+   AxisColors
    normal_quantile_weight
 
 Colour balance

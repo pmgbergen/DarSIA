@@ -32,7 +32,7 @@ from darsia.presets.workflows.setup.illustrations import (
     save_scalar_map_illustration,
 )
 from darsia.presets.workflows.utils.roi_masks import geometric_keep_mask
-from darsia.signals.color.statistics import ArmStatistics, PatchedColorStatistics
+from darsia.signals.color.statistics import AxialDistance, PatchwiseColorStatistics
 
 if TYPE_CHECKING:
     from darsia.presets.workflows.config.roi_registry import RoiRegistry
@@ -903,7 +903,7 @@ class Rig:
         colour of every region (`config.regions`) are fitted per patch of the
         shape-corrected baseline, inside `config.rois` and outside `config.no_rois`,
         weighted as `config.quantile_weights`; see
-        `darsia.ColorStatisticsIlluminationCorrection` and `darsia.QuantileColours`.
+        `darsia.ColorStatisticsIlluminationCorrection` and `darsia.QuantileColors`.
 
         Parameters
         ----------
@@ -927,8 +927,8 @@ class Rig:
 
         """
         levels = tuple(config.quantiles)
-        statistics = PatchedColorStatistics(
-            ArmStatistics(channel_quantiles=levels),
+        statistics = PatchwiseColorStatistics(
+            AxialDistance(channel_quantiles=levels),
             patches=config.patches,
             min_pixels=config.min_pixels,
             smoothing=config.smoothing,
@@ -953,7 +953,7 @@ class Rig:
             statistics,
             ids=config.labels,
             references=(
-                darsia.QuantileColours(
+                darsia.QuantileColors(
                     levels, weight=QUANTILE_WEIGHTS[config.quantile_weights]
                 ),
             ),

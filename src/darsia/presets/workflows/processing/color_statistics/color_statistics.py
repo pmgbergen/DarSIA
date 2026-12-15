@@ -5,16 +5,16 @@ import logging
 import darsia
 from darsia.presets.workflows.config.color_statistics import ColorStatisticsConfig
 from darsia.signals.color.statistics import (
-    ArmStatistics,
-    ColorStatistics,
-    NormStatistics,
-    PatchedColorStatistics,
+    AxialDistance,
+    IsotropicDistance,
+    PatchwiseColorStatistics,
+    ScalarColorStatistics,
 )
 
 logger = logging.getLogger(__name__)
 
 
-def build_color_statistics(config: ColorStatisticsConfig) -> PatchedColorStatistics:
+def build_color_statistics(config: ColorStatisticsConfig) -> PatchwiseColorStatistics:
     """Patch-wise colour statistics of the configured kind.
 
     Parameters
@@ -24,13 +24,13 @@ def build_color_statistics(config: ColorStatisticsConfig) -> PatchedColorStatist
 
     Returns
     -------
-    PatchedColorStatistics
+    PatchwiseColorStatistics
         Statistics, not fitted yet.
 
     """
-    statistics: ColorStatistics
-    if config.statistic == "arms":
-        statistics = ArmStatistics(
+    model: ScalarColorStatistics
+    if config.statistic == "axial":
+        model = AxialDistance(
             dark=config.dark,
             bright=config.bright,
             side=config.side,
@@ -38,12 +38,12 @@ def build_color_statistics(config: ColorStatisticsConfig) -> PatchedColorStatist
             key_percentile=config.key_percentile,
         )
     else:
-        statistics = NormStatistics(
+        model = IsotropicDistance(
             noise_percentile=config.noise_percentile,
             key_percentile=config.key_percentile,
         )
-    return PatchedColorStatistics(
-        statistics,
+    return PatchwiseColorStatistics(
+        model,
         patches=config.patches,
         min_pixels=config.min_pixels,
         smoothing=config.smoothing,
