@@ -53,7 +53,7 @@ def correction_for(
     unless other regions are given, and the median colours unless other references are
     given."""
     statistics = PatchedColorStatistics(
-        ArmStatistics(channel_quantiles=(10, 25, 75, 90)),
+        ArmStatistics(channel_quantiles=(10, 25, 50, 75, 90)),
         patches=PATCHES,
         min_pixels=500,
     )
