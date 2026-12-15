@@ -165,6 +165,8 @@ no_rois = ["water"]  # [[roi]] keys never to fit on; empty (default): none
 patches = [20, 20]
 min_pixels = 2000
 smoothing = 0.0      # in patches
+quantiles = [50]     # levels (percent) per channel; [50] (default): the median
+quantile_weights = "equal"  # or "normal"
 # Numerical options (optional; the defaults suit all usual rigs):
 min_median = 1e-3    # lower bound of the median colours (colours in [0, 1])
 coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
@@ -185,13 +187,23 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
   image: docs gallery, "Illumination correction from colour statistics"
   (`examples/corrections/plot_illumination_correction.py`); the model, the fit and the
   assumptions as formulas: Notes of `darsia.ColorStatisticsIlluminationCorrection`.
+- `quantiles`: levels (percent) of each region's colour distribution per channel,
+  each fitted as a colour of its own under the same light: a coarse histogram of the
+  region (its quantile function sampled at the levels; the median is the 50 % level).
+  `[10, 50, 90]` adds the dark and the bright grains to the median, so the gain is not
+  tuned to the typical colour alone. `quantile_weights = "normal"` weights the levels by
+  their sampling noise (0.54 at 10 and 90 %, 1 at the median); `"equal"` (default)
+  counts them alike. Levels close to 0 or 100 % pick up outliers (reflections, other
+  grains). Cost: on a 5.5-Mpx photo the statistic takes 0.84 s for `[50]`,
+  0.89 s for three and 0.94 s for five levels; the memory does not grow.
 - Diagnostics in the rig figures folder (`setup/rig/figures/`), also logged:
   - `illumination_gain.jpg`: the gain (mean of R, G, B);
   - `illumination_corrected_baseline.jpg`: the baseline times the gain, with the edge
     of the fitted area (`rois`, `no_rois`) as a white line;
   - `illumination_light.jpg`: the fitted light per patch and channel (percent from
     the mean) and the RMS residual per patch;
-  - `illumination_regions.csv`: per region the pixels, patches, colour under the mean
+  - `illumination_regions.csv`: per region and level (column `reference`, e.g. `q50`)
+    the pixels, patches, colour under the mean
     light (R, G, B), and per channel the spread of its colour over its patches before
     the correction (`before_r_percent`, ...: the light it sees over the rig) and after
     it (`after_r_percent`, ...: the colour error left), also in colour units 0-1

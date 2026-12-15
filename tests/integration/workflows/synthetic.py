@@ -94,6 +94,8 @@ class SyntheticExperiment:
     """Gain of the uneven light (H, W, 3), if any (`illumination_gain`)."""
     checker: np.ndarray | None = None
     """Red block (H, W), bool, if any; the same in every image."""
+    quantiles: tuple[float, ...] | None = None
+    """Quantile levels of the illumination fit, if not the default median."""
 
 
 def _interfaces(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
@@ -148,6 +150,7 @@ def make_synthetic_experiment(
     crop: bool = True,
     illumination: bool = False,
     checker: bool = False,
+    quantiles: tuple[float, ...] | None = None,
 ) -> SyntheticExperiment:
     """Write a synthetic experiment to `folder`.
 
@@ -175,6 +178,9 @@ def make_synthetic_experiment(
         Whether a red block (`CHECKER`) covers most of the top sand in the top left
         patch of the illumination fit, in every image; with `illumination`, a `no_rois`
         box (`[[roi]] checker`) leaves it out of the fit.
+    quantiles : tuple[float, ...], optional
+        With `illumination`, quantile levels (percent) the light is fitted on, weighted
+        by their sampling noise (`quantile_weights = "normal"`); default: the median.
 
     Returns
     -------
@@ -223,6 +229,7 @@ def make_synthetic_experiment(
         grains=grains,
         illumination=illumination_gain(shape) if illumination else None,
         checker=block,
+        quantiles=quantiles,
     )
     for k in range(num_images + 1):
         image = background.copy()
@@ -296,12 +303,19 @@ corner_2 = [{0.25 * rig_width}, {rig_height}]
         if checker
         else ""
     )
+    quantiles_section = (
+        f"""quantiles = {list(quantiles)}
+quantile_weights = "normal"
+"""
+        if quantiles
+        else ""
+    )
     illumination_section = (
         f"""
 [corrections.color_statistics_illumination]
 patches = [2, 4]
 min_pixels = 100
-{checker_section}"""
+{quantiles_section}{checker_section}"""
         if illumination
         else ""
     )

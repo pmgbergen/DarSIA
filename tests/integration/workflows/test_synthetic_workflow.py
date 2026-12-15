@@ -50,13 +50,21 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
 
 
 @pytest.fixture(
-    scope="module", params=["crop", "no_crop", "illumination", "illumination_no_rois"]
+    scope="module",
+    params=[
+        "crop",
+        "no_crop",
+        "illumination",
+        "illumination_no_rois",
+        "illumination_quantiles",
+    ],
 )
 def experiment(request, tmp_path_factory) -> SyntheticExperiment:
     """The synthetic experiment (files and ground truth), with a curvature crop of the
     full image, or without (the physical size then comes from `[rig]` alone), or with
     uneven light and the illumination correction from colour statistics (with crop),
-    also with a red block in the top sand left out of the fit by `no_rois`."""
+    also with a red block in the top sand left out of the fit by `no_rois`, or fitted
+    on the quantiles 10, 50 and 90 % of each layer, weighted by their sampling noise."""
     keep = os.environ.get(KEEP)
     folder = (
         Path(keep) / request.param
@@ -68,6 +76,7 @@ def experiment(request, tmp_path_factory) -> SyntheticExperiment:
         crop=request.param != "no_crop",
         illumination=request.param.startswith("illumination"),
         checker=request.param == "illumination_no_rois",
+        quantiles=(10, 50, 90) if request.param == "illumination_quantiles" else None,
     )
 
 
@@ -159,14 +168,23 @@ def test_illumination_correction(experiment, results):
     2 %, and the ratio of sand to seal colour is the painted one within 3 %. A red block
     covering most of the top sand of a patch would be read as light there; left out of
     the fit by a `no_rois` box, it changes nothing (it is left out of the check too).
+    Fitted on quantiles, the correction has one reference colour per layer and level;
+    the light is a product, so all levels agree and the tolerances are the same.
     """
     if experiment.illumination is None:
         pytest.skip("Even light.")
     rig = Rig.load(results / "setup" / "rig")
-    assert any(
-        isinstance(c, darsia.ColorStatisticsIlluminationCorrection)
+    corrections = [
+        c
         for c in rig.color_corrections
-    )
+        if isinstance(c, darsia.ColorStatisticsIlluminationCorrection)
+    ]
+    assert len(corrections) == 1
+    table = corrections[0].region_table()
+    levels = experiment.quantiles or (50,)
+    expected = {f"q{level:g}" for level in levels}
+    for region, rows in table.groupby("region"):
+        assert set(rows["reference"]) == expected, f"region {region}"
     width = experiment.layers.shape[1]
     left = np.zeros(experiment.layers.shape, dtype=bool)
     right = left.copy()

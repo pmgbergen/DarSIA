@@ -39,6 +39,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+QUANTILE_WEIGHTS: dict[str, Callable[[float], float] | None] = {
+    "equal": None,
+    "normal": darsia.normal_quantile_weight,
+}
+"""Weight per quantile level for each `quantile_weights` of the illumination config."""
+
 
 def _resolve_named_roi_voxels(
     roi_key: str | None,
@@ -893,9 +899,11 @@ class Rig:
     ) -> darsia.ColorStatisticsIlluminationCorrection:
         """Setup and return the illumination correction from colour statistics.
 
-        The median colour of every region (`config.regions`) is fitted per patch of the
-        shape-corrected baseline, inside `config.rois` and outside `config.no_rois`; see
-        `darsia.ColorStatisticsIlluminationCorrection`.
+        Per channel, the quantiles `config.quantiles` (default: the median) of the
+        colour of every region (`config.regions`) are fitted per patch of the
+        shape-corrected baseline, inside `config.rois` and outside `config.no_rois`,
+        weighted as `config.quantile_weights`; see
+        `darsia.ColorStatisticsIlluminationCorrection` and `darsia.QuantileColours`.
 
         Parameters
         ----------
@@ -907,8 +915,8 @@ class Rig:
             Folder for the illustrations and diagnostics: `illumination_gain.jpg`,
             `illumination_corrected_baseline.jpg` (with the outline of the fitted area,
             if restricted), `illumination_light.jpg` (light and residual per patch) and
-            `illumination_regions.csv` (fitted colour, spread before and after the
-            correction per region and channel).
+            `illumination_regions.csv` (per region and level: fitted colour, spread
+            before and after the correction per channel).
         show_plot : bool
             Whether to show the gain and the light and residual per patch.
 
@@ -918,8 +926,9 @@ class Rig:
             The correction, set up.
 
         """
+        levels = tuple(config.quantiles)
         statistics = PatchedColorStatistics(
-            ArmStatistics(),
+            ArmStatistics(channel_quantiles=levels),
             patches=config.patches,
             min_pixels=config.min_pixels,
             smoothing=config.smoothing,
@@ -943,6 +952,11 @@ class Rig:
             regions,
             statistics,
             ids=config.labels,
+            references=(
+                darsia.QuantileColours(
+                    levels, weight=QUANTILE_WEIGHTS[config.quantile_weights]
+                ),
+            ),
             min_median=config.min_median,
             coarse_width=config.coarse_width,
             mask=mask,
