@@ -32,21 +32,6 @@ def quantile_level(name: str) -> float:
         raise ValueError(f"{name!r} is not a quantile name like 'q10'.") from None
 
 
-def quantile_fields(levels: tuple[float, ...]) -> tuple[tuple[str, int], ...]:
-    """Layout fields of per-channel quantiles: one color field per level (``q10``)."""
-    return tuple((quantile_name(level), 3) for level in levels)
-
-
-def channel_quantiles(
-    colors: np.ndarray, levels: tuple[float, ...]
-) -> dict[str, np.ndarray]:
-    """Per-channel quantiles of colors (N, 3), one color (3,) per level by name."""
-    if not levels:
-        return {}
-    values = np.percentile(colors, levels, axis=0)
-    return {quantile_name(level): value for level, value in zip(levels, values)}
-
-
 class MarginalColorStatistics(ColorStatistics):
     r"""Colour statistics from the per-channel (marginal) distributions of the colours.
 
@@ -96,7 +81,9 @@ class ChannelQuantiles(MarginalColorStatistics):
         self.levels = check_levels(levels)
         if not self.levels:
             raise ValueError("ChannelQuantiles needs at least one level.")
-        self.layout = ParameterLayout(quantile_fields(self.levels))
+        self.layout = ParameterLayout(
+            tuple((quantile_name(level), 3) for level in self.levels)
+        )
 
     def color(self, params: np.ndarray, level: float) -> np.ndarray:
         """The quantile colour at one level, read from fitted parameters.
@@ -143,4 +130,6 @@ class ChannelQuantiles(MarginalColorStatistics):
             Parameters (3L,), packed by `layout`.
 
         """
-        return self.layout.pack(**channel_quantiles(colors, self.levels))
+        values = np.percentile(colors, self.levels, axis=0)
+        names = (quantile_name(level) for level in self.levels)
+        return self.layout.pack(**dict(zip(names, values)))

@@ -9,7 +9,6 @@ import numpy as np
 from matplotlib.patches import Circle
 
 from .base import PAIRS, ColorStatistics, ParameterLayout, linear_score, percentiles
-from .marginal import channel_quantiles, check_levels, quantile_fields
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -139,7 +138,6 @@ class AxialDistance(ScalarColorStatistics):
         side: bool = True,
         noise_percentile: float = 90.0,
         key_percentile: float = 99.5,
-        channel_quantiles: tuple[float, ...] = (),
     ) -> None:
         """Choose the terms of the score and the two percentiles.
 
@@ -152,9 +150,6 @@ class AxialDistance(ScalarColorStatistics):
             Percentile of the distances below which a colour scores 1.
         key_percentile : float
             Percentile of the distances from which on a colour scores 0.
-        channel_quantiles : tuple[float, ...]
-            Levels (percent) of per-channel quantiles appended to the parameters
-            (see `ColorStatistics`); default none.
 
         """
         if not (dark or bright or side):
@@ -164,10 +159,6 @@ class AxialDistance(ScalarColorStatistics):
         self.side = side
         self.noise_percentile = noise_percentile
         self.key_percentile = key_percentile
-        self.channel_quantiles = check_levels(channel_quantiles)
-        self.layout = ParameterLayout(
-            AxialDistance.layout.fields + quantile_fields(self.channel_quantiles)
-        )
 
     def fit_shared(self, groups: list[np.ndarray]) -> np.ndarray:
         """Main axis of the colours relative to their group medians (SVD).
@@ -244,7 +235,7 @@ class AxialDistance(ScalarColorStatistics):
         Returns
         -------
         np.ndarray
-            Parameters (9 + 3L,), packed by `layout`.
+            Parameters (9,), packed by `layout`.
 
         """
         median = np.median(colors, axis=0)
@@ -261,7 +252,6 @@ class AxialDistance(ScalarColorStatistics):
             key_bright=key_bright,
             noise_side=noise_side,
             key_side=key_side,
-            **channel_quantiles(colors, self.channel_quantiles),
         )
 
     def evaluate(
@@ -386,7 +376,6 @@ class IsotropicDistance(ScalarColorStatistics):
         self,
         noise_percentile: float = 90.0,
         key_percentile: float = 99.5,
-        channel_quantiles: tuple[float, ...] = (),
     ) -> None:
         """Choose the two percentiles of the distances.
 
@@ -396,17 +385,10 @@ class IsotropicDistance(ScalarColorStatistics):
             Percentile of the distances below which a colour scores 1.
         key_percentile : float
             Percentile of the distances from which on a colour scores 0.
-        channel_quantiles : tuple[float, ...]
-            Levels (percent) of per-channel quantiles appended to the parameters
-            (see `ColorStatistics`); default none.
 
         """
         self.noise_percentile = noise_percentile
         self.key_percentile = key_percentile
-        self.channel_quantiles = check_levels(channel_quantiles)
-        self.layout = ParameterLayout(
-            IsotropicDistance.layout.fields + quantile_fields(self.channel_quantiles)
-        )
 
     def fit(self, colors: np.ndarray, shared: np.ndarray) -> np.ndarray:
         """Median colour and noise/key percentiles of the distances from it.
@@ -421,18 +403,13 @@ class IsotropicDistance(ScalarColorStatistics):
         Returns
         -------
         np.ndarray
-            Parameters (5 + 3L,), packed by `layout`.
+            Parameters (5,), packed by `layout`.
 
         """
         median = np.median(colors, axis=0)
         distance = np.linalg.norm(colors - median, axis=1)
         noise, key = percentiles(distance, self.noise_percentile, self.key_percentile)
-        return self.layout.pack(
-            median=median,
-            noise=noise,
-            key=key,
-            **channel_quantiles(colors, self.channel_quantiles),
-        )
+        return self.layout.pack(median=median, noise=noise, key=key)
 
     def evaluate(
         self, colors: np.ndarray, params: np.ndarray, shared: np.ndarray
