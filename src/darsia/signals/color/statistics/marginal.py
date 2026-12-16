@@ -17,9 +17,26 @@ def check_levels(levels: tuple[float, ...]) -> tuple[float, ...]:
     return levels
 
 
+def quantile_name(level: float) -> str:
+    """Name of a quantile level, e.g. ``"q10"`` for 10 (inverse of `quantile_level`)."""
+    return f"q{level:g}"
+
+
+def quantile_level(name: str) -> float:
+    """Level (percent) of a quantile name, e.g. 10 for ``"q10"`` (see `quantile_name`)."""
+    try:
+        if not name.startswith("q"):
+            raise ValueError
+        return check_levels((float(name[1:]),))[0]
+    except ValueError:
+        raise ValueError(f"{name!r} is not a quantile name like 'q10'.") from None
+
+
 def quantile_names(levels: tuple[float, ...]) -> tuple[str, ...]:
     """Parameter names of per-channel quantiles, e.g. ``q10_r, q10_g, q10_b``."""
-    return tuple(f"q{level:g}_{channel}" for level in levels for channel in "rgb")
+    return tuple(
+        f"{quantile_name(level)}_{channel}" for level in levels for channel in "rgb"
+    )
 
 
 def channel_quantiles(colors: np.ndarray, levels: tuple[float, ...]) -> np.ndarray:
@@ -60,6 +77,8 @@ class ChannelQuantiles(MarginalColorStatistics):
     ``q<level>_b`` (e.g. ``q10_r``). The level 50 is the marginal median. Levels away
     from 50 describe darker or brighter colours of the group (e.g. its grains); the
     levels together sample the quantile function of each channel, a coarse histogram.
+    `color` reads the colour of one level from the parameters, so that no caller depends
+    on their order or names.
 
     """
 
@@ -75,7 +94,43 @@ class ChannelQuantiles(MarginalColorStatistics):
         self.levels = check_levels(levels)
         if not self.levels:
             raise ValueError("ChannelQuantiles needs at least one level.")
+        names = [quantile_name(level) for level in self.levels]
+        if len(set(names)) < len(names):
+            raise ValueError(
+                f"Levels {self.levels} are too close: their names {names} collide."
+            )
         self.parameter_names = quantile_names(self.levels)
+
+    def color(self, params: np.ndarray, level: float) -> np.ndarray:
+        """The quantile colour at one level, read from fitted parameters.
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters (P, ...) in the order of `parameter_names`, e.g. one group (P,)
+            or a grid of patches (P, R, C).
+        level : float
+            Level (percent), one of `levels`.
+
+        Returns
+        -------
+        np.ndarray
+            Colours (3, ...): the channels r, g, b at the level (a view of `params`).
+
+        Raises
+        ------
+        ValueError
+            If the level is not one of `levels`.
+
+        """
+        level = check_levels((level,))[0]
+        if level not in self.levels:
+            raise ValueError(
+                f"ChannelQuantiles{self.levels} lacks the level {level:g}; add it to "
+                "its levels."
+            )
+        start = 3 * self.levels.index(level)
+        return params[start : start + 3]
 
     def fit(self, colors: np.ndarray, shared: np.ndarray) -> np.ndarray:
         """Per-channel quantiles of one group of colours.

@@ -24,7 +24,28 @@ class ScalarColorStatistics(ColorStatistics):
     :math:`s(c; \theta, \eta) \in [0, 1]` (`evaluate`): 1 for a typical colour, 0 for a
     key colour (outlier) or beyond. The image porosity uses the score.
 
+    The distances are measured from a centre, the median colour :math:`m`: the
+    parameters of a subclass start with ``median_r``, ``median_g``, ``median_b``, read
+    by `median`.
+
     """
+
+    def median(self, params: np.ndarray) -> np.ndarray:
+        """The median colour, read from fitted parameters.
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters (P, ...) in the order of `parameter_names`, e.g. one group (P,)
+            or a grid of patches (P, R, C).
+
+        Returns
+        -------
+        np.ndarray
+            Colours (3, ...): the channels r, g, b of the median (a view of `params`).
+
+        """
+        return params[0:3]
 
     @abstractmethod
     def evaluate(
@@ -104,6 +125,15 @@ class AxialDistance(ScalarColorStatistics):
         "key_side",
     )
 
+    _ENDS = {
+        "noise_dark": (3, -1.0),
+        "noise_bright": (5, 1.0),
+        "key_dark": (4, -1.0),
+        "key_bright": (6, 1.0),
+    }
+    ENDS = tuple(_ENDS)
+    """Points on the axis (`axis_point`): the noise and key distances on each side."""
+
     def __init__(
         self,
         dark: bool = True,
@@ -161,6 +191,39 @@ class AxialDistance(ScalarColorStatistics):
         _, _, vt = np.linalg.svd(relative - relative.mean(axis=0), full_matrices=False)
         axis = vt[0]
         return axis if axis.sum() >= 0 else -axis
+
+    def axis_point(self, params: np.ndarray, axis: np.ndarray, end: str) -> np.ndarray:
+        r"""A point on the axis, read from fitted parameters.
+
+        :math:`m - \nu_{dark} a` for ``"noise_dark"``, :math:`m + \kappa_{bright} a` for
+        ``"key_bright"``, etc.
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters (P, ...) in the order of `parameter_names`, e.g. one group (P,)
+            or a grid of patches (P, R, C).
+        axis : np.ndarray
+            Main axis (3,) of the label (`fit_shared`).
+        end : str
+            One of `ENDS`.
+
+        Returns
+        -------
+        np.ndarray
+            Colours (3, ...).
+
+        Raises
+        ------
+        ValueError
+            If `end` is not one of `ENDS`.
+
+        """
+        if end not in self._ENDS:
+            raise ValueError(f"Axis ends must be among {self.ENDS}, got {end!r}.")
+        index, sign = self._ENDS[end]
+        axis = np.reshape(axis, (3,) + (1,) * (params.ndim - 1))
+        return self.median(params) + sign * params[index] * axis
 
     def _coordinates(
         self, colors: np.ndarray, median: np.ndarray, axis: np.ndarray
