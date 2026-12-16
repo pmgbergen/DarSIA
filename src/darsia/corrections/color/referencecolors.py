@@ -42,9 +42,14 @@ from typing import Callable
 
 import numpy as np
 
-from darsia.signals.color.statistics.marginal import ChannelQuantiles, check_levels
+from darsia.signals.color.statistics.marginal import (
+    ChannelQuantiles,
+    check_levels,
+    quantile_level,
+    quantile_name,
+)
 from darsia.signals.color.statistics.patchwise import PatchwiseColorStatistics
-from darsia.signals.color.statistics.scalar import AxialDistance
+from darsia.signals.color.statistics.scalar import AxialDistance, ScalarColorStatistics
 
 
 class ReferenceColors(ABC):
@@ -120,11 +125,11 @@ def normal_quantile_weight(level: float) -> float:
 
 
 class MedianColors(ReferenceColors):
-    """The median colour of the region, from a statistic with median parameters.
+    """The median colour of the region, from a scalar statistic.
 
-    Reads the parameters ``median_r``, ``median_g``, ``median_b``, which the scalar
-    statistics (`AxialDistance`, `IsotropicDistance`) compute as their centre. For
-    `ChannelQuantiles` use ``QuantileColors((50,))``, the same colour.
+    The median is the centre of the scalar statistics (`AxialDistance`,
+    `IsotropicDistance`), read by `ScalarColorStatistics.median`. For `ChannelQuantiles`
+    use ``QuantileColors((50,))``, the same colour.
 
     """
 
@@ -147,18 +152,17 @@ class MedianColors(ReferenceColors):
 
         Raises
         ------
-        ValueError
-            If the statistic has no median parameters.
+        TypeError
+            If the statistic is not a `ScalarColorStatistics`.
 
         """
-        names = statistics.model.parameter_names
-        medians = [f"median_{c}" for c in "rgb"]
-        if not set(medians) <= set(names):
-            raise ValueError(
-                f"{type(statistics.model).__name__} has no median parameters; use "
-                "QuantileColors((50,)) with ChannelQuantiles."
+        if not isinstance(statistics.model, ScalarColorStatistics):
+            raise TypeError(
+                f"MedianColors needs a scalar statistic, got "
+                f"{type(statistics.model).__name__}; use QuantileColors((50,)) with "
+                "ChannelQuantiles."
             )
-        return {"median": statistics.grids[k][[names.index(m) for m in medians]]}
+        return {"median": statistics.model.median(statistics.grids[k])}
 
 
 class QuantileColors(ReferenceColors):
@@ -222,20 +226,10 @@ class QuantileColors(ReferenceColors):
                 "QuantileColors needs statistics fitted with ChannelQuantiles, got "
                 f"{type(statistics.model).__name__}."
             )
-        available = statistics.model.levels
-        levels = available if self.levels is None else self.levels
-        missing = sorted(set(levels) - set(available))
-        if missing:
-            raise ValueError(
-                f"ChannelQuantiles{available} lacks the levels {missing}; add them "
-                "to its levels."
-            )
-        names = statistics.model.parameter_names
+        model = statistics.model
+        levels = model.levels if self.levels is None else self.levels
         grid = statistics.grids[k]
-        return {
-            f"q{level:g}": grid[[names.index(f"q{level:g}_{c}") for c in "rgb"]]
-            for level in levels
-        }
+        return {quantile_name(level): model.color(grid, level) for level in levels}
 
     def weight(self, name: str) -> float:
         """Factor on the fit weight of the level of `name` (``"q10"``: 10).
@@ -253,7 +247,7 @@ class QuantileColors(ReferenceColors):
         """
         if self.level_weight is None:
             return 1.0
-        return float(self.level_weight(float(name[1:])))
+        return float(self.level_weight(quantile_level(name)))
 
 
 class AxisColors(ReferenceColors):
@@ -266,22 +260,22 @@ class AxisColors(ReferenceColors):
 
     """
 
-    ENDS = ("noise_dark", "noise_bright", "key_dark", "key_bright")
-    """Points to choose from (distances along the axis, parameters of `AxialDistance`)."""
-
     def __init__(self, ends: tuple[str, ...] = ("noise_dark", "noise_bright")) -> None:
         """Choose the ends.
 
         Parameters
         ----------
         ends : tuple[str, ...]
-            Ends among `ENDS`. Default: the noise ends (90 % on each side); the key ends
-            (99.5 %) are extreme colours, often reflections or other grains.
+            Ends among `AxialDistance.ENDS`. Default: the noise ends (90 % on each
+            side); the key ends (99.5 %) are extreme colours, often reflections or other
+            grains.
 
         """
-        unknown = sorted(set(ends) - set(self.ENDS))
+        unknown = sorted(set(ends) - set(AxialDistance.ENDS))
         if unknown or not ends:
-            raise ValueError(f"Axis ends must be among {self.ENDS}, got {ends}.")
+            raise ValueError(
+                f"Axis ends must be among {AxialDistance.ENDS}, got {ends}."
+            )
         self.ends = tuple(ends)
 
     def __call__(
@@ -302,13 +296,8 @@ class AxisColors(ReferenceColors):
             ``{"noise_dark": (3, R, C), ...}``, one entry per end.
 
         """
-        if not isinstance(statistics.model, AxialDistance):
+        model = statistics.model
+        if not isinstance(model, AxialDistance):
             raise TypeError("AxisColors needs statistics fitted with AxialDistance.")
-        names = statistics.model.parameter_names
-        grid = statistics.grids[k]
-        axis = statistics.shared[k][:, None, None]
-        sign = {"dark": -1.0, "bright": 1.0}
-        return {
-            end: grid[0:3] + sign[end.split("_")[1]] * grid[names.index(end)] * axis
-            for end in self.ends
-        }
+        grid, axis = statistics.grids[k], statistics.shared[k]
+        return {end: model.axis_point(grid, axis, end) for end in self.ends}

@@ -431,8 +431,8 @@ class PatchwiseColorStatistics:
             Parameters to show, from `parameter_names` of the statistic,
             ``"pixels"`` for the pixel counts of the label per patch, and
             ``"median_rgb"`` for the median colour in true colours, if the statistic
-            has ``median_r``, ``median_g`` and ``median_b`` (default: all
-            parameters and the pixel counts).
+            is a `ScalarColorStatistics` (default: all parameters and the pixel
+            counts).
         filled : bool
             Whether to show the values filled into patches without an own fit (fewer
             than `min_pixels` pixels of the label); light grey otherwise.
@@ -452,8 +452,8 @@ class PatchwiseColorStatistics:
                 f"Label {label} is not fitted; fitted: {sorted(self.grids)}."
             )
         known = self.model.parameter_names
-        medians = ["median_r", "median_g", "median_b"]
-        extra = ["pixels"] + (["median_rgb"] if set(medians) <= set(known) else [])
+        scalar = isinstance(self.model, ScalarColorStatistics)
+        extra = ["pixels"] + (["median_rgb"] if scalar else [])
         names = [*known, "pixels"] if names is None else list(names)
         unknown = [n for n in names if n not in [*known, *extra]]
         if unknown:
@@ -468,8 +468,7 @@ class PatchwiseColorStatistics:
             if n == "pixels":
                 maps.append(counts)
             elif n == "median_rgb":
-                rgb = [grids[known.index(m)] for m in medians]
-                maps.append(gain * np.stack(rgb, axis=-1))
+                maps.append(gain * np.moveaxis(self.model.median(grids), 0, -1))
             else:
                 maps.append(grids[known.index(n)])
         titles = [
@@ -499,8 +498,8 @@ class PatchwiseColorStatistics:
 
         Top row: 2-D histograms (log density) of the colour planes r-g, r-b and g-b
         (`PAIRS`), at equal scale, so that distances are true. Bottom row: histograms of
-        the channels. Drawn over them: the median colour (if the statistic has
-        ``median_r``, ``median_g``, ``median_b``) and the model of the statistic
+        the channels. Drawn over them: the median colour (if the statistic is a
+        `ScalarColorStatistics`) and the model of the statistic
         (`ColorStatistics.plot_overlay`), both with the parameters of the patch, the
         values the fields interpolate at its centre (`grids`).
 
@@ -541,8 +540,6 @@ class PatchwiseColorStatistics:
         rng = np.random.default_rng(self.seed)
         colors = self._sample(image.img[rows, cols], mask, self.group_size, rng)
         params = self.grids[label][:, i, j]
-        names = self.model.parameter_names
-        medians = ["median_r", "median_g", "median_b"]
 
         fig, axes = plt.subplots(2, 3, figsize=(12, 7.5), layout="constrained")
         pairs, marginals = list(axes[0]), list(axes[1])
@@ -556,8 +553,8 @@ class PatchwiseColorStatistics:
             ax.hist(colors[:, c], bins=bins, color="0.6")
             ax.set_xlabel("rgb"[c])
             ax.set_ylabel("pixels")
-        if set(medians) <= set(names):
-            median = params[[names.index(m) for m in medians]]
+        if isinstance(self.model, ScalarColorStatistics):
+            median = self.model.median(params)
             for n, (ax, (a, b)) in enumerate(zip(pairs, PAIRS)):
                 ax.plot(
                     median[a],

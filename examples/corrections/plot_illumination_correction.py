@@ -400,19 +400,19 @@ for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
 statistics = PatchwiseColorStatistics(
     ChannelQuantiles((10, 50, 90)), patches=PATCHES, min_pixels=500
 ).fit(baseline, labels, mask=sand)
-names = statistics.model.parameter_names
+model = statistics.model
 layers = sorted({int(k) for k in correction.region_ids})
 for k in layers:
     own = statistics.counts[k] >= statistics.min_pixels
-    for level in ("q10", "q90"):
+    for level in (10, 90):
         errors = []
-        for c, channel in enumerate("rgb"):
-            quantile = statistics.grids[k][names.index(f"{level}_{channel}")][own]
+        for c in range(3):
+            quantile = model.color(statistics.grids[k], level)[c][own]
             report = np.log(quantile) - correction.light[c][own]
             weight = statistics.counts[k][own] * quantile**2
             mean = np.average(report, weights=weight)
             errors.append(np.sqrt(np.average((report - mean) ** 2, weights=weight)))
-        print(f"layer {k} {level}: " + ", ".join(f"{100 * e:4.1f} %" for e in errors))
+        print(f"layer {k} q{level}: " + ", ".join(f"{100 * e:4.1f} %" for e in errors))
 
 # %%
 # The quantiles miss most in the thick layers, where the light varies most over a
@@ -426,7 +426,7 @@ for k in layers:
 
 fig, axes = plt.subplots(1, 3, figsize=(13, 3.2), layout="constrained", sharey=True)
 for c, (ax, channel) in enumerate(zip(axes, "rgb")):
-    points = {"q10": ([], []), "q90": ([], [])}
+    points = {10: ([], []), 90: ([], [])}
     for k in layers:
         own = statistics.counts[k] >= statistics.min_pixels
         if own.sum() < 3:
@@ -434,15 +434,15 @@ for c, (ax, channel) in enumerate(zip(axes, "rgb")):
         grid = statistics.grids[k]
         light_k = correction.light[c][own]
         for level, (xs, ys) in points.items():
-            median = grid[names.index(f"q50_{channel}")][own]
-            ratio = np.log(grid[names.index(f"{level}_{channel}")][own] / median)
+            median = model.color(grid, 50)[c][own]
+            ratio = np.log(model.color(grid, level)[c][own] / median)
             xs.append(light_k - light_k.mean())
             ys.append(ratio - ratio.mean())
     ax.axhline(0, color="0.6", linewidth=1, linestyle="--", label="product")
     for colour, (level, (xs, ys)) in zip(("tab:purple", "tab:orange"), points.items()):
         x, y = 100 * np.concatenate(xs), 100 * np.concatenate(ys)
         slope = np.polyfit(x, y, 1)[0]
-        ax.scatter(x, y, s=10, color=colour, label=f"{level}, slope {slope:+.2f}")
+        ax.scatter(x, y, s=10, color=colour, label=f"q{level}, slope {slope:+.2f}")
         ax.plot(np.sort(x), slope * np.sort(x), color=colour, linewidth=2)
     ax.set_title(f"{channel.upper()}", fontsize=10)
     ax.set_xlabel("light relative to the layer mean (%)")
