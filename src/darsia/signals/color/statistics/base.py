@@ -181,9 +181,8 @@ class ColorStatistics(ABC):
 
     **Channel quantiles.** Per-channel quantiles :math:`q_\alpha = (P_\alpha c_r,
     P_\alpha c_g, P_\alpha c_b)`, three per level :math:`\alpha`, are the parameters of
-    `ChannelQuantiles`; the scalar statistics append them on request
-    (`channel_quantiles`). Like the median they follow a per-channel light exactly, but
-    describe darker or brighter colours of the group (e.g. its grains). They do not
+    `ChannelQuantiles`. Like the median they follow a per-channel light exactly, but
+    describe darker or brighter colors of the group (e.g. its grains). They do not
     enter a score.
 
     """
