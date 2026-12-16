@@ -40,7 +40,7 @@ from typing import Callable
 
 import numpy as np
 
-from darsia.signals.color.statistics.base import check_levels
+from darsia.signals.color.statistics.marginal import check_levels
 from darsia.signals.color.statistics.patchwise import PatchwiseColorStatistics
 from darsia.signals.color.statistics.scalar import AxialDistance
 

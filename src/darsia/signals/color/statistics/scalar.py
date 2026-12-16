@@ -8,17 +8,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from matplotlib.patches import Circle
 
-import darsia
-
-from .base import (
-    PAIRS,
-    ColorStatistics,
-    channel_quantiles,
-    check_levels,
-    linear_score,
-    percentiles,
-    quantile_names,
-)
+from .base import PAIRS, ColorStatistics, linear_score, percentiles
+from .marginal import channel_quantiles, check_levels, quantile_names
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -56,37 +47,6 @@ class ScalarColorStatistics(ColorStatistics):
             Values (N,) in [0, 1].
 
         """
-
-    def __call__(
-        self, image: darsia.Image, mask: np.ndarray | None = None
-    ) -> darsia.Image:
-        """Fit on the (masked) pixels of an image and score all its pixels.
-
-        One set of parameters for the whole image; see `PatchwiseColorStatistics` for
-        parameters varying in space.
-
-        Parameters
-        ----------
-        image : darsia.Image
-            Colour image.
-        mask : np.ndarray, optional
-            Pixels to fit on (default: all).
-
-        Returns
-        -------
-        darsia.Image
-            Values in [0, 1] (float32).
-
-        """
-        colors = image.img.reshape(-1, 3)
-        sample = colors if mask is None else image.img[mask]
-        shared = self.fit_shared([sample])
-        params = self.fit(sample, shared)
-        result = darsia.zeros_like(image, mode="voxels", dtype=np.float32)
-        result.img[...] = self.evaluate(colors, params, shared).reshape(
-            result.img.shape
-        )
-        return result
 
 
 class AxialDistance(ScalarColorStatistics):
