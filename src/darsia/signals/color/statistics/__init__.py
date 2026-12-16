@@ -15,10 +15,11 @@ differ in how their parameters follow a change of light (see `ColorStatistics`):
   (:class:`~darsia.ColorPath`).
 
 `PatchwiseColorStatistics` fits any of them per patch and label and interpolates the
-parameters smoothly over the image.
+parameters smoothly over the image. Each statistic declares the fields of its parameter
+vector once, in a `ParameterLayout`.
 """
 
-from .base import ColorStatistics
+from .base import ColorStatistics, ParameterLayout
 from .marginal import ChannelQuantiles, MarginalColorStatistics
 from .patchwise import PatchwiseColorStatistics
 from .scalar import AxialDistance, IsotropicDistance, ScalarColorStatistics
@@ -29,6 +30,7 @@ __all__ = [
     "ColorStatistics",
     "IsotropicDistance",
     "MarginalColorStatistics",
+    "ParameterLayout",
     "PatchwiseColorStatistics",
     "ScalarColorStatistics",
 ]

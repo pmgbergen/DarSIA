@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
@@ -12,6 +12,133 @@ if TYPE_CHECKING:
 
 PAIRS = ((0, 1), (0, 2), (1, 2))
 """Channel pairs (r-g, r-b, g-b) of the colour planes in figures."""
+
+
+class ParameterLayout:
+    """Named fields of the flat parameter vector of a color statistic.
+
+    The single place where a statistic declares what each entry of its vector means:
+    the parameter names, the packing in `ColorStatistics.fit` and every read derive
+    from it. A field is one value (size 1) or one color (size 3, the channels r, g,
+    b, named ``<field>_r``, ``<field>_g``, ``<field>_b``).
+
+    Example: ``ParameterLayout((("median", 3), ("noise", 1)))`` has the parameter
+    names ``median_r, median_g, median_b, noise``.
+
+    """
+
+    def __init__(self, fields: Sequence[tuple[str, int]] = ()) -> None:
+        """Declare the fields.
+
+        Parameters
+        ----------
+        fields : Sequence[tuple[str, int]]
+            Name and size (1 or 3) of each field, in the order of the vector.
+
+        Raises
+        ------
+        ValueError
+            If a size is not 1 or 3, or two parameter names coincide.
+
+        """
+        self.fields = tuple((str(name), int(size)) for name, size in fields)
+        self._keys: dict[str, int | slice] = {}
+        names: list[str] = []
+        for name, size in self.fields:
+            if size == 1:
+                self._keys[name] = len(names)
+                names.append(name)
+            elif size == 3:
+                self._keys[name] = slice(len(names), len(names) + 3)
+                names.extend(f"{name}_{c}" for c in "rgb")
+            else:
+                raise ValueError(f"Field {name!r} has size {size}; must be 1 or 3.")
+        if len(set(names)) < len(names) or len(self._keys) < len(self.fields):
+            raise ValueError(f"Parameter names must be unique, got {names}.")
+        self.names = tuple(names)
+        """Parameter names, in the order of the vector."""
+        self.size = len(names)
+        """Number of parameters."""
+        self.colors = tuple(name for name, size in self.fields if size == 3)
+        """Names of the color fields (size 3)."""
+
+    def _key(self, field: str) -> int | slice:
+        """Index or slice of a field in the vector."""
+        try:
+            return self._keys[field]
+        except KeyError:
+            raise ValueError(
+                f"Unknown parameter field {field!r}; fields: {list(self._keys)}."
+            ) from None
+
+    def get(self, params: np.ndarray, field: str, axis: int = 0) -> np.ndarray:
+        """One field of parameters (a view).
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters with the vector along `axis`: (P, ...) for ``axis=0``, e.g. one
+            group (P,) or a grid of patches (P, R, C); (..., P) for ``axis=-1``, e.g.
+            per color (N, P) in `ScalarColorStatistics.evaluate`.
+        field : str
+            Field name.
+        axis : int
+            Axis of the vector, 0 or -1.
+
+        Returns
+        -------
+        np.ndarray
+            A value field: (...). A color field: (3, ...) for ``axis=0``, (..., 3)
+            for ``axis=-1``.
+
+        Raises
+        ------
+        ValueError
+            If the field is unknown or `axis` is not 0 or -1.
+
+        """
+        key = self._key(field)
+        if axis == 0:
+            return params[key]
+        if axis == -1:
+            return params[..., key]
+        raise ValueError(f"axis must be 0 or -1, got {axis}.")
+
+    def pack(self, **values: np.ndarray | float) -> np.ndarray:
+        """The vector (P,) from the values of all fields.
+
+        Parameters
+        ----------
+        **values : np.ndarray | float
+            One value per field: a number for a value field, three for a color field.
+
+        Returns
+        -------
+        np.ndarray
+            Parameters (P,), in the order of `names`.
+
+        Raises
+        ------
+        ValueError
+            If a field is missing, unknown or has the wrong size.
+
+        """
+        missing = [name for name in self._keys if name not in values]
+        unknown = [name for name in values if name not in self._keys]
+        if missing or unknown:
+            raise ValueError(
+                f"pack needs exactly the fields {list(self._keys)}; missing "
+                f"{missing}, unknown {unknown}."
+            )
+        parts = []
+        for name, size in self.fields:
+            part = np.ravel(np.asarray(values[name], dtype=float))
+            if part.size != size:
+                raise ValueError(
+                    f"Field {name!r} needs {size} values, got {part.size}."
+                )
+            parts.append(part)
+        return np.concatenate(parts) if parts else np.zeros(0)
 
 
 class ColorStatistics(ABC):
@@ -24,8 +151,10 @@ class ColorStatistics(ABC):
     A subclass defines
 
     - shared parameters :math:`\eta` (`fit_shared`), from all groups of a label;
-    - group parameters :math:`\theta_G \in \mathbb{R}^P` (`fit`, `parameter_names`),
-      a flat vector, so that it can be interpolated in space.
+    - group parameters :math:`\theta_G \in \mathbb{R}^P` (`fit`), a flat vector, so
+      that it can be interpolated in space. Its fields are declared once in `layout`
+      (`ParameterLayout`), from which `parameter_names` follow; packing and reads go
+      through the layout, never through positions.
 
     **Families.** How a colour distribution is analysed decides how its parameters
     follow a light :math:`c \mapsto D c`, :math:`D = \operatorname{diag}(L_r, L_g,
@@ -59,13 +188,18 @@ class ColorStatistics(ABC):
 
     """
 
-    parameter_names: tuple[str, ...] = ()
-    """Names of the parameters of one group, in the order of the fitted vector."""
+    layout: ParameterLayout = ParameterLayout()
+    """Fields of the parameters of one group (default: none)."""
+
+    @property
+    def parameter_names(self) -> tuple[str, ...]:
+        """Names of the parameters of one group, in the order of the fitted vector."""
+        return self.layout.names
 
     @property
     def num_parameters(self) -> int:
         """Number of parameters of one group."""
-        return len(self.parameter_names)
+        return self.layout.size
 
     def fit_shared(self, groups: list[np.ndarray]) -> np.ndarray:
         """Shared parameters of several groups of colours (default: none).
@@ -97,7 +231,7 @@ class ColorStatistics(ABC):
         Returns
         -------
         np.ndarray
-            Parameters (P,), in the order of `parameter_names`.
+            Parameters (P,), packed by `layout`.
 
         """
 

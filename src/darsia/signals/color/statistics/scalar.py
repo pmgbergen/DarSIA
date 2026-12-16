@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from matplotlib.patches import Circle
 
-from .base import PAIRS, ColorStatistics, linear_score, percentiles
-from .marginal import channel_quantiles, check_levels, quantile_names
+from .base import PAIRS, ColorStatistics, ParameterLayout, linear_score, percentiles
+from .marginal import channel_quantiles, check_levels, quantile_fields
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -25,8 +25,7 @@ class ScalarColorStatistics(ColorStatistics):
     key colour (outlier) or beyond. The image porosity uses the score.
 
     The distances are measured from a centre, the median colour :math:`m`: the
-    parameters of a subclass start with ``median_r``, ``median_g``, ``median_b``, read
-    by `median`.
+    `layout` of a subclass has the color field ``median``, read by `median`.
 
     """
 
@@ -36,8 +35,7 @@ class ScalarColorStatistics(ColorStatistics):
         Parameters
         ----------
         params : np.ndarray
-            Parameters (P, ...) in the order of `parameter_names`, e.g. one group (P,)
-            or a grid of patches (P, R, C).
+            Parameters (P, ...), e.g. one group (P,) or a grid of patches (P, R, C).
 
         Returns
         -------
@@ -45,7 +43,7 @@ class ScalarColorStatistics(ColorStatistics):
             Colours (3, ...): the channels r, g, b of the median (a view of `params`).
 
         """
-        return params[0:3]
+        return self.layout.get(params, "median")
 
     @abstractmethod
     def evaluate(
@@ -113,25 +111,25 @@ class AxialDistance(ScalarColorStatistics):
 
     """
 
-    parameter_names = (
-        "median_r",
-        "median_g",
-        "median_b",
-        "noise_dark",
-        "key_dark",
-        "noise_bright",
-        "key_bright",
-        "noise_side",
-        "key_side",
+    layout = ParameterLayout(
+        (
+            ("median", 3),
+            ("noise_dark", 1),
+            ("key_dark", 1),
+            ("noise_bright", 1),
+            ("key_bright", 1),
+            ("noise_side", 1),
+            ("key_side", 1),
+        )
     )
 
-    _ENDS = {
-        "noise_dark": (3, -1.0),
-        "noise_bright": (5, 1.0),
-        "key_dark": (4, -1.0),
-        "key_bright": (6, 1.0),
+    _SIGNS = {
+        "noise_dark": -1.0,
+        "noise_bright": 1.0,
+        "key_dark": -1.0,
+        "key_bright": 1.0,
     }
-    ENDS = tuple(_ENDS)
+    ENDS = tuple(_SIGNS)
     """Points on the axis (`axis_point`): the noise and key distances on each side."""
 
     def __init__(
@@ -167,8 +165,8 @@ class AxialDistance(ScalarColorStatistics):
         self.noise_percentile = noise_percentile
         self.key_percentile = key_percentile
         self.channel_quantiles = check_levels(channel_quantiles)
-        self.parameter_names = AxialDistance.parameter_names + quantile_names(
-            self.channel_quantiles
+        self.layout = ParameterLayout(
+            AxialDistance.layout.fields + quantile_fields(self.channel_quantiles)
         )
 
     def fit_shared(self, groups: list[np.ndarray]) -> np.ndarray:
@@ -201,8 +199,7 @@ class AxialDistance(ScalarColorStatistics):
         Parameters
         ----------
         params : np.ndarray
-            Parameters (P, ...) in the order of `parameter_names`, e.g. one group (P,)
-            or a grid of patches (P, R, C).
+            Parameters (P, ...), e.g. one group (P,) or a grid of patches (P, R, C).
         axis : np.ndarray
             Main axis (3,) of the label (`fit_shared`).
         end : str
@@ -219,11 +216,11 @@ class AxialDistance(ScalarColorStatistics):
             If `end` is not one of `ENDS`.
 
         """
-        if end not in self._ENDS:
+        if end not in self._SIGNS:
             raise ValueError(f"Axis ends must be among {self.ENDS}, got {end!r}.")
-        index, sign = self._ENDS[end]
         axis = np.reshape(axis, (3,) + (1,) * (params.ndim - 1))
-        return self.median(params) + sign * params[index] * axis
+        distance = self.layout.get(params, end)
+        return self.median(params) + self._SIGNS[end] * distance * axis
 
     def _coordinates(
         self, colors: np.ndarray, median: np.ndarray, axis: np.ndarray
@@ -247,20 +244,24 @@ class AxialDistance(ScalarColorStatistics):
         Returns
         -------
         np.ndarray
-            Parameters (9 + 3L,), in the order of `parameter_names`.
+            Parameters (9 + 3L,), packed by `layout`.
 
         """
         median = np.median(colors, axis=0)
         t, d = self._coordinates(colors, median, shared)
         p = (self.noise_percentile, self.key_percentile)
-        return np.array(
-            [
-                *median,
-                *percentiles(-t[t < 0], *p),
-                *percentiles(t[t > 0], *p),
-                *percentiles(d, *p),
-                *channel_quantiles(colors, self.channel_quantiles),
-            ]
+        noise_dark, key_dark = percentiles(-t[t < 0], *p)
+        noise_bright, key_bright = percentiles(t[t > 0], *p)
+        noise_side, key_side = percentiles(d, *p)
+        return self.layout.pack(
+            median=median,
+            noise_dark=noise_dark,
+            key_dark=key_dark,
+            noise_bright=noise_bright,
+            key_bright=key_bright,
+            noise_side=noise_side,
+            key_side=key_side,
+            **channel_quantiles(colors, self.channel_quantiles),
         )
 
     def evaluate(
@@ -273,7 +274,7 @@ class AxialDistance(ScalarColorStatistics):
         colors : np.ndarray
             Colours (N, 3).
         params : np.ndarray
-            Parameters, constant (9,) or per colour (N, 9).
+            Parameters, constant (P,) or per color (N, P).
         shared : np.ndarray
             Main axis (3,).
 
@@ -283,16 +284,24 @@ class AxialDistance(ScalarColorStatistics):
             Values (N,) in [0, 1].
 
         """
-        t, d = self._coordinates(colors, params[..., 0:3], shared)
+
+        def get(field: str) -> np.ndarray:
+            return self.layout.get(params, field, axis=-1)
+
+        t, d = self._coordinates(colors, get("median"), shared)
         ones = np.ones(len(colors))
-        dark = linear_score(-t, params[..., 3], params[..., 4]) if self.dark else ones
+        dark = (
+            linear_score(-t, get("noise_dark"), get("key_dark")) if self.dark else ones
+        )
         bright = (
-            linear_score(t, params[..., 5], params[..., 6]) if self.bright else ones
+            linear_score(t, get("noise_bright"), get("key_bright"))
+            if self.bright
+            else ones
         )
         along = np.where(t < 0, dark, bright)
         if not self.side:
             return along
-        return np.minimum(along, linear_score(d, params[..., 7], params[..., 8]))
+        return np.minimum(along, linear_score(d, get("noise_side"), get("key_side")))
 
     def plot_overlay(
         self,
@@ -319,15 +328,22 @@ class AxialDistance(ScalarColorStatistics):
         marginals : list[Axes]
             Three axes, the channels r, g, b.
         params : np.ndarray
-            Parameters (9,) of the group.
+            Parameters (P,) of the group.
         shared : np.ndarray
             Main axis (3,).
 
         """
-        median, axis = params[0:3], shared
-        t_noise = np.array([-params[3], params[5]])  # noise_dark, noise_bright
-        t_key = np.array([-params[4], params[6]])  # key_dark, key_bright
-        sides = ((params[7], "--", "noise side"), (params[8], ":", "key side"))
+
+        def get(field: str) -> np.ndarray:
+            return self.layout.get(params, field)
+
+        median, axis = self.median(params), shared
+        t_noise = np.array([-get("noise_dark"), get("noise_bright")])
+        t_key = np.array([-get("key_dark"), get("key_bright")])
+        sides = (
+            (get("noise_side"), "--", "noise side"),
+            (get("key_side"), ":", "key side"),
+        )
         for n, (ax, (i, j)) in enumerate(zip(pairs, PAIRS)):
             m, a = median[[i, j]], axis[[i, j]]
             noise, key = m + t_noise[:, None] * a, m + t_key[:, None] * a
@@ -364,7 +380,7 @@ class IsotropicDistance(ScalarColorStatistics):
 
     """
 
-    parameter_names = ("median_r", "median_g", "median_b", "noise", "key")
+    layout = ParameterLayout((("median", 3), ("noise", 1), ("key", 1)))
 
     def __init__(
         self,
@@ -388,8 +404,8 @@ class IsotropicDistance(ScalarColorStatistics):
         self.noise_percentile = noise_percentile
         self.key_percentile = key_percentile
         self.channel_quantiles = check_levels(channel_quantiles)
-        self.parameter_names = IsotropicDistance.parameter_names + quantile_names(
-            self.channel_quantiles
+        self.layout = ParameterLayout(
+            IsotropicDistance.layout.fields + quantile_fields(self.channel_quantiles)
         )
 
     def fit(self, colors: np.ndarray, shared: np.ndarray) -> np.ndarray:
@@ -405,18 +421,17 @@ class IsotropicDistance(ScalarColorStatistics):
         Returns
         -------
         np.ndarray
-            Parameters (5 + 3L,), in the order of `parameter_names`.
+            Parameters (5 + 3L,), packed by `layout`.
 
         """
         median = np.median(colors, axis=0)
         distance = np.linalg.norm(colors - median, axis=1)
-        p = (self.noise_percentile, self.key_percentile)
-        return np.array(
-            [
-                *median,
-                *percentiles(distance, *p),
-                *channel_quantiles(colors, self.channel_quantiles),
-            ]
+        noise, key = percentiles(distance, self.noise_percentile, self.key_percentile)
+        return self.layout.pack(
+            median=median,
+            noise=noise,
+            key=key,
+            **channel_quantiles(colors, self.channel_quantiles),
         )
 
     def evaluate(
@@ -429,7 +444,7 @@ class IsotropicDistance(ScalarColorStatistics):
         colors : np.ndarray
             Colours (N, 3).
         params : np.ndarray
-            Parameters, constant (5,) or per colour (N, 5).
+            Parameters, constant (P,) or per color (N, P).
         shared : np.ndarray
             Unused (empty).
 
@@ -439,8 +454,12 @@ class IsotropicDistance(ScalarColorStatistics):
             Values (N,) in [0, 1].
 
         """
-        distance = np.linalg.norm(colors - params[..., 0:3], axis=1)
-        return linear_score(distance, params[..., 3], params[..., 4])
+
+        def get(field: str) -> np.ndarray:
+            return self.layout.get(params, field, axis=-1)
+
+        distance = np.linalg.norm(colors - get("median"), axis=1)
+        return linear_score(distance, get("noise"), get("key"))
 
     def plot_overlay(
         self,
@@ -463,13 +482,14 @@ class IsotropicDistance(ScalarColorStatistics):
         marginals : list[Axes]
             Three axes, the channels r, g, b.
         params : np.ndarray
-            Parameters (5,) of the group.
+            Parameters (P,) of the group.
         shared : np.ndarray
             Unused (empty).
 
         """
-        median = params[0:3]
-        spheres = ((params[3], "--", "noise"), (params[4], ":", "key"))
+        median = self.median(params)
+        noise, key = self.layout.get(params, "noise"), self.layout.get(params, "key")
+        spheres = ((noise, "--", "noise"), (key, ":", "key"))
         for n, (ax, (i, j)) in enumerate(zip(pairs, PAIRS)):
             for r, style, name in spheres:
                 circle = Circle(
