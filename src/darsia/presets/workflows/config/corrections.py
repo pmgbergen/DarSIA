@@ -10,7 +10,7 @@ from darsia.corrections.color.colorstatisticsilluminationcorrection import (
     COARSE_WIDTH,
     MIN_MEDIAN,
 )
-from darsia.signals.color.statistics.base import check_levels
+from darsia.signals.color.statistics.marginal import check_levels
 
 from ._key_list_sources import ROI_SOURCES
 from .facies import RegionName
