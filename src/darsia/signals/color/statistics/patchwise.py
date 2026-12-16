@@ -430,16 +430,17 @@ class PatchwiseColorStatistics:
         names : list[str], optional
             Parameters to show, from `parameter_names` of the statistic,
             ``"pixels"`` for the pixel counts of the label per patch, and
-            ``"median_rgb"`` for the median colour in true colours, if the statistic
-            is a `ScalarColorStatistics` (default: all parameters and the pixel
-            counts).
+            ``"<field>_rgb"`` for a color field of its `layout` in true colors,
+            e.g. ``"median_rgb"`` or ``"q10_rgb"`` (default: all parameters and the
+            pixel counts).
         filled : bool
             Whether to show the values filled into patches without an own fit (fewer
             than `min_pixels` pixels of the label); light grey otherwise.
         ncols : int
             Maps per row of the figure.
         gain : float
-            Factor on the colours of ``"median_rgb"``, for dark images (display only).
+            Factor on the colors of the ``"<field>_rgb"`` maps, for dark images
+            (display only).
 
         Returns
         -------
@@ -451,9 +452,10 @@ class PatchwiseColorStatistics:
             raise ValueError(
                 f"Label {label} is not fitted; fitted: {sorted(self.grids)}."
             )
-        known = self.model.parameter_names
-        scalar = isinstance(self.model, ScalarColorStatistics)
-        extra = ["pixels"] + (["median_rgb"] if scalar else [])
+        layout = self.model.layout
+        known = layout.names
+        rgb = {f"{field}_rgb": field for field in layout.colors}
+        extra = ["pixels", *rgb]
         names = [*known, "pixels"] if names is None else list(names)
         unknown = [n for n in names if n not in [*known, *extra]]
         if unknown:
@@ -467,14 +469,12 @@ class PatchwiseColorStatistics:
         for n in names:
             if n == "pixels":
                 maps.append(counts)
-            elif n == "median_rgb":
-                maps.append(gain * np.moveaxis(self.model.median(grids), 0, -1))
+            elif n in rgb:
+                colors = layout.get(grids, rgb[n])
+                maps.append(gain * np.moveaxis(colors, 0, -1))
             else:
                 maps.append(grids[known.index(n)])
-        titles = [
-            f"{n} (x {gain:g})" if n == "median_rgb" and gain != 1.0 else n
-            for n in names
-        ]
+        titles = [f"{n} (x {gain:g})" if n in rgb and gain != 1.0 else n for n in names]
         blank = "filled" if filled else "grey: no own fit"
         return plot_patch_maps(
             maps,

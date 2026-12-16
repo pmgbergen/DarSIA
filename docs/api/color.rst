@@ -50,6 +50,7 @@ are in the Notes of each class.
    :toctree: generated/
 
    ColorStatistics
+   ParameterLayout
    MarginalColorStatistics
    ChannelQuantiles
    ScalarColorStatistics
