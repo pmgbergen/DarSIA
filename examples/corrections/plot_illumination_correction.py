@@ -23,7 +23,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import darsia
-from darsia.signals.color.statistics import AxialDistance, PatchwiseColorStatistics
+from darsia.signals.color.statistics import (
+    AxialDistance,
+    ChannelQuantiles,
+    PatchwiseColorStatistics,
+)
 
 BRIGHTEN = 2.5
 """Display gain for the dark photo (display only)."""
@@ -47,13 +51,15 @@ def show_photo(ax, photo, title):
 def correction_for(
     photo: darsia.Image,
     regions: darsia.Image | None = None,
-    references: tuple = (darsia.MedianColors(),),
+    references: tuple = (darsia.QuantileColors((50,)),),
+    model=None,
 ) -> darsia.ColorStatisticsIlluminationCorrection:
     """Illumination correction fitted on the sand of a photo, with the layers as regions
-    unless other regions are given, and the median colours unless other references are
-    given."""
+    unless other regions are given, and the median colours (the 50 % quantiles) unless
+    other references are given; the statistic is per-channel quantiles unless another
+    model is given."""
     statistics = PatchwiseColorStatistics(
-        AxialDistance(channel_quantiles=(10, 25, 50, 75, 90)),
+        ChannelQuantiles((10, 25, 50, 75, 90)) if model is None else model,
         patches=PATCHES,
         min_pixels=500,
     )
@@ -142,7 +148,9 @@ axes[1].set_axis_off()
 # Fitted on the baseline itself, the gain shows how the light varies over this rig:
 # above 1 where the photo is darker than typical, below 1 where it is brighter. The
 # median colour is robust to grains as long as the pore colour dominates a patch, so
-# no porosity mask is needed.
+# no porosity mask is needed. It is the 50 % quantile of each channel
+# (:class:`~darsia.signals.color.statistics.ChannelQuantiles`, read by
+# :class:`~darsia.QuantileColors`).
 #
 # How much the correction removes is measured by the spread of each layer's colour
 # over its patches: before the correction it is the light the layer sees over the rig,
@@ -308,11 +316,14 @@ for c, name in enumerate("RGB"):
 # Per-channel quantiles follow a light per channel exactly, like the median. Points on
 # the main colour axis (:class:`~darsia.AxisColors`) are points of the joint colour
 # distribution on one colour axis per layer, which a light of changing colour turns,
-# so they follow it only approximately. The gradient above is such a light (30 % in
-# red, 10 % in blue), and the error of the recovered gradient shows the difference.
+# so they follow it only approximately. They need the axis of
+# :class:`~darsia.signals.color.statistics.AxialDistance`, fitted for this variant
+# instead of the per-channel quantiles, together with its median
+# (:class:`~darsia.MedianColors`). The gradient above is such a light (30 % in red,
+# 10 % in blue), and the error of the recovered gradient shows the difference.
 
 REFERENCES = {
-    "median": (darsia.MedianColors(),),
+    "median (q50)": (darsia.QuantileColors((50,)),),
     "quantiles 10, 50, 90": (darsia.QuantileColors((10, 50, 90)),),
     "quantiles 10, 25, 50, 75, 90": (darsia.QuantileColors((10, 25, 50, 75, 90)),),
     "quantiles 10, 50, 90, weighted": (
@@ -320,14 +331,20 @@ REFERENCES = {
     ),
     "median + axis points": (darsia.MedianColors(), darsia.AxisColors()),
 }
+MODELS = {"median + axis points": AxialDistance()}
 
 gains = {}
 fig, axes = plt.subplots(2, 3, figsize=(13, 5.2), layout="constrained")
 axes = axes.ravel()
 axes[-1].set_axis_off()
 for ax, (name, references) in zip(axes, REFERENCES.items()):
-    gains[name] = gain_of(correction_for(baseline, references=references))
-    error = gain_of(correction_for(lit, references=references)) * light / gains[name]
+    model = MODELS.get(name)
+    gains[name] = gain_of(correction_for(baseline, references=references, model=model))
+    error = (
+        gain_of(correction_for(lit, references=references, model=model))
+        * light
+        / gains[name]
+    )
     error /= np.median(error, axis=(0, 1))
     im = ax.imshow(error[..., 0], cmap="coolwarm", vmin=0.9, vmax=1.1)
     ax.set_title(f"error (red), {name}", fontsize=10)
@@ -363,7 +380,7 @@ print(
 
 fig, axes = plt.subplots(2, 2, figsize=(9, 5.2), layout="constrained")
 for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
-    ratio = gains[name][..., 2] / gains["median"][..., 2]
+    ratio = gains[name][..., 2] / gains["median (q50)"][..., 2]
     im = ax.imshow(ratio, cmap="coolwarm", vmin=0.8, vmax=1.25)
     ax.set_title(f"gain (blue): {name} / median", fontsize=10)
     ax.set_axis_off()
@@ -381,7 +398,7 @@ for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
 # the correction leaves for colours away from the median of a layer, such as a tracer.
 
 statistics = PatchwiseColorStatistics(
-    AxialDistance(channel_quantiles=(10, 90)), patches=PATCHES, min_pixels=500
+    ChannelQuantiles((10, 50, 90)), patches=PATCHES, min_pixels=500
 ).fit(baseline, labels, mask=sand)
 names = statistics.model.parameter_names
 layers = sorted({int(k) for k in correction.region_ids})
@@ -417,7 +434,8 @@ for c, (ax, channel) in enumerate(zip(axes, "rgb")):
         grid = statistics.grids[k]
         light_k = correction.light[c][own]
         for level, (xs, ys) in points.items():
-            ratio = np.log(grid[names.index(f"{level}_{channel}")][own] / grid[c][own])
+            median = grid[names.index(f"q50_{channel}")][own]
+            ratio = np.log(grid[names.index(f"{level}_{channel}")][own] / median)
             xs.append(light_k - light_k.mean())
             ys.append(ratio - ratio.mean())
     ax.axhline(0, color="0.6", linewidth=1, linestyle="--", label="product")

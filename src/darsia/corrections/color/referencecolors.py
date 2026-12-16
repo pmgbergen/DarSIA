@@ -6,8 +6,10 @@ reference colour is a discrete point of it: a statistic that follows the light,
 regions; each reference colour gets its own colour ``rho_k`` and is compared only with
 itself across patches. The variants describe the distribution at increasing resolution:
 
-* `MedianColors`: one point, the centre;
-* `QuantileColors`: per-channel quantiles, the spread in each channel;
+* `MedianColors`: one point, the centre (the median of a scalar statistic, e.g.
+  `AxialDistance`; with `ChannelQuantiles` the level 50 of `QuantileColors`);
+* `QuantileColors`: per-channel quantiles (`ChannelQuantiles`), the spread in each
+  channel;
 * `AxisColors`: points on the main colour axis, on its dark and bright side, typical
   dark and bright grains in colour space.
 
@@ -15,9 +17,9 @@ Under a product light every point reports the same light; points that disagree m
 that the shape of the distribution changes with the light, which no gain corrects.
 
 **Histogram view.** Per channel, the quantiles are samples of the quantile function of
-the distribution (the inverse of its cumulative histogram); the median is the 50 % level
-(`MedianColors`), and ``QuantileColors((10, 50, 90))`` is a coarse histogram (the
-statistic must compute the levels, `channel_quantiles`). A gain shifts the log colours,
+the distribution (the inverse of its cumulative histogram); the median is the 50 % level,
+and ``QuantileColors((10, 50, 90))`` is a coarse histogram (the statistic,
+`ChannelQuantiles`, must compute the levels). A gain shifts the log colours,
 so every quantile moves with the light, while the count of a fixed colour bin does not:
 a histogram enters the fit through its quantiles, not through bin counts. Per channel,
 the Wasserstein-2 distance of two 1-D distributions is the L2 distance of their quantile
@@ -40,7 +42,7 @@ from typing import Callable
 
 import numpy as np
 
-from darsia.signals.color.statistics.marginal import check_levels
+from darsia.signals.color.statistics.marginal import ChannelQuantiles, check_levels
 from darsia.signals.color.statistics.patchwise import PatchwiseColorStatistics
 from darsia.signals.color.statistics.scalar import AxialDistance
 
@@ -118,10 +120,11 @@ def normal_quantile_weight(level: float) -> float:
 
 
 class MedianColors(ReferenceColors):
-    """The median colour of the region (the default reference colour).
+    """The median colour of the region, from a statistic with median parameters.
 
-    The median parameters of the statistic, which every statistic computes; it equals
-    the 50 % level of the per-channel quantiles and needs no channel quantiles.
+    Reads the parameters ``median_r``, ``median_g``, ``median_b``, which the scalar
+    statistics (`AxialDistance`, `IsotropicDistance`) compute as their centre. For
+    `ChannelQuantiles` use ``QuantileColors((50,))``, the same colour.
 
     """
 
@@ -142,18 +145,30 @@ class MedianColors(ReferenceColors):
         dict[str, np.ndarray]
             ``{"median": (3, R, C)}``.
 
+        Raises
+        ------
+        ValueError
+            If the statistic has no median parameters.
+
         """
-        return {"median": statistics.grids[k][0:3]}
+        names = statistics.model.parameter_names
+        medians = [f"median_{c}" for c in "rgb"]
+        if not set(medians) <= set(names):
+            raise ValueError(
+                f"{type(statistics.model).__name__} has no median parameters; use "
+                "QuantileColors((50,)) with ChannelQuantiles."
+            )
+        return {"median": statistics.grids[k][[names.index(m) for m in medians]]}
 
 
 class QuantileColors(ReferenceColors):
     """Per-channel quantiles of the region, one reference colour per level.
 
-    Darker and brighter colours of the same material (e.g. its grains). Like the median
-    they follow a per-channel light exactly. The statistic must compute the levels
-    (`channel_quantiles` of `AxialDistance` or `IsotropicDistance`). The levels sample the
-    quantile function, e.g. ``QuantileColors((10, 50, 90))``; the level 50 equals the
-    median. Levels away from the median are noisier; `weight` can weight them down, e.g.
+    Darker and brighter colours of the same material (e.g. its grains); the level 50 is
+    the median. They follow a per-channel light exactly. The statistic must be
+    `ChannelQuantiles` and compute the levels. The levels sample the quantile function,
+    e.g. ``QuantileColors((10, 50, 90))``. Levels away from the median are noisier;
+    `weight` can weight them down, e.g.
     ``QuantileColors((10, 50, 90), weight=normal_quantile_weight)``.
 
     """
@@ -185,7 +200,7 @@ class QuantileColors(ReferenceColors):
         Parameters
         ----------
         statistics : PatchwiseColorStatistics
-            Fitted statistics with channel quantiles.
+            Statistics fitted with `ChannelQuantiles`.
         k : int
             Region.
 
@@ -194,14 +209,26 @@ class QuantileColors(ReferenceColors):
         dict[str, np.ndarray]
             ``{"q10": (3, R, C), ...}``, one entry per level.
 
+        Raises
+        ------
+        TypeError
+            If the statistic is not `ChannelQuantiles`.
+        ValueError
+            If it lacks a chosen level.
+
         """
-        available = getattr(statistics.model, "channel_quantiles", ())
+        if not isinstance(statistics.model, ChannelQuantiles):
+            raise TypeError(
+                "QuantileColors needs statistics fitted with ChannelQuantiles, got "
+                f"{type(statistics.model).__name__}."
+            )
+        available = statistics.model.levels
         levels = available if self.levels is None else self.levels
         missing = sorted(set(levels) - set(available))
-        if missing or not levels:
+        if missing:
             raise ValueError(
-                f"The colour statistic has no channel quantiles {missing or ''}; "
-                "set channel_quantiles of the statistic."
+                f"ChannelQuantiles{available} lacks the levels {missing}; add them "
+                "to its levels."
             )
         names = statistics.model.parameter_names
         grid = statistics.grids[k]

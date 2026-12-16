@@ -32,7 +32,7 @@ from darsia.presets.workflows.setup.illustrations import (
     save_scalar_map_illustration,
 )
 from darsia.presets.workflows.utils.roi_masks import geometric_keep_mask
-from darsia.signals.color.statistics import AxialDistance, PatchwiseColorStatistics
+from darsia.signals.color.statistics import ChannelQuantiles, PatchwiseColorStatistics
 
 if TYPE_CHECKING:
     from darsia.presets.workflows.config.roi_registry import RoiRegistry
@@ -928,7 +928,7 @@ class Rig:
         """
         levels = tuple(config.quantiles)
         statistics = PatchwiseColorStatistics(
-            AxialDistance(channel_quantiles=levels),
+            ChannelQuantiles(levels),
             patches=config.patches,
             min_pixels=config.min_pixels,
             smoothing=config.smoothing,

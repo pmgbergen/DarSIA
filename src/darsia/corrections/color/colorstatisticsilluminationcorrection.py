@@ -30,7 +30,7 @@ from darsia.signals.color.statistics.patchwise import (
 )
 from darsia.utils.augmented_plotting import plot_patch_maps
 
-from .referencecolors import MedianColors, ReferenceColors
+from .referencecolors import QuantileColors, ReferenceColors
 
 try:
     from numba import njit, prange
@@ -268,14 +268,15 @@ if NUMBA_AVAILABLE:
 class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     r"""Multiplicative illumination correction per colour channel from colour statistics.
 
-    Setup (`setup`): `PatchwiseColorStatistics` fitted on a baseline gives the median colour
-    of every region per patch (patches with at least `min_pixels` of the region). The
-    light per patch and colour channel follows from `fit_light`, weighted by the inverse
-    variance of the log median (pixels x median^2: dark channels are noisier). Patches
-    without an own fit of any region take the light of their neighbours. The log gain is
-    interpolated smoothly (cubic spline through the patch centres, linear beyond the
-    outer centres, as the statistics), so the gain stays positive. The gain grid and
-    the diagnostics of the fit (colours, residuals, groups) are stored.
+    Setup (`setup`): `PatchwiseColorStatistics` with `ChannelQuantiles` fitted on a
+    baseline gives the median colour (or other quantiles) of every region per patch
+    (patches with at least `min_pixels` of the region). The light per patch and colour
+    channel follows from `fit_light`, weighted by the inverse variance of the log median
+    (pixels x median^2: dark channels are noisier). Patches without an own fit of any
+    region take the light of their neighbours. The log gain is interpolated smoothly
+    (cubic spline through the patch centres, linear beyond the outer centres, as the
+    statistics), so the gain stays positive. The gain grid and the diagnostics of the
+    fit (colours, residuals, groups) are stored.
 
     Correction (`correct_array`): the image times the gain, per colour channel, in blocks
     of rows (bounded memory); the gain is upsampled from a raster of about
@@ -289,8 +290,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     (facies or label) let :math:`n_k(p)` be its number of pixels in patch :math:`p`,
     :math:`P_k = \{p : n_k(p) \ge n_{\min}\}` its own patches (:math:`n_{\min}` =
     `min_pixels`), and :math:`m_k(p)` the median of its pixel values in :math:`p`,
-    bounded below by `min_median`. By default only the medians of the colour statistics
-    are used (further colours: Reference colours, below).
+    bounded below by `min_median`. By default all levels of the `ChannelQuantiles`
+    statistic are used, the median (level 50) unless chosen otherwise (further colours:
+    Reference colours, below).
 
     **Model.** A region has one true colour, the light multiplies it:
     :math:`m_k(p) = \rho_k\, L(p)\, e^{\varepsilon_k(p)}`. With :math:`a_k = \log
@@ -399,9 +401,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     differently to the light, :math:`\log m_k = a_k + \beta_k l` (not modelled).
 
     **Reference colours.** The reference colours of a region are discrete points of its
-    colour distribution: the median (`MedianColors`, the default), per-channel
-    quantiles (`QuantileColors`), points on its main colour axis (`AxisColors`). Above,
-    :math:`k` runs over the regions with their medians. With `references`, each further
+    colour distribution: per-channel quantiles (`QuantileColors`, the default, with the
+    median as level 50), the median of a scalar statistic (`MedianColors`), points on
+    its main colour axis (`AxisColors`). Above, :math:`k` runs over the regions with
+    their medians. With `references`, each further
     point is one more row :math:`k` with its own colour :math:`a_k` and the same light,
     compared only with itself across patches, and the formulas above hold with "region"
     read as "reference colour"; its weight :math:`w_k` may carry a factor
@@ -411,6 +414,20 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     tests the model: a distribution whose shape changes with the light (an added offset
     (A2), a tone curve, noise) makes its points disagree; one gain cannot match them
     all, and the fit splits the difference.
+
+    **Quantile colours.** The quantile colour at level :math:`\alpha`, e.g. ``q10``, is
+    not :math:`\alpha` of a colour but three separate percentiles, one per channel,
+    :math:`q_\alpha = (P_\alpha c_r, P_\alpha c_g, P_\alpha c_b)` over the pixels of the
+    region in the patch (`ChannelQuantiles`). Its components can come from different
+    pixels, so it need not be the colour of any pixel. Where the channels are correlated,
+    the same pixels are low in all channels and it is close to a real colour: in sand
+    layers the colours spread mainly along a brightness axis, so ``q10`` is roughly the
+    colour of the darker grains and ``q90`` that of the brighter ones; grains of another
+    hue are mixed with other pixels, channel by channel. Either way, a positive gain per
+    channel keeps the order of the values in each channel, so every quantile colour
+    follows even a coloured light :math:`L = (L_r, L_g, L_b)` exactly,
+    :math:`P_\alpha c_c \mapsto L_c\, P_\alpha c_c` per channel :math:`c`: all the fit
+    needs.
 
     **Histogram view.** Per channel, the quantiles :math:`q_{k,\alpha}(p)` sample the
     quantile function of region :math:`k` in patch :math:`p` (the inverse of its
@@ -551,7 +568,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         ids: list[int] | None = None,
         min_median: float = MIN_MEDIAN,
         coarse_width: int = COARSE_WIDTH,
-        references: Sequence[ReferenceColors] = (MedianColors(),),
+        references: Sequence[ReferenceColors] = (QuantileColors(),),
         mask: darsia.Image | None = None,
     ) -> ColorStatisticsIlluminationCorrection:
         """Fit the gain field on a baseline.
@@ -563,7 +580,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         regions : darsia.Image
             Regions (labels, facies or one global region) on the grid of the baseline.
         statistics : PatchwiseColorStatistics
-            Statistics to fit (patches, minimum pixels, smoothing); fitted here.
+            Statistics to fit (patches, minimum pixels, smoothing); fitted here. The
+            model must match `references`: `ChannelQuantiles` for `QuantileColors`.
         ids : list[int], optional
             Regions to fit the light on, e.g. the sand layers without the frame or the
             air above the sand (default: all). The gain applies to the whole image.
@@ -574,8 +592,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             Approximate width of the raster the gain is evaluated on before it is
             upsampled bilinearly to the image (see `coarse`); kept for the correction.
         references : Sequence[ReferenceColors]
-            Reference colours of each region (default: the median), e.g.
-            ``(MedianColors(), QuantileColors())``; see the Notes.
+            Reference colours of each region (default: all levels of the
+            `ChannelQuantiles` model), e.g. ``(QuantileColors((10, 50, 90)),)``; see the
+            Notes.
         mask : darsia.Image, optional
             Boolean, on the grid of the baseline: the pixels to fit on (default: all),
             e.g. without the water above the sand or the colour checker. The gain
