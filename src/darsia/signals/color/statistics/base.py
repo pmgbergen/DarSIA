@@ -79,7 +79,9 @@ class ParameterLayout:
         params : np.ndarray
             Parameters with the vector along `axis`: (P, ...) for ``axis=0``, e.g. one
             group (P,) or a grid of patches (P, R, C); (..., P) for ``axis=-1``, e.g.
-            per color (N, P) in `ScalarColorStatistics.evaluate`.
+            per color (N, P) in `ScalarColorStatistics.evaluate`. For ``axis=0`` also a
+            list with one entry per parameter, e.g. the fields of
+            `PatchwiseColorStatistics`.
         field : str
             Field name.
         axis : int

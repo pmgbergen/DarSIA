@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,6 +19,14 @@ from .base import PAIRS, ColorStatistics
 from .scalar import ScalarColorStatistics
 
 logger = logging.getLogger(__name__)
+
+SeedLike = int | np.integer | Sequence[int] | np.random.SeedSequence
+"""Seed types of SPEC 7."""
+RNGLike = np.random.Generator | np.random.BitGenerator
+"""Generator types of SPEC 7."""
+
+_PASS_1, _PASS_2, _POOLED = 1, 2, 3
+"""Stages of the random samples of a fit (part of their spawn keys)."""
 
 
 class _SmoothField:
@@ -141,10 +150,16 @@ class PatchwiseColorStatistics:
     Notes
     -----
     **Fit.** A group is label :math:`k` in patch :math:`p`, with :math:`n_k(p)`
-    pixels (`counts`). The shared parameters of a label come from random samples of
-    its patches (`sample_size`); a patch with :math:`n_k(p) \ge n_{\min}`
-    (`min_pixels`) gets its own fit :math:`\theta_k(p)`, on at most `group_size`
-    random pixels (`seed`).
+    pixels (`counts`). The shared parameters of a label, if the statistic has any,
+    come from random samples of its patches (`sample_size`); a patch with
+    :math:`n_k(p) \ge n_{\min}` (`min_pixels`) gets its own fit :math:`\theta_k(p)`,
+    on at most `group_size` random pixels.
+
+    **Random samples** (`rng`). Each sample draws from its own generator, seeded from
+    the entropy of the fit and the stage, label and patch
+    (:class:`numpy.random.SeedSequence` with a spawn key). A group's result thus
+    depends only on its own pixels, not on other labels or on the order of the fit,
+    and `patch_figure` shows exactly the pixels of the fit.
 
     **Smoothing and filling** (`grids`). With a Gaussian :math:`G_\sigma` on the patch
     grid (:math:`\sigma` = `smoothing`) and weights :math:`n_k` on the own patches,
@@ -170,7 +185,8 @@ class PatchwiseColorStatistics:
         smoothing: float = 0.0,
         sample_size: int = 200_000,
         group_size: int = 100_000,
-        seed: int = 0,
+        *,
+        rng: RNGLike | SeedLike | None = 0,
     ) -> None:
         """
         Parameters
@@ -187,8 +203,12 @@ class PatchwiseColorStatistics:
             Pixels per label for the shared parameters.
         group_size : int
             Maximum pixels per patch and label for a fit (random sample).
-        seed : int
-            Seed of the random samples.
+        rng : RNGLike | SeedLike | None
+            Random number generator or seed (SPEC 7), passed to
+            :func:`numpy.random.default_rng` at each `fit` to draw the entropy of the
+            fit. With ``None`` it comes from the operating system; with a
+            :class:`numpy.random.Generator` each `fit` draws anew. The default ``0``
+            (unlike the SPEC default ``None``) makes fits reproducible.
 
         """
         self.model = model
@@ -198,7 +218,9 @@ class PatchwiseColorStatistics:
         self.smoothing = float(smoothing)
         self.sample_size = int(sample_size)
         self.group_size = int(group_size)
-        self.seed = seed
+        self.rng = rng
+        """Random number generator or seed of the fits."""
+        self._entropy: np.ndarray | None = None
         self.shared: dict[int, np.ndarray] = {}
         """Shared parameters per label."""
         self.grids: dict[int, np.ndarray] = {}
@@ -258,7 +280,7 @@ class PatchwiseColorStatistics:
                 raise ValueError(
                     f"{name} {other.img.shape} and image {image.img.shape[:2]} differ."
                 )
-        rng = np.random.default_rng(self.seed)
+        self._entropy = np.random.default_rng(self.rng).integers(2**63, size=2)
         height, width = labels.img.shape
         num_rows, num_cols = self.patches
         rois = darsia.Patches(image, list(self.patches)).rois
@@ -275,8 +297,9 @@ class PatchwiseColorStatistics:
         ]
         self.col_slices = [slice(c.start, min(c.stop, width)) for _, c in rois[0]]
 
-        # Pass 1: pixel counts and small samples per label for the shared parameters.
+        # Pass 1: pixel counts, and small samples per label for the shared parameters.
         group_cap = max(1000, self.sample_size // (num_rows * num_cols))
+        shared = type(self.model).fit_shared is not ColorStatistics.fit_shared
         samples: dict[int, list[np.ndarray]] = {}
 
         def inside(i: int, j: int, shape: tuple[int, ...]) -> np.ndarray:
@@ -292,16 +315,24 @@ class PatchwiseColorStatistics:
                 use = inside(i, j, lab.shape)
                 values, counts = np.unique(lab[use], return_counts=True)
                 for k, n in zip(values.tolist(), counts.tolist()):
+                    if k < 0:
+                        raise ValueError(f"Labels must be non-negative, got {k}.")
                     self.counts.setdefault(k, np.zeros((num_rows, num_cols)))[i, j] = n
-                    if n >= self.min_pixels:
+                    if shared and n >= self.min_pixels:
+                        rng = self._rng(_PASS_1, k, i, j)
                         samples.setdefault(k, []).append(
                             self._sample(img, (lab == k) & use, group_cap, rng)
                         )
+        pooled = {}
         for k in self.counts:
-            if k not in samples:
+            if self.counts[k].max() < self.min_pixels:
                 # No patch with enough pixels: one group of all patches.
-                samples[k] = [self._pooled(image, labels, mask, k, rng)]
-            self.shared[k] = self.model.fit_shared(samples[k])
+                pooled[k] = self._pooled(image, labels, mask, k)
+            if shared:
+                self.shared[k] = self.model.fit_shared(samples.get(k, [pooled.get(k)]))
+            else:
+                self.shared[k] = self.model.fit_shared([])
+        del samples
 
         # Pass 2: parameters per patch and label.
         num_params = self.model.num_parameters
@@ -316,15 +347,15 @@ class PatchwiseColorStatistics:
                     n = self.counts[k][i, j]
                     if n < self.min_pixels:
                         continue
+                    rng = self._rng(_PASS_2, k, i, j)
                     colors = self._sample(img, (lab == k) & use, self.group_size, rng)
                     raw[k][:, i, j] = self.model.fit(colors, self.shared[k])
                     weights[k][i, j] = n
 
         # Smooth fields.
         for k in self.counts:
-            if weights[k].max() <= 0:
-                colors = np.concatenate(samples[k])
-                params = self.model.fit(colors, self.shared[k])
+            if k in pooled:
+                params = self.model.fit(pooled[k], self.shared[k])
                 self.grids[k] = np.broadcast_to(
                     params[:, None, None], raw[k].shape
                 ).copy()
@@ -341,13 +372,20 @@ class PatchwiseColorStatistics:
         labels: darsia.Image,
         mask: darsia.Image | None,
         label: int,
-        rng: np.random.Generator,
     ) -> np.ndarray:
         """Sample of all pixels of a label (inside the mask)."""
         select = labels.img == label
         if mask is not None:
             select &= np.asarray(mask.img, dtype=bool)
+        rng = self._rng(_POOLED, label)
         return self._sample(image.img, select, self.sample_size, rng)
+
+    def _rng(
+        self, stage: int, label: int, i: int = 0, j: int = 0
+    ) -> np.random.Generator:
+        """Generator of one random sample: the entropy of the fit, spawned per group."""
+        seed = np.random.SeedSequence(self._entropy, spawn_key=(stage, label, i, j))
+        return np.random.default_rng(seed)
 
     def evaluate(
         self, image: darsia.Image, labels: darsia.Image, block_pixels: int = 500_000
@@ -493,6 +531,7 @@ class PatchwiseColorStatistics:
         label: int,
         patch: tuple[int, int],
         bins: int = 64,
+        mask: darsia.Image | None = None,
     ) -> Figure:
         """Colours of one label in one patch, with the fitted model drawn over them.
 
@@ -503,9 +542,9 @@ class PatchwiseColorStatistics:
         (`ColorStatistics.plot_overlay`), both with the parameters of the patch, the
         values the fields interpolate at its centre (`grids`).
 
-        Only the patch is read from the image. Its colours are sampled as in the fit
-        (at most `group_size` pixels); for smaller patches they are the pixels of the
-        fit.
+        Only the patch is read from the image. Its colors are the pixels of the fit
+        (the same random sample of at most `group_size` pixels), given the image,
+        labels and mask of the fit.
 
         Parameters
         ----------
@@ -519,6 +558,8 @@ class PatchwiseColorStatistics:
             Patch (row, column) in the grid of patches.
         bins : int
             Bins per channel of the histograms.
+        mask : darsia.Image, optional
+            The mask of the fit (default: all pixels).
 
         Returns
         -------
@@ -534,11 +575,13 @@ class PatchwiseColorStatistics:
         if not (0 <= i < self.patches[0] and 0 <= j < self.patches[1]):
             raise ValueError(f"Patch {patch} is not in the grid {self.patches}.")
         rows, cols = self.row_slices[i], self.col_slices[j]
-        mask = labels.img[rows, cols] == label
-        if not mask.any():
+        select = labels.img[rows, cols] == label
+        if mask is not None:
+            select &= np.asarray(mask.img[rows, cols], dtype=bool)
+        if not select.any():
             raise ValueError(f"No pixels of label {label} in patch {patch}.")
-        rng = np.random.default_rng(self.seed)
-        colors = self._sample(image.img[rows, cols], mask, self.group_size, rng)
+        rng = self._rng(_PASS_2, label, i, j)
+        colors = self._sample(image.img[rows, cols], select, self.group_size, rng)
         params = self.grids[label][:, i, j]
 
         fig, axes = plt.subplots(2, 3, figsize=(12, 7.5), layout="constrained")
@@ -575,7 +618,7 @@ class PatchwiseColorStatistics:
         fit = "own fit" if self.counts[label][i, j] >= self.min_pixels else "filled"
         fig.suptitle(
             f"{type(self.model).__name__}, label {label}, patch {tuple(patch)}: "
-            f"{int(mask.sum())} pixels ({fit})"
+            f"{int(select.sum())} pixels ({fit})"
         )
         return fig
 

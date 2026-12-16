@@ -222,7 +222,7 @@ largest = np.bincount(labels.img.ravel()).argmax()
 rows = np.arange(labels.img.shape[0])
 cols = np.arange(labels.img.shape[1])
 brightness = np.mean(
-    [field(rows, cols) for field in fitted.fields[largest][:3]], axis=0
+    [field(rows, cols) for field in fitted.model.median(fitted.fields[largest])], axis=0
 )
 brightness[labels.img != largest] = np.nan
 

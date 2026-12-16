@@ -671,9 +671,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             )
         self._log_diagnostics()
 
-        field = next(iter(statistics.fields.values()))[0]
-        self.rows = np.asarray(field.rows, dtype=float)
-        self.cols = np.asarray(field.cols, dtype=float)
+        self.rows = np.asarray(statistics.rows, dtype=float)
+        self.cols = np.asarray(statistics.cols, dtype=float)
         self.shape = tuple(int(n) for n in baseline.img.shape[:2])
         self.coarse_width = int(coarse_width)
         self._fields = None
