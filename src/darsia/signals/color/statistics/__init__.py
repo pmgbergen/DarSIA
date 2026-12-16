@@ -3,10 +3,9 @@
 `ColorStatistics` is the base. Its subclasses belong to one of three families, which
 differ in how their parameters follow a change of light (see `ColorStatistics`):
 
-- *marginal*: per-channel 1-D statistics (medians, quantiles); they follow a coloured
-  light exactly and are used to estimate it
-  (:class:`~darsia.ColorStatisticsIlluminationCorrection`). For now the medians and the
-  `channel_quantiles` of the scalar statistics;
+- *marginal* (`MarginalColorStatistics`): per-channel 1-D statistics; they follow a
+  coloured light exactly and are used to estimate it
+  (:class:`~darsia.ColorStatisticsIlluminationCorrection`): `ChannelQuantiles`;
 - *scalar* (`ScalarColorStatistics`): colours condensed to distances from a typical
   colour and scored in [0, 1], used by the image porosity: `AxialDistance` (along and
   off the main colour axis), `IsotropicDistance` (same scale in every direction);
@@ -20,13 +19,16 @@ parameters smoothly over the image.
 """
 
 from .base import ColorStatistics
+from .marginal import ChannelQuantiles, MarginalColorStatistics
 from .patchwise import PatchwiseColorStatistics
 from .scalar import AxialDistance, IsotropicDistance, ScalarColorStatistics
 
 __all__ = [
     "AxialDistance",
+    "ChannelQuantiles",
     "ColorStatistics",
     "IsotropicDistance",
+    "MarginalColorStatistics",
     "PatchwiseColorStatistics",
     "ScalarColorStatistics",
 ]

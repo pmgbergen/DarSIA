@@ -194,8 +194,8 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
   tuned to the typical colour alone. `quantile_weights = "normal"` weights the levels by
   their sampling noise (0.54 at 10 and 90 %, 1 at the median); `"equal"` (default)
   counts them alike. Levels close to 0 or 100 % pick up outliers (reflections, other
-  grains). Cost: on a 5.5-Mpx photo the statistic takes 0.84 s for `[50]`,
-  0.89 s for three and 0.94 s for five levels; the memory does not grow.
+  grains). Cost: only the per-channel quantiles are computed (`ChannelQuantiles`, no
+  colour axis); more levels add little time and no memory.
 - Diagnostics in the rig figures folder (`setup/rig/figures/`), also logged:
   - `illumination_gain.jpg`: the gain (mean of R, G, B);
   - `illumination_corrected_baseline.jpg`: the baseline times the gain, with the edge

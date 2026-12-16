@@ -31,7 +31,8 @@ class ColorStatistics(ABC):
     follow a light :math:`c \mapsto D c`, :math:`D = \operatorname{diag}(L_r, L_g,
     L_b)`, and so what they are used for:
 
-    - *marginal*: per-channel 1-D statistics (medians, quantiles). They keep their
+    - *marginal* (`MarginalColorStatistics`): per-channel 1-D statistics (medians,
+      quantiles, `ChannelQuantiles`). They keep their
       order under a positive gain and follow a coloured light exactly,
       :math:`q \mapsto D q`: the basis to estimate the light
       (:class:`~darsia.ColorStatisticsIlluminationCorrection`);
@@ -44,16 +45,17 @@ class ColorStatistics(ABC):
 
     Statistics used to estimate a coloured light must therefore be marginal.
 
-    **Median.** The subclasses centre a group at its marginal median
+    **Median.** The scalar statistics centre a group at its marginal median
     :math:`m = (\operatorname{med}_i c_{i,r}, \operatorname{med}_i c_{i,g},
     \operatorname{med}_i c_{i,b})`: three 1-D medians, robust against outliers, but for
     a group of two colour populations possibly the colour of neither.
 
-    **Channel quantiles.** On request (`channel_quantiles` of the subclasses), the
-    parameters end with per-channel quantiles :math:`q_\alpha = (P_\alpha c_r,
-    P_\alpha c_g, P_\alpha c_b)`, three per level :math:`\alpha`. Like the median they
-    follow a per-channel light exactly, but describe darker or brighter colours of the
-    group (e.g. its grains). They do not enter a score.
+    **Channel quantiles.** Per-channel quantiles :math:`q_\alpha = (P_\alpha c_r,
+    P_\alpha c_g, P_\alpha c_b)`, three per level :math:`\alpha`, are the parameters of
+    `ChannelQuantiles`; the scalar statistics append them on request
+    (`channel_quantiles`). Like the median they follow a per-channel light exactly, but
+    describe darker or brighter colours of the group (e.g. its grains). They do not
+    enter a score.
 
     """
 
