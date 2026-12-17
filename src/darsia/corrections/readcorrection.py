@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from darsia import (
+    AxisIlluminationCorrection,
     ColorCorrection,
     ColorStatisticsIlluminationCorrection,
     CurvatureCorrection,
@@ -24,6 +25,7 @@ AnyCorrection = (
     | RelativeColorCorrection
     | PatchwiseIlluminationCorrection
     | ColorStatisticsIlluminationCorrection
+    | AxisIlluminationCorrection
     | ColorCorrection
     | ResizeCorrection
 )

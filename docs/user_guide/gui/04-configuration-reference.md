@@ -133,6 +133,22 @@ differently to the light. A patch counts for a facies from `min_pixels` on; wher
 facies fills only a thin strip of a patch (e.g. just below the water line), that strip
 alone decides the light of the patch, so raise `min_pixels` if such strips matter.
 
+**`[corrections.axis_illumination]`** — corrects a light whose colour turns over the
+rig, which a gain per channel cannot: per patch, an affine colour map moves points
+along the main axis of each region's colours onto their median over the rig. It runs
+after the illumination correction above (fitted on the baseline as that one leaves it)
+or alone. The rig setup writes `axis_illumination_segments.csv` (tilt and misfit of
+each region's points over the patches, before and after) to the rig figures.
+```toml
+[corrections.axis_illumination]
+regions = "facies"
+labels = [1, 2]
+patches = [10, 20]     # coarser than for the gain per channel
+min_pixels = 2000
+levels = [10, 50, 90]  # points along the axis
+ridge = 1.0            # larger: weaker and smoother
+```
+
 **`[corrections.resize]`** — downscale for speed:
 ```toml
 [corrections.resize]

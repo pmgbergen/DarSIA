@@ -11,12 +11,15 @@ from warnings import warn
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import skimage
 from natsort import natsorted
 
 import darsia
+from darsia.corrections.color.axisilluminationcorrection import segment_report
 from darsia.presets.workflows.config.corrections import (
     ILLUMINATION_SECTIONS,
+    AxisIlluminationCorrectionConfig,
     ColorStatisticsIlluminationCorrectionConfig,
     CorrectionsConfig,
     IlluminationCorrectionConfig,
@@ -32,7 +35,11 @@ from darsia.presets.workflows.setup.illustrations import (
     save_scalar_map_illustration,
 )
 from darsia.presets.workflows.utils.roi_masks import geometric_keep_mask
-from darsia.signals.color.statistics import ChannelQuantiles, PatchwiseColorStatistics
+from darsia.signals.color.statistics import (
+    AxisQuantiles,
+    ChannelQuantiles,
+    PatchwiseColorStatistics,
+)
 
 if TYPE_CHECKING:
     from darsia.presets.workflows.config.roi_registry import RoiRegistry
@@ -190,6 +197,7 @@ class Rig:
                 darsia.IlluminationCorrection,
                 darsia.PatchwiseIlluminationCorrection,
                 darsia.ColorStatisticsIlluminationCorrection,
+                darsia.AxisIlluminationCorrection,
             ),
         )
 
@@ -502,6 +510,22 @@ class Rig:
                 )
             )
             self.color_corrections.append(self.illumination_correction)
+
+        # 1d) Axis-based illumination correction: fitted on the baseline after the
+        # illumination correction of 1-1c (if any), applied after it.
+        if corrections_config.axis_illumination:
+            baseline = self.shape_corrected_baseline
+            for correction in self.color_corrections:
+                baseline = correction(baseline)
+            self.axis_illumination_correction = self.setup_axis_illumination_correction(
+                corrections_config.axis_illumination,
+                baseline,
+                roi_registry=roi_registry,
+                log=log,
+                show_plot=show_plot,
+            )
+            del baseline
+            self.color_corrections.append(self.axis_illumination_correction)
 
         # 2) Relative color correction (reserved in ordering; setup currently guarded).
         if corrections_config.relative_color:
@@ -1002,6 +1026,121 @@ class Rig:
             plt.imshow(gain.mean(axis=-1))
             plt.colorbar()
             plt.title("Illumination gain (mean of R, G, B)")
+            plt.show()
+        return correction
+
+    def setup_axis_illumination_correction(
+        self,
+        config: AxisIlluminationCorrectionConfig,
+        baseline: darsia.Image,
+        roi_registry: "RoiRegistry | None" = None,
+        log: Path | None = None,
+        show_plot: bool = False,
+    ) -> darsia.AxisIlluminationCorrection:
+        """Setup and return the axis-based illumination correction.
+
+        Per patch of `baseline`, the colours of every region (`config.regions`) are
+        reduced to points along their main axis (`config.levels`), inside `config.rois`
+        and outside `config.no_rois`; see `darsia.AxisIlluminationCorrection`.
+
+        Parameters
+        ----------
+        config : AxisIlluminationCorrectionConfig
+            `[corrections.axis_illumination]`.
+        baseline : darsia.Image
+            Shape-corrected baseline after the illumination correction (if any).
+        roi_registry : RoiRegistry, optional
+            Registry of the keys in `config.rois` and `config.no_rois`.
+        log : Path, optional
+            Folder for the illustrations and diagnostics: `axis_illumination_map.jpg`
+            (size of the log map), `axis_illumination_corrected_baseline.jpg` and
+            `axis_illumination_segments.csv` (per region: tilt and misfit of the
+            segments over the patches, before and after the correction).
+        show_plot : bool
+            Whether to show the size of the log map.
+
+        Returns
+        -------
+        darsia.AxisIlluminationCorrection
+            The correction, set up.
+
+        """
+        context = "[corrections.axis_illumination]"
+
+        def statistics() -> PatchwiseColorStatistics:
+            return PatchwiseColorStatistics(
+                AxisQuantiles(tuple(config.levels)),
+                patches=config.patches,
+                min_pixels=config.min_pixels,
+            )
+
+        regions = self.regions(config.regions)
+        missing = [k for k in config.labels if k not in regions.img]
+        if missing:
+            raise ValueError(
+                f"{context} labels {missing} are not in the {config.regions} (regions)."
+            )
+        mask = geometric_keep_mask(
+            baseline, config.rois, config.no_rois, roi_registry, context
+        )
+        references = (darsia.AxisQuantileColors(),)
+        fitted = statistics()
+        correction = darsia.AxisIlluminationCorrection().setup(
+            baseline,
+            regions,
+            fitted,
+            ids=config.labels,
+            references=references,
+            ridge=config.ridge,
+            coarse_width=config.coarse_width,
+            mask=mask,
+        )
+
+        # Illustrations from every n-th pixel.
+        shape = baseline.img.shape
+        step = display_step(shape)
+        rows, cols = np.arange(0, shape[0], step), np.arange(0, shape[1], step)
+        size = np.linalg.norm(
+            np.stack([field(rows, cols) for field in correction.fields[:9]]), axis=0
+        )
+        if log:
+            save_scalar_map_illustration(
+                size,
+                log / "axis_illumination_map.jpg",
+                "Axis illumination: size of the log map |Lambda|",
+                "|Lambda|",
+            )
+            # The correction as applied to every image (full size, a copy).
+            corrected = correction(baseline)
+            save_photo_illustration(
+                corrected.img,
+                log / "axis_illumination_corrected_baseline.jpg",
+                "Axis-illumination-corrected baseline"
+                + ("" if mask is None else " (white line: edge of the fitted area)"),
+                step=step,
+                outline=None if mask is None else mask.img,
+            )
+            after = statistics()
+            after.fit(corrected, regions, mask=mask)
+            del corrected
+            pd.concat(
+                [
+                    segment_report(fitted, references, config.labels).assign(
+                        baseline="before"
+                    ),
+                    segment_report(after, references, config.labels).assign(
+                        baseline="after"
+                    ),
+                ]
+            ).to_csv(
+                log / "axis_illumination_segments.csv", index=False, float_format="%.5g"
+            )
+        del regions, mask
+        if show_plot:
+            plt.figure("Axis illumination map")
+            plt.imshow(size)
+            plt.colorbar()
+            plt.title("Axis illumination: size of the log map |Lambda|")
             plt.show()
         return correction
 

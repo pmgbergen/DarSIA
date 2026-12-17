@@ -37,8 +37,12 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
-RIDGE = 0.1
-"""Default ridge of `fit_affine_residual`, relative to the spread of a patch's points."""
+RIDGE = 1.0
+"""Default ridge of `fit_affine_residual`, relative to the spread of a patch's points.
+
+From a sweep on a real rig (pt, after the per-channel correction; out of sample, from
+the four neighbor patches): 1 reduces the segment tilt most (0.3 and 3 less), 3 keeps
+the point misfit lowest; 1 is the compromise."""
 
 
 def reference_points(points: np.ndarray, weights: np.ndarray) -> np.ndarray:
