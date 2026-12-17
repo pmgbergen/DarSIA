@@ -11,7 +11,10 @@ itself across patches. The variants describe the distribution at increasing reso
 * `QuantileColors`: per-channel quantiles (`ChannelQuantiles`), the spread in each
   channel;
 * `AxisColors`: points on the main colour axis, on its dark and bright side, typical
-  dark and bright grains in colour space.
+  dark and bright grains in colour space;
+* `AxisQuantileColors`: points along each patch's own main axis (`AxisQuantiles`), the
+  start, middle and end of the segment the colors spread along; they follow any affine
+  map of line-shaped colors exactly (3-D histogram matching).
 
 Under a product light every point reports the same light; points that disagree mean
 that the shape of the distribution changes with the light, which no gain corrects.
@@ -42,6 +45,7 @@ from typing import Callable
 
 import numpy as np
 
+from darsia.signals.color.statistics.joint import AxisQuantiles, segment_name
 from darsia.signals.color.statistics.marginal import (
     ChannelQuantiles,
     check_levels,
@@ -301,3 +305,60 @@ class AxisColors(ReferenceColors):
             raise TypeError("AxisColors needs statistics fitted with AxialDistance.")
         grid, axis = statistics.grids[k], statistics.shared[k]
         return {end: model.axis_point(grid, axis, end) for end in self.ends}
+
+
+class AxisQuantileColors(ReferenceColors):
+    """Points along each patch's own main axis of the region, one per level.
+
+    Needs `AxisQuantiles`, which must compute the levels. The axis is fitted per patch,
+    so the points follow a light that turns the axis; for line-shaped colors they
+    follow any affine map exactly (see `AxisQuantiles`). Under a per-channel gain only,
+    they report the same light as `QuantileColors` up to the width of the colors.
+
+    """
+
+    def __init__(self, levels: tuple[float, ...] | None = None) -> None:
+        """Choose the levels.
+
+        Parameters
+        ----------
+        levels : tuple[float, ...], optional
+            Levels (percent) to use (default: all levels of the statistic).
+
+        """
+        self.levels = None if levels is None else check_levels(levels)
+
+    def __call__(
+        self, statistics: PatchwiseColorStatistics, k: int
+    ) -> dict[str, np.ndarray]:
+        """Axis points of region `k`.
+
+        Parameters
+        ----------
+        statistics : PatchwiseColorStatistics
+            Statistics fitted with `AxisQuantiles`.
+        k : int
+            Region.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            ``{"s10": (3, R, C), ...}``, one entry per level.
+
+        Raises
+        ------
+        TypeError
+            If the statistic is not `AxisQuantiles`.
+        ValueError
+            If it lacks a chosen level.
+
+        """
+        model = statistics.model
+        if not isinstance(model, AxisQuantiles):
+            raise TypeError(
+                "AxisQuantileColors needs statistics fitted with AxisQuantiles, got "
+                f"{type(model).__name__}."
+            )
+        levels = model.levels if self.levels is None else self.levels
+        grid = statistics.grids[k]
+        return {segment_name(level): model.point(grid, level) for level in levels}

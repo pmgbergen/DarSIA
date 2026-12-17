@@ -40,7 +40,7 @@ Parameters of the colours of pixel groups (e.g. one facies in one patch), fitted
 patch-wise and interpolated over the image. The families of colour analysis (marginal,
 scalar, joint) and how they follow the light are in the Notes of `ColorStatistics`.
 Scalar statistics score colours against the typical colour (image porosity); the
-channel quantiles of marginal statistics feed
+channel quantiles of marginal statistics and the axis points of joint statistics feed
 :class:`~darsia.ColorStatisticsIlluminationCorrection`. The model and the formulas
 are in the Notes of each class.
 
@@ -53,6 +53,9 @@ are in the Notes of each class.
    ParameterLayout
    MarginalColorStatistics
    ChannelQuantiles
+   JointColorStatistics
+   AxisQuantiles
+   principal_axis
    ScalarColorStatistics
    AxialDistance
    IsotropicDistance

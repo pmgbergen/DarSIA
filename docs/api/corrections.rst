@@ -52,6 +52,7 @@ Illumination correction
    MedianColors
    QuantileColors
    AxisColors
+   AxisQuantileColors
    normal_quantile_weight
 
 Colour balance
