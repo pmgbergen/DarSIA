@@ -7,8 +7,9 @@ cap under the seal and a yellow aqueous halo around it, mixed linearly with the 
 colour. Static dark grains, as in real sand, are the same in every image; a little
 Gaussian noise differs per image. Optionally, the light is uneven: a smooth gain per
 colour channel (`ILLUMINATION`) multiplies every image, corrected by the illumination
-correction from colour statistics; and a red block (`CHECKER`, as a colour checker)
-inside the top sand of every image is left out of that fit by a `no_rois` box.
+correction from colour statistics; it may also mix the channels (`MIXING`), corrected by
+the axis-based illumination correction after it; and a red block (`CHECKER`, as a colour
+checker) inside the top sand of every image is left out of that fit by a `no_rois` box.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
 images (PNG, lossless), the coloured segmentation, the imaging and injection protocols
@@ -64,6 +65,24 @@ def illumination_gain(shape: tuple[int, int]) -> np.ndarray:
     )
 
 
+MIXING = 0.06
+"""Largest share of the blue channel seen in the red channel (`illumination_mixing`)."""
+
+
+def illumination_mixing(shape: tuple[int, int]) -> np.ndarray:
+    """Light that mixes the channels: a colour map per pixel (H, W, 3, 3).
+
+    Blue leaks into red, from -`MIXING` at the left edge to +`MIXING` at the right
+    (as two lamps of different spectra seen through camera channels with overlapping
+    sensitivities). The seal is bluer for its red than the sand, so the red of the two
+    changes by different factors: no gain per channel removes it.
+    """
+    x = np.linspace(-1, 1, shape[1])
+    mixing = np.broadcast_to(np.eye(3), (*shape, 3, 3)).copy()
+    mixing[..., 0, 2] = MIXING * x[None, :]
+    return mixing
+
+
 # Pure colours of the coloured segmentation (see `darsia.label_image`).
 _SEGMENTATION_COLOURS = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
 
@@ -92,6 +111,9 @@ class SyntheticExperiment:
     """Physical size (height, width) of the rig in metres."""
     illumination: np.ndarray | None = None
     """Gain of the uneven light (H, W, 3), if any (`illumination_gain`)."""
+    mixing: np.ndarray | None = None
+    """Channel mixing of the light (H, W, 3, 3), after the gain, if any
+    (`illumination_mixing`)."""
     checker: np.ndarray | None = None
     """Red block (H, W), bool, if any; the same in every image."""
     quantiles: tuple[float, ...] | None = None
@@ -151,6 +173,7 @@ def make_synthetic_experiment(
     illumination: bool = False,
     checker: bool = False,
     quantiles: tuple[float, ...] | None = None,
+    axis: bool = False,
 ) -> SyntheticExperiment:
     """Write a synthetic experiment to `folder`.
 
@@ -181,6 +204,10 @@ def make_synthetic_experiment(
     quantiles : tuple[float, ...], optional
         With `illumination`, quantile levels (percent) the light is fitted on, weighted
         by their sampling noise (`quantile_weights = "normal"`); default: the median.
+    axis : bool
+        With `illumination`, whether the light also mixes the channels
+        (`illumination_mixing`, after the gain) and the config has the axis-based
+        illumination correction after the one from colour statistics.
 
     Returns
     -------
@@ -188,6 +215,8 @@ def make_synthetic_experiment(
         Paths and ground truth.
 
     """
+    if axis and not illumination:
+        raise ValueError("axis requires illumination.")
     folder = Path(folder)
     images_folder = folder / "images"
     meta = folder / "meta"
@@ -228,6 +257,7 @@ def make_synthetic_experiment(
         layers=layers,
         grains=grains,
         illumination=illumination_gain(shape) if illumination else None,
+        mixing=illumination_mixing(shape) if axis else None,
         checker=block,
         quantiles=quantiles,
     )
@@ -247,6 +277,8 @@ def make_synthetic_experiment(
             ] + AQUEOUS_CONCENTRATION * AQUEOUS
         if experiment.illumination is not None:
             image = image * experiment.illumination
+        if experiment.mixing is not None:
+            image = np.einsum("hwij,hwj->hwi", experiment.mixing, image)
         image = image + rng.normal(0, noise, image.shape)
         path = images_folder / f"image_{k:03d}.png"
         _write_png(path, image)
@@ -280,7 +312,11 @@ def make_synthetic_experiment(
     # Config.
     images = _toml_path(images_folder)
     last = f"00:{10 * num_images:02d}:00"
-    active = ["curvature"] + (["color_statistics_illumination"] if illumination else [])
+    active = (
+        ["curvature"]
+        + (["color_statistics_illumination"] if illumination else [])
+        + (["axis_illumination"] if axis else [])
+    )
     active_toml = ", ".join(f'"{name}"' for name in active)
     # The no_rois box covers the block (physical x to the right, y up from the bottom).
     checker_section = (
@@ -310,6 +346,15 @@ min_pixels = 100
         if illumination
         else ""
     )
+    # Axis patches finer than the gain's, with few pixels: the thin seal then has points
+    # of its own in most patches. A patch of the sand alone fixes the map only along the
+    # sand colours and would turn the seal colour.
+    if axis:
+        illumination_section += """
+[corrections.axis_illumination]
+patches = [4, 4]
+min_pixels = 30
+"""
     corrections = (
         f"""
 [corrections]
