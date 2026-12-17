@@ -48,6 +48,7 @@ Illumination correction
    PatchwiseIlluminationCorrection
    DynamicIlluminationCorrection
    ColorStatisticsIlluminationCorrection
+   AxisIlluminationCorrection
    ReferenceColors
    MedianColors
    QuantileColors

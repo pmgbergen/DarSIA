@@ -66,6 +66,9 @@ from .corrections.color.colorcorrection import (
 )
 from .corrections.color.colorcorrection import ColorCorrection as ColorCorrection
 from .corrections.color.colorcorrection import CustomColorChecker as CustomColorChecker
+from .corrections.color.axisilluminationcorrection import (
+    AxisIlluminationCorrection as AxisIlluminationCorrection,
+)
 from .corrections.color.colorstatisticsilluminationcorrection import (
     ColorStatisticsIlluminationCorrection as ColorStatisticsIlluminationCorrection,
 )
