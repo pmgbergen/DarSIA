@@ -1,9 +1,9 @@
 # ROI Reference
 
 ROIs are used in mass/volume/fingers workflows and optionally for color-path calibration
-and the illumination correction from colour statistics
-(`[corrections.color_statistics_illumination] rois`/`no_rois`: where the light is
-fitted). They can also be used by `[expert_knowledge]` to constrain saturation and
+and the illumination corrections from colour statistics
+(`[corrections.color_statistics_illumination]` and `[corrections.axis_illumination]`
+`rois`/`no_rois`: where the light is fitted). They can also be used by `[expert_knowledge]` to constrain saturation and
 concentration fields (for both analysis and calibration).
 
 ## Global ROI registry
