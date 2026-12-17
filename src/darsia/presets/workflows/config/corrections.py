@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, Type, get_args
 
 import numpy as np
 
+from darsia.corrections.color.axisilluminationcorrection import RIDGE
 from darsia.corrections.color.colorstatisticsilluminationcorrection import (
     COARSE_WIDTH,
     MIN_MEDIAN,
@@ -1393,6 +1394,208 @@ class ColorStatisticsIlluminationCorrectionConfig:
         return self
 
 
+@dataclass
+class AxisIlluminationCorrectionConfig:
+    """Illumination correction beyond a gain per channel: an affine map per patch.
+
+    Per patch of the baseline (after the illumination correction, if one is active), the
+    colours of every region are reduced to points along their main axis (levels of
+    `AxisQuantiles`); an affine colour map per patch, ``c -> expm(Lambda) c + b``, moves
+    them onto the points of the region over all its patches. Lambda and b are
+    interpolated smoothly between the patch centres and applied to every image. It
+    corrects what a gain per channel cannot: a light whose colour turns over the rig
+    (e.g. two lamps of different spectra seen through overlapping camera channels).
+
+    Config section (TOML)::
+
+        [corrections.axis_illumination]
+        regions = "facies"   # or "labels", "global"
+        labels = [1, 2]      # region IDs to fit on; empty: all
+        rois = []            # [[roi]] keys to fit inside; empty: everywhere
+        no_rois = ["water"]  # [[roi]] keys never to fit on
+        patches = [10, 20]
+        min_pixels = 2000
+        levels = [10, 50, 90]  # points along the axis (percent); at least two
+        ridge = 1.0          # pulls the map towards the identity
+        # Numerical option; the default suits all usual rigs.
+        coarse_width = 1000
+
+    """
+
+    regions: RegionName = field(
+        default="facies",
+        metadata={
+            "name": "Regions",
+            "help": (
+                "Regions of one true colour each: 'facies' (default; layers of one "
+                "sand share their reference points), 'labels' or 'global'. With "
+                "labels, light that differs between the layers stays in their own "
+                "references and is not corrected."
+            ),
+            "options": list(get_args(RegionName)),
+        },
+    )
+    """Regions of one true colour each, one of `RegionName`."""
+    labels: list[int] = field(
+        default_factory=list,
+        metadata={
+            "name": "Labels",
+            "help": (
+                "IDs of the regions (see Regions) the map is fitted on, e.g. the sand "
+                "layers; empty: all. The map applies to the whole image."
+            ),
+            "placeholder": "e.g., [1, 2]",
+        },
+    )
+    """IDs of the regions the map is fitted on; empty: all."""
+    rois: list[str] = field(
+        default_factory=list,
+        metadata={
+            "name": "ROIs",
+            "help": (
+                "Box or polygon ROIs the map is fitted inside, e.g. the sand without "
+                "the frame edges; empty: everywhere. The map applies to the whole image."
+            ),
+            "widget": "key_list",
+            "key_list_sources": ROI_SOURCES,
+        },
+    )
+    """Registry keys of the ROIs the map is fitted inside; empty: everywhere."""
+    no_rois: list[str] = field(
+        default_factory=list,
+        metadata={
+            "name": "No-ROIs (exclude)",
+            "help": (
+                "Box or polygon ROIs never fitted on, regardless of 'ROIs', e.g. "
+                "shadows at the frame or a colour checker inside a sand layer."
+            ),
+            "widget": "key_list",
+            "key_list_sources": ROI_SOURCES,
+        },
+    )
+    """Registry keys of the ROIs never fitted on."""
+    patches: tuple[int, int] = field(
+        default=(10, 20),
+        metadata={
+            "name": "Patches",
+            "help": (
+                "Number of patches (rows, cols). Coarser than for a gain per channel: "
+                "the main axis of a colour cloud needs more pixels than a median."
+            ),
+        },
+    )
+    """Number of patches ``(rows, cols)``."""
+    min_pixels: int = field(
+        default=2000,
+        metadata={
+            "name": "Minimum pixels",
+            "help": (
+                "Pixels of a region a patch needs to count; patches without enough "
+                "pixels of any region take the map of their neighbours."
+            ),
+        },
+    )
+    """Pixels of a region a patch needs to count."""
+    levels: list[float] = field(
+        default_factory=lambda: [10.0, 50.0, 90.0],
+        metadata={
+            "name": "Levels along the axis (%)",
+            "help": (
+                "Points along the main axis of each region's colours (percentiles of "
+                "the projection), at least two: [10, 50, 90] (default) are the dark "
+                "end, the middle and the bright end."
+            ),
+            "placeholder": "e.g., [10, 50, 90]",
+        },
+    )
+    """Levels (percent) of the points along the axis; at least two."""
+    ridge: float = field(
+        default=RIDGE,
+        metadata={
+            "name": "Ridge",
+            "help": (
+                "Pulls the map towards the identity, relative to the spread of a "
+                "patch's points. Larger: smoother and weaker; smaller: follows the "
+                "patches closer, also their noise. Default 1."
+            ),
+        },
+    )
+    """Ridge on the linear part, relative to the spread of a patch's points."""
+    coarse_width: int = field(
+        default=COARSE_WIDTH,
+        metadata={
+            "name": "Map raster width (numerical)",
+            "help": (
+                "Approximate width in pixels of the raster the map is evaluated on "
+                "before it is interpolated to the image. Numerical; the default suits "
+                "all usual rigs."
+            ),
+        },
+    )
+    """Approximate width of the raster the map is evaluated on."""
+
+    def load(
+        self, sec: dict, roi_registry: "RoiRegistry | None" = None
+    ) -> "AxisIlluminationCorrectionConfig":
+        """Populate from the TOML table.
+
+        Parameters
+        ----------
+        sec : dict
+            The table `[corrections.axis_illumination]`.
+        roi_registry : RoiRegistry, optional
+            Registry the keys in `rois` and `no_rois` must resolve in.
+
+        Returns
+        -------
+        AxisIlluminationCorrectionConfig
+            Self.
+
+        Raises
+        ------
+        ValueError
+            For unknown regions, invalid patches, fewer than two or invalid levels, or
+            non-positive ridge or coarse width.
+
+        """
+        context = "[corrections.axis_illumination]"
+        self.regions = load_choice(sec, "regions", self.regions, RegionName, context)
+        self.labels = [int(k) for k in sec.get("labels", self.labels)]
+        for key in ("rois", "no_rois"):
+            keys = _load_roi_key_list(
+                sec,
+                key,
+                context=f"corrections.axis_illumination.{key}",
+                roi_registry=roi_registry,
+            )
+            setattr(self, key, keys)
+        patches = sec.get("patches", list(self.patches))
+        if len(patches) != 2 or min(int(p) for p in patches) < 1:
+            raise ValueError(
+                f"{context} patches must be 2 positive integers, got {patches!r}"
+            )
+        self.patches = (int(patches[0]), int(patches[1]))
+        self.min_pixels = int(sec.get("min_pixels", self.min_pixels))
+        levels = sec.get("levels", self.levels)
+        try:
+            self.levels = list(check_levels(tuple(levels)))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{context} levels: {error}") from error
+        if len(self.levels) < 2:
+            raise ValueError(f"{context} levels must hold at least two levels.")
+        self.ridge = float(sec.get("ridge", self.ridge))
+        self.coarse_width = int(sec.get("coarse_width", self.coarse_width))
+        for name in ("ridge", "coarse_width"):
+            if not getattr(self, name) > 0:
+                raise ValueError(
+                    f"{context} {name} must be positive, got {getattr(self, name)}"
+                )
+        return self
+
+
+_ROI_SECTIONS = ("drift", "color", "color_statistics_illumination", "axis_illumination")
+"""Correction sections whose `load` resolves ROI keys in the registry."""
+
 _CORRECTION_CLASSES: dict[str, type] = {
     "type": TypeCorrectionConfig,
     "resize": ResizeConfig,
@@ -1403,6 +1606,7 @@ _CORRECTION_CLASSES: dict[str, type] = {
     "illumination": IlluminationCorrectionConfig,
     "patchwise_illumination": PatchwiseIlluminationCorrectionConfig,
     "color_statistics_illumination": ColorStatisticsIlluminationCorrectionConfig,
+    "axis_illumination": AxisIlluminationCorrectionConfig,
 }
 
 ILLUMINATION_SECTIONS = (
@@ -1410,7 +1614,9 @@ ILLUMINATION_SECTIONS = (
     "patchwise_illumination",
     "color_statistics_illumination",
 )
-"""Correction sections of which at most one may be active (illumination corrections)."""
+"""Correction sections of which at most one may be active (illumination corrections).
+The axis-based correction (`axis_illumination`) is not one of them: it follows any of
+them, or stands alone."""
 
 
 @dataclass
@@ -1451,6 +1657,10 @@ class CorrectionsConfig:
         ColorStatisticsIlluminationCorrectionConfig (default: None): gain per colour
         channel from quantiles (default: the median) of the colour of the regions per
         patch.
+    axis_illumination
+        AxisIlluminationCorrectionConfig (default: None): affine colour map per patch
+        from points along the main axis of the colours of the regions, after the
+        illumination correction (if any).
     """
 
     # Configuration objects for each correction type
@@ -1499,6 +1709,13 @@ class CorrectionsConfig:
             "active_list_key": "active",
         },
     )
+    axis_illumination: AxisIlluminationCorrectionConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Illumination correction (axis, affine per patch)",
+            "active_list_key": "active",
+        },
+    )
 
     inactive: dict[str, Any] = field(
         default_factory=dict, repr=False, metadata={"hidden": True}
@@ -1524,7 +1741,7 @@ class CorrectionsConfig:
             Path to TOML config file.
         roi_registry : RoiRegistry, optional
             ROI registry to resolve named ROI keys against, for corrections that
-            support them (currently drift, color, color_statistics_illumination).
+            support them (`_ROI_SECTIONS`).
 
         Returns
         -------
@@ -1538,7 +1755,7 @@ class CorrectionsConfig:
             sub_sec = sec.get(name)
             if not sub_sec:
                 continue
-            if name in ("drift", "color", "color_statistics_illumination"):
+            if name in _ROI_SECTIONS:
                 parsed = cls().load(sub_sec, roi_registry=roi_registry)
             elif name == "resize":
                 parsed = cls().load(sub_sec, context="corrections.resize")

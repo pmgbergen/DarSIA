@@ -244,6 +244,55 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
   scalar factor) and `[corrections.patchwise_illumination]` (mean colour per patch
   against one global mean, which flattens facies contrast too) remain available.
 
+### Axis-based illumination correction
+`[corrections.axis_illumination]` corrects what a gain per channel cannot: a light
+whose colour turns over the rig, e.g. two lamps of different spectra seen through
+camera channels with overlapping sensitivities. It is not one of the illumination
+corrections above: it runs after the active one (fitted on the baseline as that one
+leaves it) or alone, and before the colour correction.
+```toml
+[corrections.axis_illumination]
+regions = "facies"     # or "labels", "global"
+labels = [1, 2]        # region IDs to fit the map on; empty (default): all
+rois = []              # [[roi]] keys to fit inside; empty (default): everywhere
+no_rois = []           # [[roi]] keys never to fit on
+patches = [10, 20]
+min_pixels = 2000
+levels = [10, 50, 90]  # points along the axis (percent); at least two
+ridge = 1.0            # pulls the map towards the identity
+# Numerical option (optional):
+coarse_width = 1000    # width (pixels) of the raster the map is evaluated on
+```
+- Idea: the colours of one region in one patch lie close to a line (sand colour,
+  darker and brighter grains). The points at `levels` along the main axis of that
+  line (`AxisQuantiles`) follow any affine colour map exactly; their median over the
+  region's patches is the reference. Per patch, an affine map `c -> expm(Lambda) c + b`
+  moves the points of all regions in the patch onto their references (weighted least
+  squares, first order in Lambda). Lambda and b are interpolated between the patch
+  centres; the map is invertible everywhere (det = exp(tr Lambda) > 0). Notes of
+  `darsia.AxisIlluminationCorrection`.
+- `ridge`: pulls Lambda towards zero, relative to the spread of a patch's points.
+  With one region in a patch, its points lie on one line and fix the map only along
+  it; the ridge keeps the directions across unchanged. From a sweep on a real rig, 1
+  (default) reduced the patch-to-patch tilt of the segments most; 3 kept the point
+  misfit lowest.
+- `regions`: as above. Each region's reference is its median over its own patches,
+  so light that differs from one region to another (e.g. darker lower layers) stays
+  in the references and is not corrected; facies tie the layers of one sand together.
+- `patches`: coarser than for a gain per channel (the main axis needs more pixels than
+  a median). Patches without enough pixels of any region take the map of their
+  neighbours; beyond the outer patch centres the map continues linearly, so leave
+  shadows at the frame out of the fit (`rois`, `no_rois`).
+- Diagnostics in the rig figures folder: `axis_illumination_map.jpg` (size of
+  Lambda), `axis_illumination_corrected_baseline.jpg` (with the edge of the fitted
+  area) and `axis_illumination_segments.csv`: per region, the tilt (degrees) of its
+  segment over the patches and the misfit of its points (%), median and 90th
+  percentile, on the baseline before and after the correction.
+- Cost: applying it takes about 0.1 s per 35-Mpx image; the setup evaluates the map
+  on its raster once (a matrix exponential per raster cell, about 10 s at
+  `coarse_width = 1000`). Shown in the ff_bilbo development gallery (raw, per-channel
+  gain, axis alone, both).
+
 ## Restoration section
 The restoration acts on the signal, before the flash, and on the images of color
 modes. It is a list of steps, applied in the given order; a method may occur more
