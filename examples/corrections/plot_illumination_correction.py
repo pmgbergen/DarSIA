@@ -23,8 +23,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import darsia
+from darsia.corrections.color.axisilluminationcorrection import segment_report
 from darsia.signals.color.statistics import (
     AxialDistance,
+    AxisQuantiles,
     ChannelQuantiles,
     PatchwiseColorStatistics,
 )
@@ -39,6 +41,10 @@ above the sand and the colour checker."""
 SAME_SAND_POINTS = ((0.2, 0.5), (0.66, 0.6), (0.76, 0.05))
 """A point (fraction of height, width) in each of the three bright layers, which are
 the same sand: the top layer and the two middle ones on either side of the fault."""
+AXIS_PATCHES = (4, 6)
+"""Patches (rows, cols) of the axis correction: coarser than those of the gain."""
+MIXING = 0.06
+"""Share of red added to blue by the mixing light, from -6 % (left) to +6 % (right)."""
 
 
 def show_photo(ax, photo, title):
@@ -484,12 +490,158 @@ show_photo(axes[1], corrected.img, "colour statistics: layers kept")
 show_photo(axes[2], flattened.img, "one global mean: layers flattened")
 
 # %%
+# Mixing of the channels: the axis correction
+# -------------------------------------------
+# A gain per channel cannot undo a light that mixes the channels, e.g. a spectrum of
+# the light that changes over the rig, seen through the overlapping color bands of the
+# camera. Here the gradient above is joined by such a light: blue picks up red, 6 % of
+# it on the right and -6 % on the left. Within a patch this turns the color cloud of
+# every layer the same way, so the main color axes of the layers tilt across the rig.
+#
+# :class:`~darsia.AxisIlluminationCorrection` follows the gain (in the workflows:
+# ``[corrections.axis_illumination]``, applied after
+# ``[corrections.color_statistics_illumination]``). Per patch it takes points along the
+# main color axis of each layer
+# (:class:`~darsia.signals.color.statistics.AxisQuantiles`: 10, 50 and 90 % of the
+# positions along the axis), which follow any affine map of line-shaped colors, and
+# fits a small affine map :math:`c \mapsto \exp(\Lambda) c + b` that takes them to the
+# typical points of the layer. Fitted on the mixed photo after its gain, it should bring
+# the colors back to those of the baseline after its own gain (as above, up to a
+# constant per channel). Shown is the error in blue, the channel the mixing changes.
+
+x = 2 * cols - 1
+mixed = lit.img.copy()
+mixed[..., 2] += MIXING * x * mixed[..., 0]
+mixed = darsia.OpticalImage(mixed, color_space="RGB")
+
+
+def axis_correction_for(photo: darsia.Image):
+    """Axis correction fitted on a photo after its gain, and its statistics."""
+    statistics = PatchwiseColorStatistics(
+        AxisQuantiles(), patches=AXIS_PATCHES, min_pixels=500
+    )
+    axis = darsia.AxisIlluminationCorrection().setup(
+        photo, labels, statistics, mask=sand
+    )
+    return axis, statistics
+
+
+def color_error(photo: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """Relative error of a photo against a target, up to a constant per channel."""
+    ratio = photo / np.maximum(target, 1e-3)
+    return ratio / np.median(ratio[sand.img], axis=0) - 1
+
+
+axis_baseline, _ = axis_correction_for(corrected)
+target = axis_baseline(corrected).img
+mixed_gain = correction_for(mixed)(mixed)
+axis_mixed, axis_statistics = axis_correction_for(mixed_gain)
+mixed_axis = axis_mixed(mixed_gain)
+errors = {
+    "gain": color_error(mixed_gain.img, corrected.img),
+    "gain + axis": color_error(mixed_axis.img, target),
+}
+
+fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
+show_photo(axes[0], mixed.img, "baseline under gradient and mixing")
+for ax, (name, error) in zip(axes[1:], errors.items()):
+    im = ax.imshow(
+        np.where(sand.img, error[..., 2], np.nan),
+        cmap=plt.get_cmap("coolwarm").with_extremes(bad="0.8"),
+        vmin=-0.1,
+        vmax=0.1,
+    )
+    ax.set_title(f"error (blue), {name}; gray: not fitted", fontsize=10)
+    ax.set_axis_off()
+    fig.colorbar(im, ax=ax, shrink=0.9)
+for name, error in errors.items():
+    median, p95 = np.percentile(np.abs(error[sand.img][:, 2]), [50, 95])
+    print(
+        f"{name:12s} blue: error {100 * median:.1f} % (median), {100 * p95:.1f} % (95 %)"
+    )
+
+# %%
+# The axis correction removes about half of the large errors; the typical error was
+# small already. It recovers only part of the light: the map is fitted to first order,
+# and the typical points of each layer are its medians over the patches, which keep
+# light that goes with where the layer lies. The segment report measures what is left
+# per layer, from the statistics fitted before and after the correction: the tilt
+# (degrees) of the segment from the 10 % to the 90 % point against the typical segment,
+# and the misfit of the points (% of their norm), as medians over the patches of the
+# layer (in the workflows: ``axis_illumination_segments.csv`` in the rig figures).
+
+after = PatchwiseColorStatistics(
+    AxisQuantiles(), patches=AXIS_PATCHES, min_pixels=500
+).fit(mixed_axis, labels, mask=sand)
+report = segment_report(axis_statistics).merge(
+    segment_report(after), on=["region", "patches"], suffixes=("_before", "_after")
+)
+print(
+    report[
+        [
+            "region",
+            "patches",
+            "tilt_median_before",
+            "tilt_median_after",
+            "misfit_median_before",
+            "misfit_median_after",
+        ]
+    ]
+    .round(2)
+    .to_string(index=False)
+)
+
+# %%
+# The tilt and the misfit shrink for most layers. A layer with few pixels in its
+# patches weighs little in the maps of these patches, and can end slightly worse.
+#
+# The size of the log map, :math:`|\Lambda|`, shows where the correction acts. Fitted
+# on the baseline itself, it is what this rig shows after the gain, largest at the
+# borders, where the map is extrapolated. The difference of the maps fitted on the
+# mixed photo and on the baseline is the added mixing as the correction sees it: it
+# grows from the centre to the left and right, most in the corners (extrapolated).
+#
+# The map is fitted on the colors of the baseline, which are those of the sand and
+# spread over a narrow range in each patch; a tracer changes the colors much more. So
+# the map is extrapolated to tracer colors, and a map that changes from patch to patch
+# shows as ripples in them (seen in a live test with axis patches as fine as those of
+# the gain; four times coarser per direction cut the ripples to a third). Keep the axis
+# patches coarse, the frame and other materials out of the fitted area (``rois``,
+# ``no_rois``), and the ridge (``ridge``, default 1) between 1 and 3: a larger ridge
+# corrects less, and disturbs the tracer colors less. Outside the fitted area (gray
+# above: the water and the color checker) the map is extrapolated as well and need not
+# fit these materials. Baselines with more colors than those of the sand would pin the
+# map down for other colors.
+
+
+def log_map(axis: darsia.AxisIlluminationCorrection) -> np.ndarray:
+    """The log map (9 entries) on every pixel of the baseline grid, (9, H, W)."""
+    rows, cols = np.arange(baseline.img.shape[0]), np.arange(baseline.img.shape[1])
+    return np.stack([f(rows, cols) for f in axis.fields[:9]])
+
+
+log_baseline = log_map(axis_baseline)
+sizes = {
+    "|log map|, fitted on the baseline": np.linalg.norm(log_baseline, axis=0),
+    "|difference|, mixed photo - baseline": np.linalg.norm(
+        log_map(axis_mixed) - log_baseline, axis=0
+    ),
+}
+fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), layout="constrained")
+for ax, (name, size), vmax in zip(axes, sizes.items(), (0.2, 0.05)):
+    im = ax.imshow(size, cmap="viridis", vmin=0, vmax=vmax)
+    ax.set_title(name, fontsize=10)
+    ax.set_axis_off()
+    fig.colorbar(im, ax=ax, shrink=0.9)
+
+# %%
 # What this model assumes
 # -----------------------
 # * Each region (layer or facies) has one colour distribution, the same in every
 #   patch; a real colour trend inside a region is corrected away as if it were light.
 # * The light multiplies each colour channel on its own: brighter or dimmer, and
-#   possibly warmer or cooler, but without mixing the channels.
+#   possibly warmer or cooler, but without mixing the channels (a mixing is left to
+#   the axis correction, see above).
 # * The colours the fit knows are those of the baseline. That the gain is also right
 #   for other colours, such as a tracer, follows from the previous point, not from the
 #   data.

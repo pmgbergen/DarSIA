@@ -147,7 +147,9 @@ active = ["curvature", "drift", "patchwise_illumination", "resize", "type"]
 - **patchwise_illumination** — flattens uneven lighting across the rig using
   one or more baseline images. Alternatively, **color_statistics_illumination**
   derives the lighting from the median colour of each region per patch of the
-  baseline (at most one illumination correction).
+  baseline (at most one illumination correction). **axis_illumination** can
+  follow either, or stand alone: a small affine map per patch that undoes a light
+  mixing the color channels (see `[corrections.axis_illumination]`).
 - **resize** — downscales for speed (`scale = 0.25` here).
 - **type** — casts to a numeric dtype (`float32`) for downstream math.
 

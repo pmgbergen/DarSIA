@@ -295,7 +295,12 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
     hue) are extrapolated. A trend of the color axis within a material (e.g.
     sedimentation) is read as light. The tracer signal relative to each pixel's
     baseline color is affected only to second order (offsets cancel; a rotation by a
-    few degrees changes the length of a color difference by well under 1 %).
+    few degrees changes the length of a color difference by well under 1 %), as long
+    as the map is smooth: the baseline colors of a patch span a narrow range, much
+    shorter than a tracer's color change, so noise of the map from patch to patch
+    shows as ripples in the tracer colors (pt rig: axis patches as fine as those of
+    the per-channel correction; four times coarser per direction cut them to a third).
+    Keep the patches coarse and the ridge at 1 or above.
 
     """
 
