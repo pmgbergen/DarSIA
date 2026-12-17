@@ -9,6 +9,7 @@ import numpy as np
 from matplotlib.patches import Circle
 
 from .base import PAIRS, ColorStatistics, ParameterLayout, linear_score, percentiles
+from .joint import principal_axis
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -177,9 +178,7 @@ class AxialDistance(ScalarColorStatistics):
         relative = np.concatenate(
             [g - np.median(g, axis=0) for g in groups if len(g) > 0]
         )
-        _, _, vt = np.linalg.svd(relative - relative.mean(axis=0), full_matrices=False)
-        axis = vt[0]
-        return axis if axis.sum() >= 0 else -axis
+        return principal_axis(relative)
 
     def axis_point(self, params: np.ndarray, axis: np.ndarray, end: str) -> np.ndarray:
         r"""A point on the axis, read from fitted parameters.

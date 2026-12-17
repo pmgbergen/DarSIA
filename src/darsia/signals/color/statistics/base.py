@@ -171,10 +171,13 @@ class ColorStatistics(ABC):
       typical colour, scored in [0, 1] (image porosity). Euclidean distances follow
       only a grey light, :math:`D = \lambda I`; a coloured light stretches them
       unevenly and rotates a colour axis;
-    - *joint*: structures in 3-D colour space (a principal axis, histograms, colour
-      paths), coupling hue and brightness; they rotate under a coloured light.
+    - *joint* (`JointColorStatistics`): structures in 3-D colour space (a principal
+      axis, histograms, colour paths), coupling hue and brightness; they rotate under
+      a coloured light. Points along a group's own axis (`AxisQuantiles`) follow any
+      affine map of line-shaped colors exactly.
 
-    Statistics used to estimate a coloured light must therefore be marginal.
+    Statistics used to estimate a per-channel light must therefore be marginal; joint
+    ones can tell a light that also mixes the channels.
 
     **Median.** The scalar statistics centre a group at its marginal median
     :math:`m = (\operatorname{med}_i c_{i,r}, \operatorname{med}_i c_{i,g},

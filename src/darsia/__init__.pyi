@@ -86,6 +86,9 @@ from .corrections.color.patchwiseilluminationcorrection import (
     PatchwiseIlluminationCorrection as PatchwiseIlluminationCorrection,
 )
 from .corrections.color.referencecolors import AxisColors as AxisColors
+from .corrections.color.referencecolors import (
+    AxisQuantileColors as AxisQuantileColors,
+)
 from .corrections.color.referencecolors import MedianColors as MedianColors
 from .corrections.color.referencecolors import QuantileColors as QuantileColors
 from .corrections.color.referencecolors import ReferenceColors as ReferenceColors
