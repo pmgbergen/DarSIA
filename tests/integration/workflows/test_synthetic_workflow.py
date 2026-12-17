@@ -57,6 +57,7 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
         "illumination",
         "illumination_no_rois",
         "illumination_quantiles",
+        "illumination_axis",
     ],
 )
 def experiment(request, tmp_path_factory) -> SyntheticExperiment:
@@ -64,7 +65,8 @@ def experiment(request, tmp_path_factory) -> SyntheticExperiment:
     full image, or without (the physical size then comes from `[rig]` alone), or with
     uneven light and the illumination correction from colour statistics (with crop),
     also with a red block in the top sand left out of the fit by `no_rois`, or fitted
-    on the quantiles 10, 50 and 90 % of each layer, weighted by their sampling noise."""
+    on the quantiles 10, 50 and 90 % of each layer, weighted by their sampling noise, or
+    with a light that also mixes the channels and the axis-based correction after it."""
     keep = os.environ.get(KEEP)
     folder = (
         Path(keep) / request.param
@@ -77,6 +79,7 @@ def experiment(request, tmp_path_factory) -> SyntheticExperiment:
         illumination=request.param.startswith("illumination"),
         checker=request.param == "illumination_no_rois",
         quantiles=(10, 50, 90) if request.param == "illumination_quantiles" else None,
+        axis=request.param == "illumination_axis",
     )
 
 
@@ -207,6 +210,51 @@ def test_illumination_correction(experiment, results):
     sand = np.median(rig.baseline.img[(experiment.layers == 0) & clean], axis=0)
     seal = np.median(rig.baseline.img[(experiment.layers == 1) & clean], axis=0)
     assert sand / seal == pytest.approx(SAND / SEAL, rel=0.03)
+
+
+def test_axis_illumination_correction(experiment, results):
+    """A light that mixes the channels is removed by the axis-based correction.
+
+    Blue leaks into red, differently from left to right; the seal is bluer for its red
+    than the sand, so no gain per channel removes it: after the correction from colour
+    statistics alone, the red of the seal differs by about 11 % between the left and the
+    right quarter. After the axis-based correction (chained, fitted on the baseline as
+    the first leaves it), every layer is the same on both sides within 2 %, and the
+    points along the axis of each region vary less over the patches than before.
+    """
+    if experiment.mixing is None:
+        pytest.skip("No channel mixing.")
+    rig = Rig.load(results / "setup" / "rig")
+    assert [type(c) for c in rig.color_corrections] == [
+        darsia.ColorStatisticsIlluminationCorrection,
+        darsia.AxisIlluminationCorrection,
+    ]
+    width = experiment.layers.shape[1]
+    left = np.zeros(experiment.layers.shape, dtype=bool)
+    right = left.copy()
+    left[:, : width // 4] = True
+    right[:, -width // 4 :] = True
+    clean = ~experiment.grains
+
+    def mismatch(image: np.ndarray, layer: int) -> np.ndarray:
+        """Left over right median colour of a layer, minus 1, per channel."""
+        mask = (experiment.layers == layer) & clean
+        return (
+            np.median(image[mask & left], axis=0)
+            / np.median(image[mask & right], axis=0)
+            - 1
+        )
+
+    gain_only = rig.color_corrections[0](rig.shape_corrected_baseline).img
+    assert np.abs(mismatch(gain_only, 1)).max() > 0.05, "mixing removed by the gain"
+    for layer in (0, 1, 2):
+        assert np.abs(mismatch(rig.baseline.img, layer)).max() < 0.02, f"layer {layer}"
+    segments = pd.read_csv(
+        results / "setup" / "rig" / "figures" / "axis_illumination_segments.csv"
+    )
+    for region, rows in segments.groupby("region"):
+        misfit = rows.set_index("baseline")["misfit_median"]
+        assert misfit["after"] < misfit["before"], f"region {region}"
 
 
 def test_image_porosity(experiment, results):
