@@ -61,11 +61,11 @@ class ChannelQuantiles(MarginalColorStatistics):
     :math:`q_\alpha = (P_\alpha c_r, P_\alpha c_g, P_\alpha c_b)`, the
     :math:`\alpha`-percentiles of the channels, named ``q<level>_r``, ``q<level>_g``,
     ``q<level>_b`` (e.g. ``q10_r``): one color field ``q<level>`` per level in
-    `layout`. The level 50 is the marginal median. Levels away from 50 describe darker
-    or brighter colors of the group (e.g. its grains); the levels together sample the
-    quantile function of each channel, a coarse histogram. `color` reads the color of
-    one level. Levels whose names coincide (e.g. 33.33333 and 33.333334, both
-    ``q33.3333``) are rejected.
+    `layout`. The level 50 is the marginal median, read by `median` as for the other
+    families. Levels away from 50 describe darker or brighter colors of the group
+    (e.g. its grains); the levels together sample the quantile function of each
+    channel, a coarse histogram. `color` reads the color of one level. Levels whose
+    names coincide (e.g. 33.33333 and 33.333334, both ``q33.3333``) are rejected.
 
     """
 
@@ -113,6 +113,27 @@ class ChannelQuantiles(MarginalColorStatistics):
                 "its levels."
             )
         return self.layout.get(params, quantile_name(level))
+
+    def median(self, params: np.ndarray) -> np.ndarray:
+        """The median color, the level 50, read from fitted parameters.
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters (P, ...), e.g. one group (P,) or a grid of patches (P, R, C).
+
+        Returns
+        -------
+        np.ndarray
+            Colors (3, ...): the channels r, g, b of the median (a view of `params`).
+
+        Raises
+        ------
+        ValueError
+            If 50 is not one of `levels`.
+
+        """
+        return self.color(params, 50)
 
     def fit(self, colors: np.ndarray, shared: np.ndarray) -> np.ndarray:
         """Per-channel quantiles of one group of colours.

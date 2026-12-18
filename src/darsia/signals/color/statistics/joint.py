@@ -69,7 +69,9 @@ class AxisQuantiles(JointColorStatistics):
     positions :math:`t_i = (c_i - m) \cdot a` along the axis. `point` returns
     :math:`x_\alpha = m + s_\alpha a`: with levels 10, 50, 90 the start, middle and
     end of the segment the colors spread along, the joint counterpart of
-    `ChannelQuantiles`.
+    `ChannelQuantiles`. `median` reads :math:`m`; the middle of the segment,
+    ``point(params, 50)``, is the median of the positions along the axis, a different
+    color for a skewed group.
 
     **Segment matching.** For colors on a line, :math:`c = m + t a`, an affine map
     :math:`c \mapsto M c + b` gives the line :math:`(M m + b) + t\, M a`, whose

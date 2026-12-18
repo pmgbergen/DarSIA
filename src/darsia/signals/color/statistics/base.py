@@ -179,10 +179,12 @@ class ColorStatistics(ABC):
     Statistics used to estimate a per-channel light must therefore be marginal; joint
     ones can tell a light that also mixes the channels.
 
-    **Median.** The scalar statistics centre a group at its marginal median
+    **Median.** Every family centres a group at its marginal median
     :math:`m = (\operatorname{med}_i c_{i,r}, \operatorname{med}_i c_{i,g},
     \operatorname{med}_i c_{i,b})`: three 1-D medians, robust against outliers, but for
-    a group of two colour populations possibly the colour of neither.
+    a group of two colour populations possibly the colour of neither. It follows a
+    per-channel light exactly in every family. `median` reads it: the color field
+    ``median`` of the scalar and joint statistics, the level 50 of `ChannelQuantiles`.
 
     **Channel quantiles.** Per-channel quantiles :math:`q_\alpha = (P_\alpha c_r,
     P_\alpha c_g, P_\alpha c_b)`, three per level :math:`\alpha`, are the parameters of
@@ -204,6 +206,27 @@ class ColorStatistics(ABC):
     def num_parameters(self) -> int:
         """Number of parameters of one group."""
         return self.layout.size
+
+    def median(self, params: np.ndarray) -> np.ndarray:
+        """The median color, the centre of a group, read from fitted parameters.
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters (P, ...), e.g. one group (P,) or a grid of patches (P, R, C).
+
+        Returns
+        -------
+        np.ndarray
+            Colors (3, ...): the channels r, g, b of the median (a view of `params`).
+
+        Raises
+        ------
+        ValueError
+            If the statistic does not store the median (no color field ``median``).
+
+        """
+        return self.layout.get(params, "median")
 
     def fit_shared(self, groups: list[np.ndarray]) -> np.ndarray:
         """Shared parameters of several groups of colours (default: none).

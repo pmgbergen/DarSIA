@@ -29,22 +29,6 @@ class ScalarColorStatistics(ColorStatistics):
 
     """
 
-    def median(self, params: np.ndarray) -> np.ndarray:
-        """The median colour, read from fitted parameters.
-
-        Parameters
-        ----------
-        params : np.ndarray
-            Parameters (P, ...), e.g. one group (P,) or a grid of patches (P, R, C).
-
-        Returns
-        -------
-        np.ndarray
-            Colours (3, ...): the channels r, g, b of the median (a view of `params`).
-
-        """
-        return self.layout.get(params, "median")
-
     @abstractmethod
     def evaluate(
         self, colors: np.ndarray, params: np.ndarray, shared: np.ndarray

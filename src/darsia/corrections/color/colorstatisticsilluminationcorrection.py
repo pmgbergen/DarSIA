@@ -402,7 +402,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     **Reference colours.** The reference colours of a region are discrete points of its
     colour distribution: per-channel quantiles (`QuantileColors`, the default, with the
-    median as level 50), the median of a scalar statistic (`MedianColors`), points on
+    median as level 50), the median of any statistic (`MedianColors`), points on
     its main colour axis (`AxisColors`). Above, :math:`k` runs over the regions with
     their medians. With `references`, each further
     point is one more row :math:`k` with its own colour :math:`a_k` and the same light,
