@@ -1091,7 +1091,7 @@ class Rig:
             fitted,
             ids=config.labels,
             references=references,
-            ridge=config.ridge,
+            damping=config.damping,
             coarse_width=config.coarse_width,
             mask=mask,
         )

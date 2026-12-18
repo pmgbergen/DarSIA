@@ -259,7 +259,7 @@ no_rois = []           # [[roi]] keys never to fit on
 patches = [10, 20]
 min_pixels = 2000
 levels = [10, 50, 90]  # points along the axis (percent); at least two
-ridge = 1.0            # pulls the map towards the identity
+damping = 1.0          # larger: smoother and weaker
 # Numerical option (optional):
 coarse_width = 1000    # width (pixels) of the raster the map is evaluated on
 ```
@@ -271,11 +271,10 @@ coarse_width = 1000    # width (pixels) of the raster the map is evaluated on
   squares, first order in Lambda). Lambda and b are interpolated between the patch
   centres; the map is invertible everywhere (det = exp(tr Lambda) > 0). Notes of
   `darsia.AxisIlluminationCorrection`.
-- `ridge`: pulls Lambda towards zero, relative to the spread of a patch's points.
-  With one region in a patch, its points lie on one line and fix the map only along
-  it; the ridge keeps the directions across unchanged. From a sweep on a real rig, 1
-  (default) reduced the patch-to-patch tilt of the segments most; 3 kept the point
-  misfit lowest.
+- `damping`: pulls Lambda towards zero (a ridge penalty), relative to the spread of a
+  patch's points. With one region in a patch, its points lie on one line and fix the
+  map only along it; the damping keeps the directions across unchanged. Larger:
+  smoother and weaker; raise it (up to about 3) if tracer colours ripple.
 - `regions`: as above. Each region's reference is its median over its own patches,
   so light that differs from one region to another (e.g. darker lower layers) stays
   in the references and is not corrected; facies tie the layers of one sand together.

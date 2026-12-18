@@ -146,7 +146,7 @@ labels = [1, 2]
 patches = [10, 20]     # coarser than for the gain per channel
 min_pixels = 2000
 levels = [10, 50, 90]  # points along the axis
-ridge = 1.0            # larger: weaker and smoother
+damping = 1.0          # larger: weaker and smoother
 ```
 
 **`[corrections.resize]`** — downscale for speed:
