@@ -2,18 +2,34 @@
 Image porosity: which pixels show the pore space
 ================================================
 
-A photo of a sand-packed rig shows the colour of the pore space, which a pH indicator
-changes when CO2 dissolves, but also sand grains of other colours, reflections, and
+A photo of a sand-packed rig shows the color of the pore space, which a pH indicator
+changes when CO2 dissolves, but also sand grains of other colors, reflections, and
 pixels at layer boundaries that mix two sands. The *image porosity* marks each pixel of
-the baseline image between 1 (the typical colour of its layer: pore space) and 0 (a
-grain, a reflection, a mixed pixel). Under linear colour mixing, a value is roughly one
-minus the fraction of the pixel covered by grains.
+the baseline image between 1 (the typical color of its layer: pore space) and 0 (a
+grain, a reflection, a mixed pixel). Under linear color mixing, a value is roughly one
+minus the fraction of the pixel covered by grains. It is not the physical porosity of
+the sands.
 
-The workflows use it, when asked to, as a mask for the colour calibration and the legacy
-illumination correction (``[corrections.illumination]``), and as a mask or weight for
-the restoration. It is configured in the
-``[image_porosity]`` section and computed by the setup step "Image porosity". This
-example walks through its options on the baseline of the example images.
+In the workflows it is configured in the ``[image_porosity]`` section and computed by
+the setup step "Image porosity" (GUI: Setup > Image porosity; command line:
+``user_interface_setup --image-porosity``, also run by ``--all`` after the rig). The
+step uses the baseline of the rig after its color corrections, and its labels; after a
+new rig setup, run it again. It stores the map in
+``<results>/setup/image_porosity/<method>/``, with two figures to check:
+``figures/image_porosity.jpg`` and ``figures/boolean_porosity.jpg``. The default
+``method = "none"`` detects nothing: the map is 1 except at the layer boundaries.
+
+Each workflow decides whether it uses the map:
+
+* the restoration: ``volume_average`` averages weighted by it (``mask``, default
+  ``"image_porosity"``), ``[restoration] ignore`` leaves out pixels, and the TVD
+  ``weight`` can follow it;
+* the color calibration, ``[calibration.color] mask = "boolean_porosity"``: calibrate on
+  the porous pixels only;
+* the legacy illumination correction, ``[corrections.illumination] mask``.
+
+This example walks through the options on the baseline of the example images; each
+section names its keys, and "Settings at a glance" at the end sums them up.
 """
 
 from pathlib import Path
@@ -98,6 +114,8 @@ def show_maps(maps: dict, close_up: bool = False, rows: int = 1) -> None:
 # averaged with their surroundings. The close-ups are computed at full resolution, as
 # the workflows do. The layers come from the gradient-based segmentation (see
 # :ref:`examples_segmentation`); in the workflows they are the ``labels`` of the rig.
+# The maps are computed on the photo as taken; for the color-corrected baseline of the
+# workflows, see "Patches and the light".
 
 image = darsia.imread(Path("..") / "images" / "baseline.jpg", dim=2)
 image = image.subregion((slice(0, None), slice(55, 3140)))
@@ -135,9 +153,12 @@ detail = (slice(1433, 1700), slice(1500, 1967))
 # %%
 # No detection: the boundary band only
 # ------------------------------------
-# With ``method = "none"`` every pixel counts as porous, except the ``boundary_band``:
-# pixels within that many pixels of a layer boundary, on both sides, mix the colours
-# of two sands and represent neither. The band applies with every method.
+# With ``method = "none"``, the default, every pixel counts as porous, except the
+# ``boundary_band``: pixels within that many pixels (default 5) of a layer boundary, on
+# both sides, mix the colors of two sands and represent neither. The band applies with
+# every method; ``boundary_band = 0`` switches it off. It counts pixels of the image
+# the step works on: here those of the reduced copy, so it looks wider than on the
+# full baseline.
 
 no_detection = porosity({"method": "none", "boundary_band": 5})
 outside_band = no_detection > 0
@@ -151,24 +172,27 @@ show_maps(
 )
 
 # %%
-# Colour statistics: axial and isotropic distance
-# -----------------------------------------------
-# ``method = "color_statistics"`` compares each pixel with the colour distribution of
-# its layer *at its location*. Per layer, the typical (median) colour and the spread
-# around it are measured. A pixel closer to the typical colour than the
-# ``noise_percentile`` of the distances counts as typical (1), one farther than the
-# ``key_percentile`` as not (0), linear in between.
+# Color statistics: axial and isotropic distance
+# ----------------------------------------------
+# ``method = "color_statistics"`` compares each pixel with the color distribution of
+# its layer *at its location*; its options are in ``[image_porosity.color_statistics]``.
+# Per layer, the typical (median) color and the spread around it are measured. A pixel
+# closer to the typical color than the ``noise_percentile`` of the distances counts as
+# typical (1), one farther than the ``key_percentile`` as not (0), linear in between.
 #
-# * ``statistic = "axial"`` measures the distance along the main colour axis of the
-#   layer, darker (``dark``) or brighter (``bright``), and off it (``side``: another
-#   hue), each against its own percentiles. The three kinds of grains are judged on
-#   their own scales, and each term can be switched off (``dark``, ``bright``,
-#   ``side``).
+# * ``statistic = "axial"`` (default) measures the distance along the main color axis
+#   of the layer, darker or brighter, and off it (another hue), each against its own
+#   percentiles. The three kinds of grains are judged on their own scales, and each
+#   term can be switched off: ``dark``, ``bright``, ``side`` (default ``true``).
 # * ``statistic = "isotropic"`` measures the distance in any direction: one scale for all
 #   deviations.
 #
-# On this image both find the same grains; axial scores more pixels below 1, mostly
-# faint ones (printed: the share of the pixels outside the boundary band).
+# This page uses ``patches = [6, 10]``: on the reduced copy about 8 000 pixels per
+# patch, against about 14 000 for the default ``[20, 20]`` on the full baseline. With
+# ``min_cover = 0.06`` a layer needs about 500 pixels of a patch for its own fit (see
+# "Patches and the light"). On this image both statistics find the same grains; axial
+# scores more pixels below 1, mostly faint ones (printed: the share of the pixels
+# outside the boundary band).
 
 statistics = {"patches": [6, 10], "min_cover": 0.06}
 axial = porosity({"method": "color_statistics", "color_statistics": statistics})
@@ -200,7 +224,8 @@ show_maps({"axial": axial_full, "isotropic": isotropic_full}, close_up=True)
 # %%
 # What counts as typical: the percentiles
 # ---------------------------------------
-# The percentiles are in percent (0-100) of the distances in each patch and layer.
+# ``noise_percentile`` (default 90) and ``key_percentile`` (default 99.5) are in percent
+# (0-100) of the distances in each patch and layer.
 # They are relative: the image porosity marks the least typical pixels of each patch
 # and layer, not the pixels beyond a fixed color difference. So a share of every patch
 # scores below 1, grains or not; the map says which pixels of a patch are least
@@ -247,8 +272,11 @@ show_maps(
 # ---------------------
 # The light is not uniform over a rig. The statistics are therefore fitted per patch
 # and layer, ``patches = [rows, cols]``, and interpolated smoothly over the image, so
-# the typical color and the spread around it follow the light. The fitted typical
-# brightness of the largest layer shows the trend.
+# the typical color and the spread around it follow the light. A layer that covers less
+# than ``min_cover`` (default 0.02) of a patch takes the values of the neighboring
+# patches there. ``smoothing`` (default 0, in patches) evens out noisy patches, but
+# flattens the trends towards the image borders. The fitted typical brightness of the
+# largest layer shows the trend.
 
 fitted = build_color_statistics(
     ImagePorosityConfig()
@@ -394,7 +422,7 @@ for name, values in maps.items():
 # section), or one ``global`` region for the whole image. Facies give more pixels per
 # patch and the same result as long as the grouped labels are the same sand. With one
 # global region all sands are compared with each other, and layers of a less common
-# colour drop out as a whole.
+# color drop out as a whole.
 
 global_region = darsia.zeros_like(labels, dtype=np.uint8)
 options = {"method": "color_statistics", "color_statistics": statistics}
@@ -408,9 +436,9 @@ show_maps(
 # %%
 # The legacy k-means method
 # -------------------------
-# ``method = "kmeans"`` clusters the colours per patch and layer and interpolates
-# between the dominant colour (1) and an outlier colour (0). It is kept for comparison:
-# it is slower, and its patches show as a patchwork.
+# ``method = "kmeans"`` (options in ``[image_porosity.kmeans]``) clusters the colors per
+# patch and layer and interpolates between the dominant color (1) and an outlier color
+# (0). It is kept for comparison: it is slower, and its patches show as a patchwork.
 
 show_maps(
     {
@@ -424,10 +452,11 @@ show_maps(
 # %%
 # Cutoff and the boolean porosity
 # -------------------------------
-# Values below ``cutoff`` are set to 0. The *boolean porosity*, the image porosity
-# above ``tol``, is what the colour calibration and the legacy illumination correction
-# (``[corrections.illumination]``) use with ``mask = "boolean_porosity"``. ``tol``
-# applies when the stored porosity is read, so it changes without a new setup.
+# Values below ``cutoff`` (default 0.3) are set to 0. The *boolean porosity*, the image
+# porosity above ``tol`` (default 0.9), is what a workflow uses where it is given
+# ``"boolean_porosity"`` (see the top of the page); the setup step shows it in
+# ``figures/boolean_porosity.jpg``. ``tol`` applies when the stored porosity is read,
+# so it changes without running the step again; every other key needs the step again.
 
 config = ImagePorosityConfig()._load_dict({**options, "tol": 0.9})
 boolean = boolean_image_porosity(
@@ -442,15 +471,14 @@ axes[1].set_title(
 axes[1].set_axis_off()
 
 # %%
-# A configuration to start from
-# -----------------------------
-# Colour statistics with the axial distance, per label, are the recommended start. The
-# setup step "Image porosity" (GUI: Setup > Image porosity) computes and stores the map:
+# Settings at a glance
+# --------------------
+# A start for a rig: color statistics with the axial distance, per label.
 #
 # .. code-block:: toml
 #
 #     [image_porosity]
-#     method = "color_statistics"
+#     method = "color_statistics"   # default "none": no detection
 #     regions = "labels"
 #     tol = 0.9
 #     cutoff = 0.3
@@ -461,5 +489,26 @@ axes[1].set_axis_off()
 #     patches = [20, 20]
 #     noise_percentile = 90
 #     key_percentile = 99.5
+#
+# * ``method = "color_statistics"``: the default ``"none"`` only sets the boundary
+#   band; ``"kmeans"`` is legacy. See "No detection" and "The legacy k-means method".
+# * ``statistic``: ``"axial"`` judges dark, bright and off-hue grains on their own
+#   scales; ``"isotropic"`` marks fewer faint pixels. See "Color statistics".
+# * ``noise_percentile``, ``key_percentile``: relative to each patch; lower values mark
+#   more pixels in every patch, grains or not. See "What counts as typical".
+# * ``patches``, ``min_cover``: enough patches to follow the light, enough pixels of
+#   each layer per patch for the percentiles. One patch (``[1, 1]``) is too few, also
+#   after the illumination correction. See "Patches and the light".
+# * ``regions = "labels"``; ``"facies"`` gives more pixels per patch where the layers of
+#   one sand look alike; ``"global"`` drops layers of a less common color. See
+#   "Regions".
+# * ``boundary_band``: the width of the mixed pixels at layer boundaries, in pixels of
+#   the baseline. See "No detection".
+# * ``cutoff``, ``tol``: see "Cutoff and the boolean porosity".
+# * Check ``figures/image_porosity.jpg``: grains and reflections dark, sand bright, no
+#   patchwork, no layer dark as a whole. Check ``figures/boolean_porosity.jpg`` for the
+#   porous pixels.
+# * Run the step again after changing any key but ``tol``, and after a new rig setup
+#   (e.g. changed color corrections).
 
 # sphinx_gallery_thumbnail_number = 4

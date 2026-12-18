@@ -78,8 +78,9 @@ of their facies (1) and pixels that do not (0): grains, dark spots, reflections,
 pixels near label boundaries, which mix the colours of two facies. It is not the
 physical porosity of the facies properties. The setup step "Image porosity" (GUI:
 Setup > Image porosity; CLI: `user_interface_setup --image-porosity`, also run by
-`--all` after the rig) computes it from the rig's baseline and labels and stores it in
-`<results>/setup/image_porosity/<method>/`, with `metadata.json` and figures.
+`--all` after the rig) computes it from the rig's color-corrected baseline and labels
+and stores it in `<results>/setup/image_porosity/<method>/`, with `metadata.json` and
+figures.
 `[image_porosity]` only says how it is computed:
 ```toml
 [image_porosity]
