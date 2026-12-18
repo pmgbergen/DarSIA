@@ -25,7 +25,11 @@ from darsia.signals.color.statistics.patchwise import (
     _SmoothField,
 )
 
-from .colorstatisticsilluminationcorrection import COARSE_WIDTH, _linear_weights
+from .colorstatisticsilluminationcorrection import (
+    MAP_RESOLUTION,
+    _linear_weights,
+    _raster,
+)
 from .referencecolors import AxisQuantileColors, ReferenceColors
 
 try:
@@ -246,8 +250,8 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
     and the offset are interpolated smoothly (as the statistics).
 
     Correction (`correct_array`): per pixel :math:`c \mapsto M c + b`, with :math:`M`
-    and :math:`b` upsampled bilinearly from a raster of about `coarse_width` columns,
-    evaluated once.
+    and :math:`b` upsampled bilinearly from a raster at `map_resolution` of the image
+    resolution, evaluated once.
 
     Notes
     -----
@@ -316,8 +320,8 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
         """Log map (9: row-major 3 x 3) and offset (3) at the patch centres (12, R, C)."""
         self.shape: tuple[int, int] | None = None
         """Shape (rows, cols) of the images the correction was set up for."""
-        self.coarse_width: int = COARSE_WIDTH
-        """Approximate width of the raster the map is evaluated on (see `coarse`)."""
+        self.map_resolution: float = MAP_RESOLUTION
+        """Resolution of the raster the map is evaluated on (see `coarse`)."""
         self._fields: list[_SmoothField] | None = None
         self._coarse: np.ndarray | None = None
 
@@ -329,7 +333,7 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
         ids: list[int] | None = None,
         references: Sequence[ReferenceColors] = (AxisQuantileColors(),),
         damping: float = DAMPING,
-        coarse_width: int = COARSE_WIDTH,
+        map_resolution: float = MAP_RESOLUTION,
         mask: darsia.Image | None = None,
     ) -> AxisIlluminationCorrection:
         """Fit the affine map per patch on a baseline.
@@ -351,8 +355,9 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
         damping : float
             Damping of the linear part, relative to the spread of a patch's points
             (`fit_affine_residual`).
-        coarse_width : int
-            Approximate width of the raster the map is evaluated on.
+        map_resolution : float
+            Resolution of the raster the map is evaluated on, as a fraction of the image
+            resolution, in (0, 1].
         mask : darsia.Image, optional
             Boolean, on the grid of the baseline: the pixels to fit on (default: all).
 
@@ -362,8 +367,8 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
             Self.
 
         """
-        if not coarse_width > 0:
-            raise ValueError(f"coarse_width must be positive, got {coarse_width}.")
+        if not 0 < map_resolution <= 1:
+            raise ValueError(f"map_resolution must be in (0, 1], got {map_resolution}.")
         with darsia.timed("axis illumination: colour statistics fit"):
             statistics.fit(baseline, regions, mask=mask)
         with darsia.timed("axis illumination: map per patch"):
@@ -399,7 +404,7 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
         self.rows = np.asarray(statistics.rows, dtype=float)
         self.cols = np.asarray(statistics.cols, dtype=float)
         self.shape = tuple(int(n) for n in baseline.img.shape[:2])
-        self.coarse_width = int(coarse_width)
+        self.map_resolution = float(map_resolution)
         self._fields = None
         self._coarse = None
         norms = np.linalg.norm(grid[:9], axis=0)
@@ -426,19 +431,13 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
 
     @property
     def coarse(self) -> np.ndarray:
-        """Map ``[M | b]`` on a raster of about `coarse_width` columns, (Hc, Wc, 3, 4).
+        """Map ``[M | b]`` on a raster at `map_resolution`, (Hc, Wc, 3, 4).
 
         float32; the raster cells are centred as in `cv2.resize` (see
         :attr:`~darsia.ColorStatisticsIlluminationCorrection.coarse`).
         """
         if self._coarse is None:
-            height, width = self.shape
-            step = max(1, width // self.coarse_width)
-            size = (max(1, round(height / step)), max(1, round(width / step)))
-            rows, cols = (
-                (np.arange(n) + 0.5) * (full / n) - 0.5
-                for n, full in zip(size, self.shape)
-            )
+            rows, cols = _raster(self.shape, self.map_resolution)
             self._coarse = self.affine(rows, cols).astype(np.float32)
         return self._coarse
 
@@ -511,7 +510,7 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
             cols=self.cols,
             grid=self.grid,
             shape=np.array(self.shape),
-            coarse_width=np.array(self.coarse_width),
+            map_resolution=np.array(self.map_resolution),
         )
         logger.info(f"Axis illumination correction saved to {path}.")
 
@@ -529,6 +528,6 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
         self.cols = data["cols"]
         self.grid = data["grid"]
         self.shape = tuple(int(n) for n in data["shape"])
-        self.coarse_width = int(data["coarse_width"])
+        self.map_resolution = float(data["map_resolution"])
         self._fields = None
         self._coarse = None

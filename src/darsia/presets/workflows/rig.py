@@ -982,7 +982,7 @@ class Rig:
                 ),
             ),
             min_median=config.min_median,
-            coarse_width=config.coarse_width,
+            map_resolution=config.map_resolution,
             mask=mask,
         )
         del regions
@@ -1092,7 +1092,7 @@ class Rig:
             ids=config.labels,
             references=references,
             damping=config.damping,
-            coarse_width=config.coarse_width,
+            map_resolution=config.map_resolution,
             mask=mask,
         )
 
