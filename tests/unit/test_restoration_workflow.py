@@ -147,6 +147,45 @@ def test_build_restoration_volume_averaging_with_default_rev_size():
     assert isinstance(restoration.models[0], darsia.VolumeAveraging)
 
 
+@pytest.mark.parametrize(
+    "weight, ignore",
+    [("image_porosity", []), ("boolean_porosity", []), (0.1, ["boolean_porosity"])],
+    ids=["image porosity", "boolean porosity", "ignore mask"],
+)
+def test_build_restoration_runs_heterogeneous_tvd(weight, ignore):
+    """Regression test: the routes to 'heterogeneous bregman' run the real TVD with the
+    configured regularization (it also reached the solver as an unknown keyword)."""
+    boolean_porosity = np.ones((8, 8), dtype=bool)
+    boolean_porosity[2:4, 3:6] = False
+    image_porosity = np.where(boolean_porosity, 0.8, 0.1)
+    options = TVDConfig(weight=weight, regularization=0.1, max_num_iter=5)
+    restoration = _build(
+        _config(
+            RestorationStepConfig(method="tvd", tvd_options=options), ignore=ignore
+        ),
+        _rig(
+            shape=(8, 8),
+            image_porosity=image_porosity,
+            boolean_porosity=boolean_porosity,
+        ),
+    )
+    signal = np.random.default_rng(2).random((8, 8))
+
+    restored = restoration(signal)
+
+    tvd = restoration.models[0]
+    assert tvd.method == "heterogeneous bregman"
+    expected = darsia.split_bregman_tvd(
+        signal,
+        mu=tvd.weight,
+        omega=options.omega,
+        ell=0.1,
+        max_num_iter=5,
+        eps=options.eps,
+    )
+    np.testing.assert_allclose(restored, expected)
+
+
 @pytest.mark.parametrize("active", [[], [False, False]])
 def test_build_restoration_without_active_steps_is_none(active):
     steps = [_resize(0.5) for _ in active]
