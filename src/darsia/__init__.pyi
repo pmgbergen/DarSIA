@@ -48,6 +48,9 @@ from .assistants.rotation_correction_assistant import (
 )
 from .assistants.subregion_assistant import SubregionAssistant as SubregionAssistant
 from .corrections.basecorrection import BaseCorrection as BaseCorrection
+from .corrections.color.axisilluminationcorrection import (
+    AxisIlluminationCorrection as AxisIlluminationCorrection,
+)
 from .corrections.color.colorbalance import AdaptiveBalance as AdaptiveBalance
 from .corrections.color.colorbalance import AffineBalance as AffineBalance
 from .corrections.color.colorbalance import BaseBalance as BaseBalance
@@ -66,9 +69,6 @@ from .corrections.color.colorcorrection import (
 )
 from .corrections.color.colorcorrection import ColorCorrection as ColorCorrection
 from .corrections.color.colorcorrection import CustomColorChecker as CustomColorChecker
-from .corrections.color.axisilluminationcorrection import (
-    AxisIlluminationCorrection as AxisIlluminationCorrection,
-)
 from .corrections.color.colorstatisticsilluminationcorrection import (
     ColorStatisticsIlluminationCorrection as ColorStatisticsIlluminationCorrection,
 )
@@ -89,9 +89,7 @@ from .corrections.color.patchwiseilluminationcorrection import (
     PatchwiseIlluminationCorrection as PatchwiseIlluminationCorrection,
 )
 from .corrections.color.referencecolors import AxisColors as AxisColors
-from .corrections.color.referencecolors import (
-    AxisQuantileColors as AxisQuantileColors,
-)
+from .corrections.color.referencecolors import AxisQuantileColors as AxisQuantileColors
 from .corrections.color.referencecolors import MedianColors as MedianColors
 from .corrections.color.referencecolors import QuantileColors as QuantileColors
 from .corrections.color.referencecolors import ReferenceColors as ReferenceColors
