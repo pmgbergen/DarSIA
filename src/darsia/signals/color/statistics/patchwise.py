@@ -596,8 +596,11 @@ class PatchwiseColorStatistics:
             ax.hist(colors[:, c], bins=bins, color="0.6")
             ax.set_xlabel("rgb"[c])
             ax.set_ylabel("pixels")
-        if isinstance(self.model, ScalarColorStatistics):
+        try:
             median = self.model.median(params)
+        except ValueError:  # no median stored, e.g. ChannelQuantiles without level 50
+            median = None
+        if median is not None:
             for n, (ax, (a, b)) in enumerate(zip(pairs, PAIRS)):
                 ax.plot(
                     median[a],

@@ -6,8 +6,8 @@ reference colour is a discrete point of it: a statistic that follows the light,
 regions; each reference colour gets its own colour ``rho_k`` and is compared only with
 itself across patches. The variants describe the distribution at increasing resolution:
 
-* `MedianColors`: one point, the centre (the median of a scalar statistic, e.g.
-  `AxialDistance`; with `ChannelQuantiles` the level 50 of `QuantileColors`);
+* `MedianColors`: one point, the centre (the median, which every statistic stores;
+  with `ChannelQuantiles` the level 50 of `QuantileColors`);
 * `QuantileColors`: per-channel quantiles (`ChannelQuantiles`), the spread in each
   channel;
 * `AxisColors`: points on the main colour axis, on its dark and bright side, typical
@@ -53,7 +53,7 @@ from darsia.signals.color.statistics.marginal import (
     quantile_name,
 )
 from darsia.signals.color.statistics.patchwise import PatchwiseColorStatistics
-from darsia.signals.color.statistics.scalar import AxialDistance, ScalarColorStatistics
+from darsia.signals.color.statistics.scalar import AxialDistance
 
 
 class ReferenceColors(ABC):
@@ -129,11 +129,9 @@ def normal_quantile_weight(level: float) -> float:
 
 
 class MedianColors(ReferenceColors):
-    """The median colour of the region, from a scalar statistic.
+    """The median color of the region (`ColorStatistics.median`), for any statistic.
 
-    The median is the centre of the scalar statistics (`AxialDistance`,
-    `IsotropicDistance`), read by `ScalarColorStatistics.median`. For `ChannelQuantiles`
-    use ``QuantileColors((50,))``, the same colour.
+    Do not combine it with ``QuantileColors((50,))``, the same point.
 
     """
 
@@ -156,16 +154,11 @@ class MedianColors(ReferenceColors):
 
         Raises
         ------
-        TypeError
-            If the statistic is not a `ScalarColorStatistics`.
+        ValueError
+            If the statistic does not store the median (`ChannelQuantiles` without
+            the level 50).
 
         """
-        if not isinstance(statistics.model, ScalarColorStatistics):
-            raise TypeError(
-                f"MedianColors needs a scalar statistic, got "
-                f"{type(statistics.model).__name__}; use QuantileColors((50,)) with "
-                "ChannelQuantiles."
-            )
         return {"median": statistics.model.median(statistics.grids[k])}
 
 
