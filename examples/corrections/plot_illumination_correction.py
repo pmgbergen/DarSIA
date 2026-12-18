@@ -13,8 +13,11 @@ contain two layers tie their colours together, so the light is found across laye
 boundaries, not only within layers. The inverse light, one smooth gain per colour
 channel, multiplies every image.
 :class:`~darsia.ColorStatisticsIlluminationCorrection` does this; in the workflows it
-is ``[corrections.color_statistics_illumination]``. This page shows what it does; the
-model, the fit and its assumptions are written out in the Notes of the class.
+is ``[corrections.color_statistics_illumination]``. As each layer keeps its own color,
+the contrast between dark and bright layers survives, unlike with a correction towards
+one mean color of the whole image (:class:`~darsia.PatchwiseIlluminationCorrection`).
+This page shows what it does; the model, the fit and its assumptions are written out
+in the Notes of the class.
 """
 
 from pathlib import Path
@@ -363,7 +366,8 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
 # The fit with the quantiles reports a mismatch per reference colour (in percent, here
 # blue, the darkest channel). The dark quantiles fit worst, most in the thick layers:
 # the points of a distribution do not quite agree about the light, and the fit splits
-# the difference. Why, is the subject of the next section.
+# the difference: here the distributions of the thick layers are wider in darker
+# patches, and a gain moves a distribution but cannot change its shape.
 
 table = correction_for(baseline, references=REFERENCES["quantiles 10, 50, 90"])
 table = table.region_table()
@@ -391,103 +395,6 @@ for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
     ax.set_title(f"gain (blue): {name} / median", fontsize=10)
     ax.set_axis_off()
     fig.colorbar(im, ax=ax, shrink=0.9)
-
-# %%
-# Is the light a product?
-# -----------------------
-# Under a light that multiplies the colours, the whole colour distribution of a layer
-# scales with it, so its shape is the same in every patch, and all its points report
-# the same light. The correction fitted on the medians alone is tested on the quantiles
-# it has not seen: the light of the correction is taken off the log quantiles of each
-# layer, patch by patch, and what remains should be one colour per layer. Its scatter
-# over the patches (weighted RMS, in percent, per channel R, G, B) is the colour error
-# the correction leaves for colours away from the median of a layer, such as a tracer.
-
-statistics = PatchwiseColorStatistics(
-    ChannelQuantiles((10, 50, 90)), patches=PATCHES, min_cover=0.06
-).fit(baseline, labels, mask=sand)
-model = statistics.model
-layers = sorted({int(k) for k in correction.region_ids})
-for k in layers:
-    own = statistics.counts[k] >= statistics.min_pixels
-    for level in (10, 90):
-        errors = []
-        for c in range(3):
-            quantile = model.color(statistics.grids[k], level)[c][own]
-            report = np.log(quantile) - correction.light[c][own]
-            weight = statistics.counts[k][own] * quantile**2
-            mean = np.average(report, weights=weight)
-            errors.append(np.sqrt(np.average((report - mean) ** 2, weights=weight)))
-        print(f"layer {k} q{level}: " + ", ".join(f"{100 * e:4.1f} %" for e in errors))
-
-# %%
-# The quantiles miss most in the thick layers, where the light varies most over a
-# layer. How they miss shows the position of the 10 % and 90 % quantiles relative to
-# the median of a layer, :math:`\log(q / m)`, against the light the medians report in
-# the patch, both relative to their mean over the layer (one dot per patch and layer).
-# Under a product both are flat. Added light (black level, stray light), a larger part
-# of dark colours, would pull the quantiles towards the median in darker patches. The
-# opposite is seen: in darker patches the 10 % quantile is darker and the 90 % quantile
-# brighter than a product allows; the distribution widens.
-
-fig, axes = plt.subplots(1, 3, figsize=(13, 3.2), layout="constrained", sharey=True)
-for c, (ax, channel) in enumerate(zip(axes, "rgb")):
-    points = {10: ([], []), 90: ([], [])}
-    for k in layers:
-        own = statistics.counts[k] >= statistics.min_pixels
-        if own.sum() < 3:
-            continue
-        grid = statistics.grids[k]
-        light_k = correction.light[c][own]
-        for level, (xs, ys) in points.items():
-            median = model.color(grid, 50)[c][own]
-            ratio = np.log(model.color(grid, level)[c][own] / median)
-            xs.append(light_k - light_k.mean())
-            ys.append(ratio - ratio.mean())
-    ax.axhline(0, color="0.6", linewidth=1, linestyle="--", label="product")
-    for colour, (level, (xs, ys)) in zip(("tab:purple", "tab:orange"), points.items()):
-        x, y = 100 * np.concatenate(xs), 100 * np.concatenate(ys)
-        slope = np.polyfit(x, y, 1)[0]
-        ax.scatter(x, y, s=10, color=colour, label=f"q{level}, slope {slope:+.2f}")
-        ax.plot(np.sort(x), slope * np.sort(x), color=colour, linewidth=2)
-    ax.set_title(f"{channel.upper()}", fontsize=10)
-    ax.set_xlabel("light relative to the layer mean (%)")
-    ax.legend(fontsize=8, frameon=False)
-axes[0].set_ylabel("log(q / median) relative to\nthe layer mean (%)")
-
-# %%
-# So the light here is close to, but not exactly, a product: the medians fit to a few
-# percent, the darker and brighter colours of the thick layers spread more in darker
-# patches, and added light is not the cause. A gain moves the whole distribution of a
-# layer; a change of its shape it cannot correct. One photo cannot tell the possible
-# causes apart: a tone curve of the camera with more contrast in its shadows, noise
-# (largest in the dark blue), or a true change of the sand inside the thick layers that
-# goes with darker medians (assumption A1). The colour checker in the photo, patches of
-# known colour from dark to bright, would measure the tone curve; repeated photos of
-# the baseline would measure the noise.
-
-# %%
-# One target per layer
-# --------------------
-# The typical colour is taken per layer. A correction that compares every patch with
-# one mean colour of the whole image, as
-# :class:`~darsia.PatchwiseIlluminationCorrection` does, also removes the difference
-# between a dark and a bright layer: a patch with a dark layer is brightened as if it
-# were in the shade. The colour statistics keep the layers apart, so their contrast
-# survives.
-
-patchwise = darsia.PatchwiseIlluminationCorrection(
-    baseline_images=[baseline],
-    labels=labels,
-    nw=PATCHES[1],
-    show_images=False,
-)
-flattened = patchwise(baseline)
-
-fig, axes = plt.subplots(1, 3, figsize=(13, 2.8), layout="constrained")
-show_photo(axes[0], baseline.img, "baseline")
-show_photo(axes[1], corrected.img, "colour statistics: layers kept")
-show_photo(axes[2], flattened.img, "one global mean: layers flattened")
 
 # %%
 # Mixing of the channels: the axis correction
@@ -647,7 +554,9 @@ for ax, (name, size), vmax in zip(axes, sizes.items(), (0.2, 0.05)):
 #   data.
 # * The photos record the light as a product: no added light (stray light, black
 #   level), and no tone mapping that adapts across the image (the adaptive range or HDR
-#   modes of a camera should be off).
+#   modes of a camera should be off). On this photo the medians follow a product to a
+#   few percent; the darker and brighter colors of the thick layers spread more in
+#   darker patches, which no gain can correct. Keep the camera settings fixed.
 #
 # The model, the fit, these assumptions and their consequences are written out with
 # formulas in the Notes of :class:`~darsia.ColorStatisticsIlluminationCorrection`.
