@@ -2,8 +2,10 @@
 
 Setup (depth, labels, facies, rig, image porosity) -> colour calibration (automatic colour
 paths, default mass calibration) -> analysis (mass, thresholding), through the same entry
-points as the CLI and the GUI, on 64 x 128 pixel images (`synthetic.py`). The results are
-compared with the painted ground truth.
+points as the CLI and the GUI, on 64 x 128 pixel images (`synthetic.py`), for CO2
+(with a constant and with a changing pressure/temperature), for a tracer, and for CO2
+under uneven light. The results are compared with the painted ground truth, and the
+integrated masses with reference values.
 
 Run alone with `uv run pytest -m workflow`. With the environment variable
 `DARSIA_SYNTHETIC_KEEP=<folder>` the experiment and its results are written there (and
@@ -43,44 +45,52 @@ pytestmark = pytest.mark.workflow
 
 KEEP = "DARSIA_SYNTHETIC_KEEP"
 
+REFERENCE_FOLDER = Path(__file__).parent / "reference"
+"""Fixed colour paths per fluid, for the reference masses."""
+
 
 def _iou(a: np.ndarray, b: np.ndarray) -> float:
     union = np.count_nonzero(a | b)
     return 1.0 if union == 0 else np.count_nonzero(a & b) / union
 
 
-@pytest.fixture(
-    scope="module",
-    params=[
-        "crop",
-        "no_crop",
-        "illumination",
-        "illumination_no_rois",
-        "illumination_quantiles",
-        "illumination_axis",
-    ],
-)
-def experiment(request, tmp_path_factory) -> SyntheticExperiment:
-    """The synthetic experiment (files and ground truth), with a curvature crop of the
-    full image, or without (the physical size then comes from `[rig]` alone), or with
-    uneven light and the illumination correction from colour statistics (with crop),
-    also with a red block in the top sand left out of the fit by `no_rois`, or fitted
-    on the quantiles 10, 50 and 90 % of each layer, weighted by their sampling noise, or
-    with a light that also mixes the channels and the axis-based correction after it."""
+SCENARIOS = {
+    "co2": dict(crop=True, fluid="co2", pressure_temperature="constant"),
+    "co2_changing": dict(crop=False, fluid="co2", pressure_temperature="changing"),
+    "tracer": dict(crop=False, fluid="tracer", pressure_temperature="constant"),
+    "illumination": dict(illumination=True),
+    "illumination_no_rois": dict(illumination=True, checker=True),
+    "illumination_quantiles": dict(illumination=True, quantiles=(10, 50, 90)),
+    "illumination_axis": dict(illumination=True, axis=True),
+}
+"""Synthetic experiments: CO2 with a curvature crop of the full image; CO2 without a
+crop (the physical size then comes from `[rig]` alone) and with a pressure/temperature
+protocol that changes over time; a tracer without a crop; CO2 (with crop) under uneven
+light and the illumination correction from colour statistics, also with a red block in
+the top sand left out of the fit by `no_rois`, or fitted on the quantiles 10, 50 and
+90 % of each layer, weighted by their sampling noise, or with a light that also mixes
+the channels and the axis-based correction after it."""
+
+
+def _fluid(scenario: str) -> str:
+    return SCENARIOS[scenario].get("fluid", "co2")
+
+
+@pytest.fixture(scope="module", params=list(SCENARIOS))
+def scenario(request) -> str:
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def experiment(scenario, tmp_path_factory) -> SyntheticExperiment:
+    """The synthetic experiment of the scenario (files and ground truth)."""
     keep = os.environ.get(KEEP)
     folder = (
-        Path(keep) / request.param
+        Path(keep) / scenario
         if keep
-        else tmp_path_factory.mktemp(f"synthetic_{request.param}")
+        else tmp_path_factory.mktemp(f"synthetic_{scenario}")
     )
-    return make_synthetic_experiment(
-        folder,
-        crop=request.param != "no_crop",
-        illumination=request.param.startswith("illumination"),
-        checker=request.param == "illumination_no_rois",
-        quantiles=(10, 50, 90) if request.param == "illumination_quantiles" else None,
-        axis=request.param == "illumination_axis",
-    )
+    return make_synthetic_experiment(folder, **SCENARIOS[scenario])
 
 
 @pytest.fixture(scope="module")
@@ -98,8 +108,13 @@ def results(experiment) -> Path:
 
 
 @pytest.fixture(scope="module")
-def calibrated(experiment, results) -> Path:
-    """Colour calibration without interaction: automatic colour paths, default mass."""
+def calibrated(scenario, experiment, results) -> Path:
+    """Colour calibration without interaction: automatic colour paths, default mass.
+
+    For the scenarios with reference masses (`REFERENCE`), the automatic colour paths
+    are then replaced by fixed ones (`reference/`): the automatic colour path
+    (`LocallyLinearEmbedding` of scikit-learn) depends on the library versions.
+    """
     ctx = prepare_analysis_context(
         cls=Rig,
         path=experiment.config,
@@ -109,6 +124,11 @@ def calibrated(experiment, results) -> Path:
         require_results=False,
     )
     calibration_color_paths_from_context(ctx, False)
+    if scenario in REFERENCE:
+        fixed = REFERENCE_FOLDER / f"color_paths_{_fluid(scenario)}.csv"
+        (results / "color" / "color_path" / "path" / "color_paths.csv").write_bytes(
+            fixed.read_bytes()
+        )
     calibration_color_to_mass_analysis_from_context(ctx, default=True)
     return results
 
@@ -271,15 +291,19 @@ def test_image_porosity(experiment, results):
     assert np.mean(porosity[~experiment.grains] > 0.9) > 0.75
 
 
-def test_colour_calibration(calibrated):
-    """Automatic colour paths and the default mass calibration are stored."""
+def test_colour_calibration(scenario, calibrated):
+    """Automatic colour paths and the default mass calibration are stored, under the
+    calibrated quantity of the fluid."""
+    quantity = "mass" if _fluid(scenario) == "co2" else "concentration_aq"
     folder = calibrated / "color" / "color_path" / "path"
     assert (folder / "color_paths.csv").exists()
-    assert (folder / "interpolation" / "mass" / "metadata.json").exists()
+    assert (folder / "interpolation" / quantity / "metadata.json").exists()
 
 
-def test_thresholding_finds_the_gas_cap(experiment, analysed):
+def test_thresholding_finds_the_gas_cap(scenario, experiment, analysed):
     """The white colour range finds the painted gas cap in every image."""
+    if _fluid(scenario) == "tracer":
+        pytest.skip("A tracer experiment has no gas cap.")
     for k, gas in enumerate(experiment.gas):
         detected = darsia.imread(
             analysed / "thresholding" / "npz" / "gas" / f"image_{k:03d}.npz"
@@ -287,8 +311,10 @@ def test_thresholding_finds_the_gas_cap(experiment, analysed):
         assert _iou(detected, gas) > 0.8, f"image {k}"
 
 
-def test_gas_extent_in_metres(experiment, analysed):
+def test_gas_extent_in_metres(scenario, experiment, analysed):
     """The horizontal extent of the gas cap is reported in metres of the rig."""
+    if _fluid(scenario) == "tracer":
+        pytest.skip("A tracer experiment has no gas cap.")
     extent = pd.read_csv(analysed / "sparse_data" / "thresholding_extent.csv")
     pixel_width = experiment.size[1] / experiment.layers.shape[1]
     for k, gas in enumerate(experiment.gas):
@@ -313,3 +339,72 @@ def test_mass_grows_with_the_injection(experiment, analysed):
     assert np.all(np.diff(detected) > 0)
     ratio = detected[1:] / exact[1:]
     assert np.all((ratio > 0.2) & (ratio < 5.0)), ratio
+
+
+REFERENCE = {
+    "co2": {
+        "detected_mass_total": [
+            0, 0.0006487756349, 0.001142229965, 0.001657523047,
+        ],
+        "exact_mass_total": [
+            0, 0.001, 0.002, 0.003,
+        ],
+        "rig_detected_mass_g": [
+            0, 0.0002611175634, 0.0005112504481, 0.0007599636457,
+        ],
+        "rig_detected_mass_aq": [
+            0, 0.0003876580715, 0.0006309795172, 0.0008975594015,
+        ],
+    },
+    "co2_changing": {
+        "detected_mass_total": [
+            0, 0.0006131465737, 0.001035939619, 0.001421768013,
+        ],
+        "exact_mass_total": [
+            0, 0.001, 0.002, 0.003,
+        ],
+        "rig_detected_mass_g": [
+            0, 0.0002711889054, 0.0005562343687, 0.0008632589407,
+        ],
+        "rig_detected_mass_aq": [
+            0, 0.0003419576683, 0.0004797052499, 0.0005585090727,
+        ],
+    },
+    "tracer": {
+        "detected_mass_total": [
+            0, 0.3966648188, 0.690461887, 1.00144086,
+        ],
+        "exact_mass_total": [
+            0, 0.399284, 0.798568, 1.197852,
+        ],
+        "rig_detected_mass_aq": [
+            0, 0.3966648188, 0.690461887, 1.00144086,
+        ],
+        "detected_volume_total_m3": [
+            0, 0.0003973761221, 0.0006917000301, 0.001003236654,
+        ],
+    },
+}
+"""Integrated masses (kg) and volumes (m3) per image of `integrated_mass.csv`, for the
+scenarios with even light (the illumination scenarios have none)."""
+
+
+def test_masses_match_the_reference(scenario, analysed):
+    """The integrated masses per image match the reference values.
+
+    The reference pins the numbers of the chain on fixed colour paths (setup, mass
+    calibration, mass analysis), including the gas/aqueous split of CO2 (ROI "rig")
+    and a pressure/temperature protocol that changes over time ("co2_changing"; same
+    colour paths as "co2"). Change it only for a deliberate change of the numbers,
+    named in the commit: run with
+    `DARSIA_SYNTHETIC_KEEP=<folder>` and copy the columns from
+    `<folder>/<scenario>/results/sparse_data/integrated_mass.csv`.
+    """
+    if scenario not in REFERENCE:
+        pytest.skip("No reference masses under uneven light.")
+    mass = pd.read_csv(analysed / "sparse_data" / "integrated_mass.csv")
+    for column, reference in REFERENCE[scenario].items():
+        # The reference has 10 significant digits
+        assert mass[column].tolist() == pytest.approx(
+            reference, rel=1e-8, abs=1e-15
+        ), column

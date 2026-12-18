@@ -4,18 +4,20 @@ A small rig (default 64 x 128 pixels, 2 m x 1 m) with three layers with curved
 interfaces: a blue sand on top, a dark blue seal, and the same blue sand below (3 labels,
 2 facies). CO2 is injected below the seal; the injection images show a growing white gas
 cap under the seal and a yellow aqueous halo around it, mixed linearly with the sand
-colour. Static dark grains, as in real sand, are the same in every image; a little
-Gaussian noise differs per image. Optionally, the light is uneven: a smooth gain per
+colour. A tracer experiment instead shows the yellow dye over the same plume region,
+without a gas cap. Static dark grains, as in real sand, are the same in every image; a
+little Gaussian noise differs per image. Optionally, the light is uneven: a smooth gain per
 colour channel (`ILLUMINATION`) multiplies every image, corrected by the illumination
 correction from colour statistics; it may also mix the channels (`MIXING`), corrected by
 the axis-based illumination correction after it; and a red block (`CHECKER`, as a colour
 checker) inside the top sand of every image is left out of that fit by a `no_rois` box.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
-images (PNG, lossless), the coloured segmentation, the imaging and injection protocols
-(constant pressure, temperature and depth in the config), the facies properties and
-the config TOML. The ground truth (layers, grains, gas and
-aqueous masks per image) is returned for the assertions of the tests.
+images (PNG, lossless), the coloured segmentation, the imaging and injection
+protocols, the pressure/temperature protocol if it changes over time (else constant
+in the config), the facies properties and the config TOML (constant depth). The
+ground truth (layers, grains, gas and aqueous masks per image) is returned for the
+assertions of the tests.
 """
 
 from __future__ import annotations
@@ -170,6 +172,8 @@ def make_synthetic_experiment(
     noise: float = 0.01,
     grain_fraction: float = 0.02,
     crop: bool = True,
+    fluid: str = "co2",
+    pressure_temperature: str = "constant",
     illumination: bool = False,
     checker: bool = False,
     quantiles: tuple[float, ...] | None = None,
@@ -194,6 +198,12 @@ def make_synthetic_experiment(
     crop : bool
         Whether the config has a curvature crop of the full image (which sets the
         physical size); without it, the size comes from `[rig]` alone.
+    fluid : str
+        "co2" (gas cap and aqueous halo, mass rate) or "tracer" (yellow dye over the
+        plume region, no gas, volume rate).
+    pressure_temperature : str
+        "constant" (1.013 bar, 20 C in the config) or "changing" (a protocol file from
+        1.0 bar, 20 C at the start to 1.2 bar, 30 C at the last image).
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
@@ -268,6 +278,10 @@ def make_synthetic_experiment(
             aqueous = np.zeros(shape, dtype=bool)
         else:
             gas, aqueous = _plume(shape, bottom, k)
+            if fluid == "tracer":
+                # The dye fills the whole plume region; there is no gas phase.
+                aqueous = gas | aqueous
+                gas = np.zeros(shape, dtype=bool)
             # Grains stay visible; the fluids fill the pore space around them.
             gas &= ~grains
             aqueous &= ~grains
@@ -299,10 +313,32 @@ def make_synthetic_experiment(
     )
     end = START + num_images * STEP
     injection = meta / "injection.csv"
+    # A mass rate for CO2; a volume rate for the tracer (its mass is matched by volume),
+    # about the pore volume the painted dye fills per image.
+    rate = "rate_g/min\n0.1" if fluid == "co2" else "rate_ml/min\n40.0"
+    rate_column, rate_value = rate.split("\n")
     injection.write_text(
-        "id,location_x,location_y,start,end,rate_g/min\n"
-        f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},0.1\n"
+        f"id,location_x,location_y,start,end,{rate_column}\n"
+        f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},{rate_value}\n"
     )
+    if pressure_temperature == "changing":
+        protocol = meta / "pressure_temperature.csv"
+        protocol.write_text(
+            "datetime,pressure_bar,temperature_celsius,pressure_gradient_bar,"
+            "temperature_gradient_celsius\n"
+            f"{START.strftime(stamp)},1.0,20.0,0.0,0.0\n"
+            f"{end.strftime(stamp)},1.2,30.0,0.0,0.0\n"
+        )
+        pressure_temperature_config = (
+            'pressure_temperature_mode = "Load from CSV"\n'
+            f'pressure_temperature = "{_toml_path(protocol)}"'
+        )
+    else:
+        pressure_temperature_config = (
+            'pressure_temperature_mode = "constant"\n'
+            "pressure_bar = 1.013\n"
+            "temperature_celsius = 20.0"
+        )
 
     # Rig metadata: facies properties (the depth is constant, in the config).
     rig_width, rig_height = 2.0, 1.0
@@ -406,14 +442,15 @@ tol = "00:01:00"
 imaging_mode = "Load from CSV"
 injection_mode = "Load from CSV"
 injection = "{_toml_path(injection)}"
-pressure_temperature_mode = "constant"
-pressure_bar = 1.013
-temperature_celsius = 20.0
+{pressure_temperature_config}
 start_reference = "fixed"
 start_reference_fixed = "{START.isoformat()}"
 
 [protocols.imaging]
 "{images}" = "{_toml_path(imaging)}"
+
+[physics]
+fluid = "{fluid}"
 
 [rig]
 dim = 2
@@ -450,6 +487,11 @@ name = "path"
 basis = "facies"
 reference_label = 1
 
+[[roi]]
+name = "rig"
+corner_1 = [0.0, 0.0]
+corner_2 = [{rig_width}, {rig_height}]
+
 [[color_range]]
 name = "white"
 color_space = "HSV"
@@ -470,6 +512,7 @@ data_selection = ["injection"]
 [analysis.mass]
 color = "path"
 data_selection = ["all"]
+roi = ["rig"]
 formats = []
 
 [analysis.thresholding]
