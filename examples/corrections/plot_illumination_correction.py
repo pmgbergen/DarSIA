@@ -67,7 +67,7 @@ def correction_for(
     statistics = PatchwiseColorStatistics(
         ChannelQuantiles((10, 25, 50, 75, 90)) if model is None else model,
         patches=PATCHES,
-        min_pixels=500,
+        min_cover=0.06,
     )
     return darsia.ColorStatisticsIlluminationCorrection().setup(
         photo,
@@ -404,7 +404,7 @@ for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
 # the correction leaves for colours away from the median of a layer, such as a tracer.
 
 statistics = PatchwiseColorStatistics(
-    ChannelQuantiles((10, 50, 90)), patches=PATCHES, min_pixels=500
+    ChannelQuantiles((10, 50, 90)), patches=PATCHES, min_cover=0.06
 ).fit(baseline, labels, mask=sand)
 model = statistics.model
 layers = sorted({int(k) for k in correction.region_ids})
@@ -518,7 +518,7 @@ mixed = darsia.OpticalImage(mixed, color_space="RGB")
 def axis_correction_for(photo: darsia.Image):
     """Axis correction fitted on a photo after its gain, and its statistics."""
     statistics = PatchwiseColorStatistics(
-        AxisQuantiles(), patches=AXIS_PATCHES, min_pixels=500
+        AxisQuantiles(), patches=AXIS_PATCHES, min_cover=0.024
     )
     axis = darsia.AxisIlluminationCorrection().setup(
         photo, labels, statistics, mask=sand
@@ -571,7 +571,7 @@ for name, error in errors.items():
 # layer (in the workflows: ``axis_illumination_segments.csv`` in the rig figures).
 
 after = PatchwiseColorStatistics(
-    AxisQuantiles(), patches=AXIS_PATCHES, min_pixels=500
+    AxisQuantiles(), patches=AXIS_PATCHES, min_cover=0.024
 ).fit(mixed_axis, labels, mask=sand)
 report = segment_report(axis_statistics).merge(
     segment_report(after), on=["region", "patches"], suffixes=("_before", "_after")

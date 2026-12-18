@@ -72,9 +72,9 @@ for ax in axes:
 # %%
 # Over the image
 # --------------
-# The image is divided into ``patches = (rows, cols)``. In every patch with at least
-# ``min_pixels`` pixels of the layer, the statistic is fitted on these pixels; the
-# other patches get no fit of their own. Here the statistic is
+# The image is divided into ``patches = (rows, cols)``. In every patch the layer
+# covers by at least ``min_cover`` (a share of the patch), the statistic is fitted on
+# these pixels; the other patches get no fit of their own. Here the statistic is
 # :class:`~darsia.signals.color.statistics.AxialDistance`, whose first three
 # parameters are the median colour, channel by channel.
 #
@@ -87,7 +87,7 @@ for ax in axes:
 # brightened by the same gain as the photo above, next to the pixel counts of the
 # layer per patch.
 
-statistics = PatchwiseColorStatistics(AxialDistance(), patches=(18, 30), min_pixels=200)
+statistics = PatchwiseColorStatistics(AxialDistance(), patches=(18, 30), min_cover=0.22)
 statistics.fit(baseline, labels)
 
 statistics.parameter_figure(layer, ["median_rgb", "pixels"], gain=BRIGHTEN)
@@ -178,7 +178,7 @@ statistics.patch_figure(baseline, labels, layer, mixed)
 # which project onto circles of the same radius in each colour plane.
 
 isotropic = PatchwiseColorStatistics(
-    IsotropicDistance(), patches=(18, 30), min_pixels=200
+    IsotropicDistance(), patches=(18, 30), min_cover=0.22
 )
 isotropic.fit(baseline, labels)
 isotropic.patch_figure(baseline, labels, layer, typical)

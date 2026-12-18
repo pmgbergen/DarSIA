@@ -284,7 +284,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     Setup (`setup`): `PatchwiseColorStatistics` with `ChannelQuantiles` fitted on a
     baseline gives the median colour (or other quantiles) of every region per patch
-    (patches with at least `min_pixels` of the region). The light per patch and colour
+    (the patches it covers by at least `min_cover`). The light per patch and colour
     channel follows from `fit_light`, weighted by the inverse variance of the log median
     (pixels x median^2: dark channels are noisier). Patches without an own fit of any
     region take the light of their neighbours. The log gain is interpolated smoothly
@@ -302,11 +302,11 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     **Data.** The baseline is divided into patches :math:`p`. For a region :math:`k`
     (facies or label) let :math:`n_k(p)` be its number of pixels in patch :math:`p`,
-    :math:`P_k = \{p : n_k(p) \ge n_{\min}\}` its own patches (:math:`n_{\min}` =
-    `min_pixels`), and :math:`m_k(p)` the median of its pixel values in :math:`p`,
-    bounded below by `min_median`. By default all levels of the `ChannelQuantiles`
-    statistic are used, the median (level 50) unless chosen otherwise (further colours:
-    Reference colours, below).
+    :math:`P_k = \{p : n_k(p) \ge n_{\min}\}` its own patches (:math:`n_{\min}`:
+    `min_cover` times the mean patch area), and :math:`m_k(p)` the median of its pixel
+    values in :math:`p`, bounded below by `min_median`. By default all levels of the
+    `ChannelQuantiles` statistic are used, the median (level 50) unless chosen otherwise
+    (further colours: Reference colours, below).
 
     **Model.** A region has one true colour, the light multiplies it:
     :math:`m_k(p) = \rho_k\, L(p)\, e^{\varepsilon_k(p)}`. With :math:`a_k = \log
@@ -652,9 +652,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                         region_pixels.append(int(own.sum()))
             if not log_colours:
                 raise ValueError(
-                    "No (chosen) region has a patch with enough pixels (min_pixels) for "
-                    "an illumination correction; use fewer patches or smaller "
-                    "min_pixels."
+                    "No (chosen) region covers enough of a patch (min_cover) for an "
+                    "illumination correction; use fewer patches or a smaller "
+                    "min_cover."
                 )
             log_colours, weights = np.array(log_colours), np.array(weights)
             light, colour = fit_light(log_colours, weights, pixels)
@@ -833,7 +833,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
                 f"Illumination: the regions and patches form {self.components} separate "
                 "groups (no patch is shared between them), so their light levels "
                 "relative to each other are not determined; use fewer or larger "
-                "patches, smaller min_pixels, or regions that meet in patches."
+                "patches, a smaller min_cover, or regions that meet in patches."
             )
 
     @property

@@ -12,6 +12,7 @@ from darsia.corrections.color.colorstatisticsilluminationcorrection import (
     MIN_MEDIAN,
 )
 from darsia.signals.color.statistics.marginal import check_levels
+from darsia.signals.color.statistics.patchwise import MIN_COVER
 
 from ._key_list_sources import ROI_SOURCES
 from .facies import RegionName
@@ -1176,7 +1177,7 @@ class ColorStatisticsIlluminationCorrectionConfig:
         rois = []            # [[roi]] keys to fit inside; empty: everywhere
         no_rois = ["water"]  # [[roi]] keys never to fit on
         patches = [20, 20]
-        min_pixels = 2000
+        min_cover = 0.02
         smoothing = 0.0      # in patches
         quantiles = [50]     # levels (percent) per channel; e.g. [10, 50, 90]
         quantile_weights = "equal"  # or "normal"
@@ -1255,17 +1256,17 @@ class ColorStatisticsIlluminationCorrectionConfig:
         },
     )
     """Number of patches ``(rows, cols)``."""
-    min_pixels: int = field(
-        default=2000,
+    min_cover: float = field(
+        default=MIN_COVER,
         metadata={
-            "name": "Minimum pixels",
+            "name": "Minimum cover",
             "help": (
-                "Pixels of a region a patch needs to count for the gain; patches with "
-                "fewer take the values of their neighbours."
+                "Share of a patch (0-1) a region must cover to count for the gain; "
+                "patches with less take the values of their neighbours."
             ),
         },
     )
-    """Pixels of a region a patch needs to count for the gain."""
+    """Share of a patch a region must cover to count for the gain."""
     smoothing: float = field(
         default=0.0,
         metadata={
@@ -1370,7 +1371,11 @@ class ColorStatisticsIlluminationCorrectionConfig:
                 f"{context} patches must be 2 positive integers, got {patches!r}"
             )
         self.patches = (int(patches[0]), int(patches[1]))
-        self.min_pixels = int(sec.get("min_pixels", self.min_pixels))
+        self.min_cover = float(sec.get("min_cover", self.min_cover))
+        if not 0 < self.min_cover <= 1:
+            raise ValueError(
+                f"{context} min_cover must be in (0, 1], got {self.min_cover}"
+            )
         self.smoothing = float(sec.get("smoothing", self.smoothing))
         if self.smoothing < 0:
             raise ValueError(f"{context} smoothing must be >= 0, got {self.smoothing}")
@@ -1418,7 +1423,7 @@ class AxisIlluminationCorrectionConfig:
         rois = []            # [[roi]] keys to fit inside; empty: everywhere
         no_rois = ["water"]  # [[roi]] keys never to fit on
         patches = [10, 20]
-        min_pixels = 2000
+        min_cover = 0.02
         levels = [10, 50, 90]  # points along the axis (percent); at least two
         damping = 1.0        # larger: smoother and weaker
         # Numerical option; the default suits all usual rigs.
@@ -1489,17 +1494,17 @@ class AxisIlluminationCorrectionConfig:
         },
     )
     """Number of patches ``(rows, cols)``."""
-    min_pixels: int = field(
-        default=2000,
+    min_cover: float = field(
+        default=MIN_COVER,
         metadata={
-            "name": "Minimum pixels",
+            "name": "Minimum cover",
             "help": (
-                "Pixels of a region a patch needs to count; patches without enough "
-                "pixels of any region take the map of their neighbours."
+                "Share of a patch (0-1) a region must cover to count; patches not "
+                "covered enough by any region take the map of their neighbours."
             ),
         },
     )
-    """Pixels of a region a patch needs to count."""
+    """Share of a patch a region must cover to count."""
     levels: list[float] = field(
         default_factory=lambda: [10.0, 50.0, 90.0],
         metadata={
@@ -1580,7 +1585,11 @@ class AxisIlluminationCorrectionConfig:
                 f"{context} patches must be 2 positive integers, got {patches!r}"
             )
         self.patches = (int(patches[0]), int(patches[1]))
-        self.min_pixels = int(sec.get("min_pixels", self.min_pixels))
+        self.min_cover = float(sec.get("min_cover", self.min_cover))
+        if not 0 < self.min_cover <= 1:
+            raise ValueError(
+                f"{context} min_cover must be in (0, 1], got {self.min_cover}"
+            )
         levels = sec.get("levels", self.levels)
         try:
             self.levels = list(check_levels(tuple(levels)))

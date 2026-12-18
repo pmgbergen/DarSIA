@@ -98,7 +98,7 @@ tol_color_gradient = 0.02
 [image_porosity.color_statistics]
 statistic = "axial"    # or "isotropic"
 patches = [20, 20]
-min_pixels = 2000      # pixels of a label a patch needs for its own fit
+min_cover = 0.02       # share of a patch a label must cover for its own fit
 smoothing = 0.0        # Gaussian smoothing of the patch values, in patches
 noise_percentile = 90  # percent (0-100); local distances below: 1
 key_percentile = 99.5  # percent, >= noise_percentile + 1; above: 0, linear between
@@ -163,7 +163,7 @@ labels = [1, 2]      # region IDs to fit the light on; empty (default): all
 rois = []            # [[roi]] keys to fit inside; empty (default): everywhere
 no_rois = ["water"]  # [[roi]] keys never to fit on; empty (default): none
 patches = [20, 20]
-min_pixels = 2000
+min_cover = 0.02
 smoothing = 0.0      # in patches
 quantiles = [50]     # levels (percent) per channel; [50] (default): the median
 quantile_weights = "equal"  # or "normal"
@@ -225,9 +225,9 @@ map_resolution = 0.125  # raster of the gain, fraction of the image resolution
 - `labels`: the region IDs the light is fitted on. Leave out regions that are not sand
   of one colour, e.g. the air, frame and colour checker above the sand (often region
   0): they are clipped, black or many colours and give wrong gains near the edges. The
-  gain applies to the whole image. `patches`, `min_pixels`, `smoothing` as in
-  `[image_porosity.color_statistics]` (a patch counts for a region with at least
-  `min_pixels` of its pixels).
+  gain applies to the whole image. `patches`, `min_cover`, `smoothing` as in
+  `[image_porosity.color_statistics]` (a patch counts for a region if the region
+  covers at least the share `min_cover` of it).
 - `rois`, `no_rois`: keys of box or polygon `[[roi]]` entries (see the ROI reference).
   The light is fitted inside the union of `rois` (empty: everywhere) and never inside
   the union of `no_rois`; pixels outside count for no region, and the gain applies to
@@ -258,7 +258,7 @@ labels = [1, 2]        # region IDs to fit the map on; empty (default): all
 rois = []              # [[roi]] keys to fit inside; empty (default): everywhere
 no_rois = []           # [[roi]] keys never to fit on
 patches = [10, 20]
-min_pixels = 2000
+min_cover = 0.02
 levels = [10, 50, 90]  # points along the axis (percent); at least two
 damping = 1.0          # larger: smoother and weaker
 # Numerical option (optional):

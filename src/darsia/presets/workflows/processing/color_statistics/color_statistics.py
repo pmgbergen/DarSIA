@@ -45,7 +45,7 @@ def build_color_statistics(config: ColorStatisticsConfig) -> PatchwiseColorStati
     return PatchwiseColorStatistics(
         model,
         patches=config.patches,
-        min_pixels=config.min_pixels,
+        min_cover=config.min_cover,
         smoothing=config.smoothing,
     )
 
