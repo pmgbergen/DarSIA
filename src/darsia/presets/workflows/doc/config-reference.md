@@ -184,7 +184,7 @@ map_resolution = 0.125  # raster of the gain, fraction of the image resolution
 - No optimisation and no porosity mask; the median is robust to grains as long as the
   pore colour dominates a patch. Only the gain grid and the fit diagnostics are stored
   (a few kB); applying it costs about 0.1 s per 35-Mpx image. Shown on an example
-  image: docs gallery, "Illumination correction from colour statistics"
+  image: docs gallery, "Illumination correction from color statistics"
   (`examples/corrections/plot_illumination_correction.py`); the model, the fit and the
   assumptions as formulas: Notes of `darsia.ColorStatisticsIlluminationCorrection`.
 - `quantiles`: levels (percent) of each region's colour distribution per channel,

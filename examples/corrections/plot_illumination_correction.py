@@ -1,23 +1,28 @@
 """
-Illumination correction from colour statistics
+Illumination correction from color statistics
 ==============================================
 
 The light on a rig is rarely even: lamps, reflections and the camera lens make one part
-of the photo brighter than another. A colour calibration then sees two colours for the
+of the photo brighter than another. A color calibration then sees two colors for the
 same sand, and the same CO2 concentration looks different across the rig.
 
-One layer (facies) of sand has the same colours everywhere, so its *local* median colour,
+One layer (facies) of sand has the same colors everywhere, so its *local* median color,
 measured per patch, follows the light; and the light does not depend on the layer. The
-colour of every layer and the light of every patch are fitted together; patches that
-contain two layers tie their colours together, so the light is found across layer
-boundaries, not only within layers. The inverse light, one smooth gain per colour
-channel, multiplies every image.
-:class:`~darsia.ColorStatisticsIlluminationCorrection` does this; in the workflows it
-is ``[corrections.color_statistics_illumination]``. As each layer keeps its own color,
-the contrast between dark and bright layers survives, unlike with a correction towards
-one mean color of the whole image (:class:`~darsia.PatchwiseIlluminationCorrection`).
-This page shows what it does; the model, the fit and its assumptions are written out
-in the Notes of the class.
+color of every layer and the light of every patch are fitted together on the baseline;
+patches that contain two layers tie their colors together, so the light is found
+across layer boundaries, not only within layers. The inverse light, one smooth gain
+per color channel, multiplies every image. As each layer keeps its own color, the
+contrast between dark and bright layers survives, unlike with a correction towards one
+mean color of the whole image (:class:`~darsia.PatchwiseIlluminationCorrection`).
+
+In the workflows this is ``[corrections.color_statistics_illumination]``
+(:class:`~darsia.ColorStatisticsIlluminationCorrection`); a light that also mixes the
+color channels is left to ``[corrections.axis_illumination]``
+(:class:`~darsia.AxisIlluminationCorrection`, at the end of this page). Each section
+shows one aspect on an example photo, with the config keys and the figures the
+workflows save in the rig figures (``setup/rig/figures/``); "Settings at a glance"
+sums them up. The model, the fit and its assumptions are written out with formulas in
+the Notes of the two classes.
 """
 
 from pathlib import Path
@@ -37,10 +42,10 @@ from darsia.signals.color.statistics import (
 BRIGHTEN = 2.5
 """Display gain for the dark photo (display only)."""
 PATCHES = (6, 10)
-"""Patches (rows, cols) of the colour statistics."""
+"""Patches (rows, cols) of the color statistics."""
 SAND_TOP = 0.18
 """Fraction of the height below which the photo shows only sand: below the water
-above the sand and the colour checker."""
+above the sand and the color checker."""
 SAME_SAND_POINTS = ((0.2, 0.5), (0.66, 0.6), (0.76, 0.05))
 """A point (fraction of height, width) in each of the three bright layers, which are
 the same sand: the top layer and the two middle ones on either side of the fault."""
@@ -64,7 +69,7 @@ def correction_for(
     model=None,
 ) -> darsia.ColorStatisticsIlluminationCorrection:
     """Illumination correction fitted on the sand of a photo, with the layers as regions
-    unless other regions are given, and the median colours (the 50 % quantiles) unless
+    unless other regions are given, and the median colors (the 50 % quantiles) unless
     other references are given; the statistic is per-channel quantiles unless another
     model is given."""
     statistics = PatchwiseColorStatistics(
@@ -103,18 +108,21 @@ def gain_of(correction) -> np.ndarray:
 
 
 # %%
-# The baseline and its layers
-# ---------------------------
+# The baseline and the fitted area
+# --------------------------------
 # The baseline of the example images, cropped to the rig and reduced to 30 % of its
 # size to keep this page fast. The layers come from the gradient-based segmentation
-# (see :ref:`examples_segmentation`); in the workflows they are the ``labels`` of the
-# rig.
+# (see :ref:`examples_segmentation`); in the workflows they are the labels of the rig,
+# grouped by sand type in the facies (``regions``, see "Same sand, one region").
 #
 # Only the sand tells the light: the water above it (the black band at the top) and the
-# colour checker are other materials, whose colour need not follow the light alone.
-# The fit is restricted to the area below them (``mask``, outlined): a box turned into
-# a mask with :func:`~darsia.roi_to_mask`. Unlike leaving out labels, this does not
-# depend on how well the segmentation separates them from the sand.
+# color checker are other materials, whose color need not follow the light alone. The
+# fit is restricted to the area below them (outlined). Here this is a box turned into a
+# mask with :func:`~darsia.roi_to_mask`; in the workflows it is ``rois`` (fit inside)
+# and ``no_rois`` (never fit on), keys of ``[[roi]]`` boxes or polygons. Unlike leaving
+# out layers by their IDs (``labels``), this does not depend on how well the
+# segmentation separates the water and the checker from the sand. Either way, the gain
+# applies to the whole image.
 
 image = darsia.imread(Path("..") / "images" / "baseline.jpg", dim=2)
 image = image.subregion((slice(0, None), slice(55, 3140)))
@@ -156,15 +164,17 @@ axes[1].set_axis_off()
 # -------------------------
 # Fitted on the baseline itself, the gain shows how the light varies over this rig:
 # above 1 where the photo is darker than typical, below 1 where it is brighter. The
-# median colour is robust to grains as long as the pore colour dominates a patch, so
-# no porosity mask is needed. It is the 50 % quantile of each channel
-# (:class:`~darsia.signals.color.statistics.ChannelQuantiles`, read by
-# :class:`~darsia.QuantileColors`).
+# workflows save it as ``illumination_gain.jpg``, and the corrected baseline, with the
+# edge of the fitted area, as ``illumination_corrected_baseline.jpg``. The gain follows
+# the median color of each layer per patch (``quantiles = [50]``, the default), which is
+# robust to grains as long as the pore color dominates a patch, so no porosity mask is
+# needed.
 #
-# How much the correction removes is measured by the spread of each layer's colour
-# over its patches: before the correction it is the light the layer sees over the rig,
-# after it the colour error left. Printed is the mean over the layers, weighted by
-# their pixels, per channel; the region table below has them per layer.
+# How much the correction removes is measured by the spread of each layer's color over
+# its patches: before the correction it is the light the layer sees over the rig, after
+# it the color error left. Printed is the mean over the layers, weighted by their
+# pixels, per channel: here it drops from 12-17 % to 2-4 %. The workflows log the same
+# and list it per layer in ``illumination_regions.csv`` (next section).
 
 correction = correction_for(baseline)
 gain = gain_of(correction)
@@ -183,35 +193,63 @@ for c in "rgb":
         np.average(fit_table[f"{name}_{c}_percent"], weights=fit_table["pixels"])
         for name in ("before", "after")
     )
-    print(f"{c.upper()}: spread of the layer colours {before:.1f} % -> {after:.1f} %")
+    print(f"{c.upper()}: spread of the layer colors {before:.1f} % -> {after:.1f} %")
 
 # %%
-# The spread above measures each layer on its own. It does not say whether different
-# layers of the *same* sand end up with the same colour. Here the three bright layers
-# (the top one, and the two in the middle on either side of the fault) are one sand:
+# Reading the fit
+# ---------------
+# The workflows save the fit as ``illumination_light.jpg`` (the figure below) and
+# ``illumination_regions.csv`` (the table below, its relative columns). The figure
+# shows, per channel, the light per patch in percent from the mean, and the remaining
+# mismatch per patch. The light per patch is data: each layer reports the light in its
+# own patches, and a patch with several layers gets their weighted mean, so the map may
+# show steps. The gain applied to the images is the smooth interpolation of these
+# values, the same for all layers.
+#
+# A patch with a single layer always fits exactly (zero mismatch): the light there is
+# whatever the layer reports. Only patches shared by layers test the fit: a mismatch
+# there means the layers disagree about the light, and it is the color error left in
+# them. A few percent is usual. Warning signs are a mismatch that follows the layer
+# boundaries, and a layer with a large spread after the correction: the layer is not
+# one color (e.g. a color checker inside a facies), or the light is not a pure gain
+# there (stray light).
+#
+# The table lists per layer its pixels, its patches and, per channel, the spread over
+# its patches before (``before_r_percent``, ...) and after the correction
+# (``after_r_percent``, ...); ``before_r``, ``after_r``, ... give the same in color
+# units. As the mismatch is zero in patches with a single layer, the spread after the
+# correction is a lower bound of the error for other colors. Only the layers inside the
+# fitted area appear: the water and the color checker are not fitted.
+
+correction.fit_figure()
+print(
+    fit_table.filter(regex="region|pixels|patches|percent")
+    .round(1)
+    .to_string(index=False)
+)
+
+# %%
+# Same sand, one region
+# ---------------------
+# The spread measures each layer on its own. It does not say whether different layers
+# of the *same* sand end up with the same color. Here the three bright layers (the top
+# one, and the two in the middle on either side of the fault) are one sand:
 
 same_sand_report("uncorrected", baseline.img)
 same_sand_report("corrected, layers", corrected.img)
 
 # %%
-# Same sand, one region
-# ---------------------
-# The light is one field, shared by all layers; each layer only has its own colour.
-# Within a layer, its local medians differ only by the light, so a layer fixes the
-# light between all of its patches. A patch with two layers gives both the same
-# light, and so puts their light on one scale. The layers here are horizontal bands,
-# so the light from top to bottom is fixed through a chain: the top bright layer is
-# tied to the thick dark layer below it, that layer from its top to its bottom, and
-# its bottom to the middle bright layers. The middle step assumes the dark layer has
-# one true colour throughout. A real trend inside it (packing, grain size, water) is
-# read as light, and the correction darkens the top bright layer, instead of matching
-# it to the middle ones.
+# The light between two layers is fixed only through the patches they share. The
+# layers here are horizontal bands, so the light from the top to the middle passes
+# through the thick dark layer in between, which the fit takes as one color throughout.
+# A real trend inside it (packing, grain size, water) is read as light: the correction
+# darkens the top bright layer further, instead of matching it to the middle ones.
 #
-# Telling the fit that the three bright layers are one sand, one region with one
-# colour, links the top and the middle of the rig directly. In the workflows this is
-# ``regions = "facies"``: the facies group the layers by sand type. Merging is right
-# only for layers of the same material in the same state; otherwise their true
-# difference is read as light.
+# Telling the fit that the three bright layers are one sand, one region with one color,
+# links the top and the middle of the rig directly. In the workflows this is
+# ``regions = "facies"`` (the default): the facies group the labels by sand type, while
+# ``regions = "labels"`` fits each layer on its own. Merge only layers of the same
+# material in the same state; otherwise their true difference is read as light.
 
 merged = labels.copy()
 merged.img = np.where(np.isin(labels.img, same_sand), same_sand[0], labels.img)
@@ -226,54 +264,16 @@ show_photo(axes[1], corrected.img, "corrected, layers")
 show_photo(axes[2], corrected_merged.img, "corrected, bright layers merged")
 
 # %%
-# Reading the fit
-# ---------------
-# The fit of the layers above draws its light per patch, in percent from the mean, and
-# the remaining mismatch per patch (in the workflows: ``illumination_light.jpg`` and
-# ``illumination_regions.csv`` in the rig figures). The light per patch is data: each
-# layer reports the light in its own patches, and a patch with several layers gets
-# their weighted mean. Nothing ties neighbouring patches together, so the map may show
-# steps; the gain applied to the images is the smooth interpolation of these values,
-# the same for all layers.
-#
-# A patch with a single layer always fits exactly (zero mismatch): the light there is
-# whatever the layer reports, and a true colour trend inside the layer is read as
-# light. Only patches shared by layers test the model: a mismatch there means the
-# layers disagree about the light, and it is the colour error left in these layers
-# after the correction. A few percent is usual; a mismatch that follows the layer
-# boundaries means a layer is not one colour, or the layers respond differently to
-# the light.
-#
-# The region table lists per layer its colour and, per channel, the spread over its
-# patches before (``before_r_percent``, ...) and after the correction
-# (``after_r_percent``, ...); the columns ``before_r``, ``after_r``, ... give the
-# same in colour units. The residual is measured on the colours the light was fitted
-# on, and is zero in patches with a single layer, so it is a lower bound of the error
-# for other colours. Shown here are the relative columns.
-
-correction.fit_figure()
-print(
-    fit_table.filter(regex="region|pixels|patches|percent")
-    .round(1)
-    .to_string(index=False)
-)
-
-# %%
-# Only the layers inside the outlined area are fitted; the water and the colour
-# checker no longer appear. Regions can also be left out by label (``ids``, in the
-# workflows ``labels``); either way the gain applies to the whole image.
-
-# %%
 # A known gradient of light
 # -------------------------
-# To see that the correction finds the light and not the geology, the baseline is lit
+# To check that the correction finds the light and not the geology, the baseline is lit
 # by an additional, known gradient: 30 % darker on the left in red, less in green and
 # blue, and slightly darker at the top. The correction fitted on the darkened photo
-# should return the baseline, i.e. its gain should be the inverse of the gradient
-# times the gain of the baseline itself, up to a constant: the correction keeps the
-# overall brightness of the photo it is fitted on. The ratio below is divided by its
-# median; what remains is the error of the correction (largest at the borders, where
-# the gain is extrapolated, and where layers fill a patch only partly).
+# should undo it: its gain should be the inverse of the gradient times the gain of the
+# baseline itself, up to a constant (the correction keeps the overall brightness). The
+# ratio of the two, divided by its median, is the error of the correction: here within
+# about 2.5 %, largest at the borders, where the gain is extrapolated, and where layers
+# fill a patch only partly.
 
 rows, cols = np.meshgrid(
     np.linspace(0, 1, baseline.img.shape[0]),
@@ -303,39 +303,45 @@ for c, name in enumerate("RGB"):
     print(f"{name}: fitted / expected gain between {low:.3f} and {high:.3f} (1-99 %)")
 
 # %%
-# More reference colours: the grains
-# ----------------------------------
-# A layer is not one colour but one colour *distribution*, the same in every patch:
-# pores and grains, darker and brighter. The median is one point of it. Further points,
-# the darker and brighter grains, follow the same light and can serve as further
-# reference colours (``references``), each with its own colour and all with the same
-# light; each is compared only with itself across patches (the 10 % quantile of a layer
-# with its 10 % quantile elsewhere).
+# More reference colors: the grains
+# ---------------------------------
+# A layer is not one color but one color *distribution*, the same in every patch: pores
+# and grains, darker and brighter. The median is one point of it. Further points, the
+# darker and brighter grains, follow the same light and can serve as further reference
+# colors, each with its own color and all with the same light; each is compared only
+# with itself across patches (the 10 % quantile of a layer with its 10 % quantile
+# elsewhere). In the workflows they are the ``quantiles``, levels in percent per
+# channel; in Python, the ``references`` of the setup (:class:`~darsia.QuantileColors`).
 #
-# Per channel, the quantiles sample the quantile function of the layer, the inverse of
-# its cumulative histogram; the median is the 50 % level. So the levels
-# ``(10, 50, 90)`` of :class:`~darsia.QuantileColors` are a coarse histogram of each
-# layer, ``(10, 25, 50, 75, 90)`` a finer one. A gain shifts the log colours, so each
-# quantile moves with the light, while the count of a fixed colour bin would not.
-# Matching two 1-D distributions in the Wasserstein-2 sense compares their quantile
-# functions level by level: it gives a score, how far apart they are, and a map, which
-# colour goes to which. The correction matches the histograms of all layers in a patch
-# under one shift of the log colours: histogram matching under a gain.
+# The levels sample the quantile function of a layer, the inverse of its cumulative
+# histogram: ``[10, 50, 90]`` is a coarse histogram of the layer, ``[10, 25, 50, 75,
+# 90]`` a finer one. A gain moves each quantile with the light, while the count of a
+# fixed color bin would not. Matching two distributions in the Wasserstein-2 sense
+# compares their quantile functions level by level, so the correction matches the
+# histograms of all layers in a patch under one gain: histogram matching under a gain.
 #
-# Per-channel quantiles follow a light per channel exactly, like the median. Points on
-# the main colour axis (:class:`~darsia.AxisColors`) are points of the joint colour
-# distribution on one colour axis per layer, which a light of changing colour turns,
-# so they follow it only approximately. They need the axis of
-# :class:`~darsia.signals.color.statistics.AxialDistance`, fitted for this variant
-# instead of the per-channel quantiles, together with its median
-# (:class:`~darsia.MedianColors`). The gradient above is such a light (30 % in red,
-# 10 % in blue), and the error of the recovered gradient shows the difference.
+# Five variants are fitted on the baseline and on the photo under the known gradient;
+# shown is the error of the recovered gradient in red:
+#
+# * ``quantiles = [50]``, the median (default);
+# * ``quantiles = [10, 50, 90]``;
+# * ``quantiles = [10, 25, 50, 75, 90]``;
+# * ``quantiles = [10, 50, 90]`` with ``quantile_weights = "normal"``: the levels count
+#   by their sampling noise (0.54 at 10 and 90 %, 1 at the median);
+# * the median and points on the main color axis of each layer
+#   (:class:`~darsia.AxisColors`), not available in the workflows. They need the axis of
+#   :class:`~darsia.signals.color.statistics.AxialDistance` instead of the per-channel
+#   quantiles, and follow a light of changing color only approximately, because such a
+#   light turns the axis.
+#
+# All quantile variants recover the gradient as well as the median; the axis points
+# less well, as the gradient changes the color of the light (30 % in red, 10 % in blue).
 
 REFERENCES = {
-    "median (q50)": (darsia.QuantileColors((50,)),),
-    "quantiles 10, 50, 90": (darsia.QuantileColors((10, 50, 90)),),
-    "quantiles 10, 25, 50, 75, 90": (darsia.QuantileColors((10, 25, 50, 75, 90)),),
-    "quantiles 10, 50, 90, weighted": (
+    "quantiles [50] (median)": (darsia.QuantileColors((50,)),),
+    "quantiles [10, 50, 90]": (darsia.QuantileColors((10, 50, 90)),),
+    "quantiles [10, 25, 50, 75, 90]": (darsia.QuantileColors((10, 25, 50, 75, 90)),),
+    "quantiles [10, 50, 90], normal": (
         darsia.QuantileColors((10, 50, 90), weight=darsia.normal_quantile_weight),
     ),
     "median + axis points": (darsia.MedianColors(), darsia.AxisColors()),
@@ -363,34 +369,34 @@ for ax, (name, references) in zip(axes, REFERENCES.items()):
     print(f"{name:30s} red: fitted / expected gain {low:.3f}-{high:.3f} (1-99 %)")
 
 # %%
-# The fit with the quantiles reports a mismatch per reference colour (in percent, here
-# blue, the darkest channel). The dark quantiles fit worst, most in the thick layers:
-# the points of a distribution do not quite agree about the light, and the fit splits
-# the difference: here the distributions of the thick layers are wider in darker
-# patches, and a gain moves a distribution but cannot change its shape.
+# With several levels, the fit reports the mismatch per level (column ``reference`` of
+# ``illumination_regions.csv``; here the spread after the correction in blue, the
+# darkest channel, for ``[10, 50, 90]``). The dark quantiles fit worst, most in the
+# thick layers: the levels of a distribution do not quite agree about the light. Here
+# the distributions of the thick layers are wider in darker patches, and a gain moves a
+# distribution but cannot change its shape.
 
-table = correction_for(baseline, references=REFERENCES["quantiles 10, 50, 90"])
+table = correction_for(baseline, references=REFERENCES["quantiles [10, 50, 90]"])
 table = table.region_table()
 print(
     table.pivot(index="region", columns="reference", values="after_b_percent").round(1)
 )
 
 # %%
-# On the baseline itself, the fits differ from the median alone most in blue, with a
-# tilt from top to bottom: the blue gain of the upper layers is about 10 % higher with
-# the quantiles and 10-25 % with the axis points, the middle about the same, and the bottom
-# edge, where the gain is extrapolated, 10-30 % lower. The finer histogram (five levels)
-# gives almost the same gain as the coarse one (three levels): more levels add points
-# between those already there, not new information about the light. Weighting the
-# levels by their sampling noise (:func:`~darsia.normal_quantile_weight`: 0.54 at 10 and
-# 90 %, 1 at the median) moves the gain part of the way back to that of the median; on
-# the gradient, all quantile fits recover the light equally well. Blue is the darkest
-# channel of these sands, and there the reference colours disagree most about the
-# light. Red and green differ by a few percent.
+# On the baseline itself, the gains differ from that of the median most in blue, with a
+# tilt from top to bottom: the blue gain of the top layer is about 10 % higher with the
+# quantiles and about 20 % with the axis points, the middle about the same, and the
+# bottom edge, where the gain is extrapolated, 10-20 % lower. The finer histogram (five
+# levels) gives almost the same gain as the coarse one (three levels): more levels add
+# points between those already there, not new information about the light. The normal
+# weights move the gain a little back towards that of the median. Red and green differ
+# less. The median (default) is the robust choice; more levels tie the gain to the
+# darker and brighter grains as well, at the price of a larger mismatch where the
+# distributions change their shape.
 
 fig, axes = plt.subplots(2, 2, figsize=(9, 5.2), layout="constrained")
 for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
-    ratio = gains[name][..., 2] / gains["median (q50)"][..., 2]
+    ratio = gains[name][..., 2] / gains["quantiles [50] (median)"][..., 2]
     im = ax.imshow(ratio, cmap="coolwarm", vmin=0.8, vmax=1.25)
     ax.set_title(f"gain (blue): {name} / median", fontsize=10)
     ax.set_axis_off()
@@ -401,20 +407,24 @@ for ax, name in zip(axes.ravel(), list(REFERENCES)[1:]):
 # -------------------------------------------
 # A gain per channel cannot undo a light that mixes the channels, e.g. a spectrum of
 # the light that changes over the rig, seen through the overlapping color bands of the
-# camera. Here the gradient above is joined by such a light: blue picks up red, 6 % of
-# it on the right and -6 % on the left. Within a patch this turns the color cloud of
-# every layer the same way, so the main color axes of the layers tilt across the rig.
+# camera. The sign is a corrected baseline in which the same sand still changes its hue,
+# not only its brightness, across the rig. Here the gradient above is joined by such a
+# light: blue picks up red, 6 % of it on the right and -6 % on the left. Within a patch
+# this turns the color cloud of every layer the same way, so the main color axes of the
+# layers tilt across the rig.
 #
-# :class:`~darsia.AxisIlluminationCorrection` follows the gain (in the workflows:
-# ``[corrections.axis_illumination]``, applied after
-# ``[corrections.color_statistics_illumination]``). Per patch it takes points along the
-# main color axis of each layer
-# (:class:`~darsia.signals.color.statistics.AxisQuantiles`: 10, 50 and 90 % of the
-# positions along the axis), which follow any affine map of line-shaped colors, and
-# fits a small affine map :math:`c \mapsto \exp(\Lambda) c + b` that takes them to the
-# typical points of the layer. Fitted on the mixed photo after its gain, it should bring
-# the colors back to those of the baseline after its own gain (as above, up to a
-# constant per channel). Shown is the error in blue, the channel the mixing changes.
+# In the workflows, ``[corrections.axis_illumination]``
+# (:class:`~darsia.AxisIlluminationCorrection`) corrects this. It runs after
+# ``[corrections.color_statistics_illumination]`` if that is active, or alone; it works
+# best after the gain, which takes the bulk of an uneven light, because its map is
+# fitted to first order. Per patch it takes points along the main color axis of each
+# layer (``levels``, default ``[10, 50, 90]`` % of the positions along the axis;
+# :class:`~darsia.signals.color.statistics.AxisQuantiles`), which follow any affine map
+# of line-shaped colors, and fits a small affine map :math:`c \mapsto \exp(\Lambda) c +
+# b` that takes them to the typical points of the layer. Here it is fitted on the mixed
+# photo after its gain; it should bring the colors back to those of the baseline after
+# its own gain and axis map (up to a constant per channel). Shown is the error in blue,
+# the channel the mixing changes.
 
 x = 2 * cols - 1
 mixed = lit.img.copy()
@@ -468,14 +478,15 @@ for name, error in errors.items():
     )
 
 # %%
-# The axis correction removes about half of the large errors; the typical error was
+# The axis correction cuts the large errors (95 %) by about 40 %; the typical error was
 # small already. It recovers only part of the light: the map is fitted to first order,
 # and the typical points of each layer are its medians over the patches, which keep
 # light that goes with where the layer lies. The segment report measures what is left
 # per layer, from the statistics fitted before and after the correction: the tilt
 # (degrees) of the segment from the 10 % to the 90 % point against the typical segment,
 # and the misfit of the points (% of their norm), as medians over the patches of the
-# layer (in the workflows: ``axis_illumination_segments.csv`` in the rig figures).
+# layer. The workflows save it as ``axis_illumination_segments.csv``, with the 90th
+# percentiles as well.
 
 after = PatchwiseColorStatistics(
     AxisQuantiles(), patches=AXIS_PATCHES, min_cover=0.024
@@ -499,14 +510,16 @@ print(
 )
 
 # %%
-# The tilt and the misfit shrink for most layers. A layer with few pixels in its
-# patches weighs little in the maps of these patches, and can end slightly worse.
+# Tilt and misfit shrink for most layers; where one grows, it was small before or grows
+# little: the map of a patch is shared by all its layers and fits them together.
 #
-# The size of the log map, :math:`|\Lambda|`, shows where the correction acts. Fitted
-# on the baseline itself, it is what this rig shows after the gain, largest at the
-# borders, where the map is extrapolated. The difference of the maps fitted on the
-# mixed photo and on the baseline is the added mixing as the correction sees it: it
-# grows from the centre to the left and right, most in the corners (extrapolated).
+# The size of the log map, :math:`|\Lambda|`, shows where the correction acts (in the
+# workflows: ``axis_illumination_map.jpg``; the corrected baseline is
+# ``axis_illumination_corrected_baseline.jpg``). Fitted on the baseline itself, it is
+# what this rig shows after the gain, largest at the borders, where the map is
+# extrapolated. The difference of the maps fitted on the mixed photo and on the
+# baseline is the added mixing as the correction sees it: it grows from the center to
+# the left and right, most in the corners (extrapolated).
 #
 # The map is fitted on the colors of the baseline, which are those of the sand and
 # spread over a narrow range in each patch; a tracer changes the colors much more. So
@@ -515,10 +528,10 @@ print(
 # the gain; four times coarser per direction cut the ripples to a third). Keep the axis
 # patches coarse, the frame and other materials out of the fitted area (``rois``,
 # ``no_rois``), and the damping (``damping``, default 1) between 1 and 3: a larger
-# damping corrects less, and disturbs the tracer colors less. Outside the fitted area (gray
-# above: the water and the color checker) the map is extrapolated as well and need not
-# fit these materials. Baselines with more colors than those of the sand would pin the
-# map down for other colors.
+# damping corrects less, and disturbs the tracer colors less. Outside the fitted area
+# (gray above: the water and the color checker) the map is extrapolated as well and
+# need not fit these materials. Baselines with more colors than those of the sand would
+# pin the map down for other colors.
 
 
 def log_map(axis: darsia.AxisIlluminationCorrection) -> np.ndarray:
@@ -542,15 +555,45 @@ for ax, (name, size), vmax in zip(axes, sizes.items(), (0.2, 0.05)):
     fig.colorbar(im, ax=ax, shrink=0.9)
 
 # %%
+# Settings at a glance
+# --------------------
+# ``[corrections.color_statistics_illumination]``, the gain per channel:
+#
+# * ``regions = "facies"`` (default): layers of one sand form one region; ``"labels"``
+#   fits each layer on its own. See "Same sand, one region".
+# * ``rois``, ``no_rois``, ``labels``: fit on the sand only, without the water, the
+#   frame and the color checker. See "The baseline and the fitted area".
+# * ``patches`` (default ``[20, 20]``): the gain is interpolated between the patch
+#   centers; finer patches follow the light more closely, but hold fewer pixels of each
+#   layer. ``min_cover`` (default 0.02): the share of a patch a layer must cover to
+#   count there. ``smoothing`` (default 0, in patches): against noisy patches.
+# * ``quantiles`` (default ``[50]``, the median) and ``quantile_weights``. See "More
+#   reference colors".
+# * ``min_median``, ``map_resolution``: numerical; the defaults suit all usual rigs.
+# * After the setup, check ``illumination_corrected_baseline.jpg``, and the mismatch in
+#   ``illumination_light.jpg`` and ``illumination_regions.csv``. See "Reading the fit".
+#
+# ``[corrections.axis_illumination]``, if the same sand still changes its hue across
+# the corrected baseline:
+#
+# * ``patches`` (default ``[10, 20]``): coarser than for the gain. ``rois``,
+#   ``no_rois``: the sand without the frame and its shadows. ``damping`` (default 1):
+#   between 1 and 3, larger if tracer colors ripple. See "Mixing of the channels".
+# * ``levels`` (default ``[10, 50, 90]``); ``regions``, ``labels``, ``min_cover``,
+#   ``map_resolution`` as above.
+# * After the setup, check ``axis_illumination_corrected_baseline.jpg``,
+#   ``axis_illumination_map.jpg`` and ``axis_illumination_segments.csv``.
+
+# %%
 # What this model assumes
 # -----------------------
-# * Each region (layer or facies) has one colour distribution, the same in every
-#   patch; a real colour trend inside a region is corrected away as if it were light.
-# * The light multiplies each colour channel on its own: brighter or dimmer, and
+# * Each region (layer or facies) has one color distribution, the same in every
+#   patch; a real color trend inside a region is corrected away as if it were light.
+# * The light multiplies each color channel on its own: brighter or dimmer, and
 #   possibly warmer or cooler, but without mixing the channels (a mixing is left to
 #   the axis correction, see above).
-# * The colours the fit knows are those of the baseline. That the gain is also right
-#   for other colours, such as a tracer, follows from the previous point, not from the
+# * The colors the fit knows are those of the baseline. That the gain is also right
+#   for other colors, such as a tracer, follows from the previous point, not from the
 #   data.
 # * The photos record the light as a product: no added light (stray light, black
 #   level), and no tone mapping that adapts across the image (the adaptive range or HDR
@@ -559,6 +602,7 @@ for ax, (name, size), vmax in zip(axes, sizes.items(), (0.2, 0.05)):
 #   darker patches, which no gain can correct. Keep the camera settings fixed.
 #
 # The model, the fit, these assumptions and their consequences are written out with
-# formulas in the Notes of :class:`~darsia.ColorStatisticsIlluminationCorrection`.
+# formulas in the Notes of :class:`~darsia.ColorStatisticsIlluminationCorrection`; the
+# axis map in those of :class:`~darsia.AxisIlluminationCorrection`.
 
 plt.show()
