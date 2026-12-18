@@ -105,7 +105,7 @@ example "Illumination correction from colour statistics".
 regions = "facies"   # or "labels"
 labels = [1, 2]      # fit on the sand only, not the air/frame above it
 patches = [20, 20]
-min_pixels = 2000
+min_cover = 0.02
 smoothing = 0.0
 quantiles = [50]     # or [10, 50, 90]: also the dark and bright grains
 quantile_weights = "equal"
@@ -129,9 +129,10 @@ measured light per patch: it may have steps, while the gain applied to the image
 zero inside a facies by construction and shows only where facies meet; a few percent
 there is usual, and it is the colour error left after the correction. A mismatch that
 follows the facies boundaries means a facies is not one colour, or the facies respond
-differently to the light. A patch counts for a facies from `min_pixels` on; where a
-facies fills only a thin strip of a patch (e.g. just below the water line), that strip
-alone decides the light of the patch, so raise `min_pixels` if such strips matter.
+differently to the light. A patch counts for a facies once the facies covers `min_cover`
+of it (a share, 0-1); where a facies fills only a thin strip of a patch (e.g. just
+below the water line), that strip alone decides the light of the patch, so raise
+`min_cover` if such strips matter.
 
 **`[corrections.axis_illumination]`** — corrects a light whose colour turns over the
 rig, which a gain per channel cannot: per patch, an affine colour map moves points
@@ -144,7 +145,7 @@ each region's points over the patches, before and after) to the rig figures.
 regions = "facies"
 labels = [1, 2]
 patches = [10, 20]     # coarser than for the gain per channel
-min_pixels = 2000
+min_cover = 0.02
 levels = [10, 50, 90]  # points along the axis
 damping = 1.0          # larger: weaker and smoother
 ```

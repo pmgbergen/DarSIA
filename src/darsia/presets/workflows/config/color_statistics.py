@@ -6,6 +6,8 @@ Used as `[image_porosity.color_statistics]`; usable as a sub-table of other sect
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
+from darsia.signals.color.statistics.patchwise import MIN_COVER
+
 from .utils import load_choice
 
 ColorStatisticName = Literal["axial", "isotropic"]
@@ -26,7 +28,7 @@ class ColorStatisticsConfig:
 
         statistic = "axial"       # or "isotropic"
         patches = [20, 20]
-        min_pixels = 2000
+        min_cover = 0.02
         smoothing = 0.0           # in patches
         noise_percentile = 90.0   # 0-100; local distances below: value 1
         key_percentile = 99.5     # 0-100, >= noise + 1; above: value 0
@@ -60,17 +62,17 @@ class ColorStatisticsConfig:
         },
     )
     """Number of patches ``(rows, cols)``."""
-    min_pixels: int = field(
-        default=2000,
+    min_cover: float = field(
+        default=MIN_COVER,
         metadata={
-            "name": "Minimum pixels",
+            "name": "Minimum cover",
             "help": (
-                "Pixels of a label a patch needs for its own fit; patches with fewer "
-                "take the values of their neighbours."
+                "Share of a patch (0-1) a label must cover for its own fit; patches "
+                "with less take the values of their neighbours."
             ),
         },
     )
-    """Pixels of a label a patch needs for its own fit."""
+    """Share of a patch a label must cover for its own fit."""
     smoothing: float = field(
         default=0.0,
         metadata={
@@ -167,7 +169,11 @@ class ColorStatisticsConfig:
                 f"{context} patches must be 2 positive integers, got {patches!r}"
             )
         self.patches = (int(patches[0]), int(patches[1]))
-        self.min_pixels = int(sec.get("min_pixels", self.min_pixels))
+        self.min_cover = float(sec.get("min_cover", self.min_cover))
+        if not 0 < self.min_cover <= 1:
+            raise ValueError(
+                f"{context} min_cover must be in (0, 1], got {self.min_cover}"
+            )
         self.smoothing = float(sec.get("smoothing", self.smoothing))
         if self.smoothing < 0:
             raise ValueError(f"{context} smoothing must be >= 0, got {self.smoothing}")

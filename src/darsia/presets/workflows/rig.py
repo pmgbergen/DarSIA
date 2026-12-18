@@ -954,7 +954,7 @@ class Rig:
         statistics = PatchwiseColorStatistics(
             ChannelQuantiles(levels),
             patches=config.patches,
-            min_pixels=config.min_pixels,
+            min_cover=config.min_cover,
             smoothing=config.smoothing,
         )
         regions = self.regions(config.regions)
@@ -1071,7 +1071,7 @@ class Rig:
             return PatchwiseColorStatistics(
                 AxisQuantiles(tuple(config.levels)),
                 patches=config.patches,
-                min_pixels=config.min_pixels,
+                min_cover=config.min_cover,
             )
 
         regions = self.regions(config.regions)

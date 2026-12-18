@@ -24,6 +24,9 @@ SeedLike = int | np.integer | Sequence[int] | np.random.SeedSequence
 """Seed types of SPEC 7."""
 RNGLike = np.random.Generator | np.random.BitGenerator
 """Generator types of SPEC 7."""
+MIN_COVER = 0.02
+"""Default share of a patch a label must cover for its own fit (about 1750 pixels for
+20 x 20 patches on a 35-Mpx photo)."""
 
 _PASS_1, _PASS_2, _POOLED = 1, 2, 3
 """Stages of the random samples of a fit (part of their spawn keys)."""
@@ -152,8 +155,10 @@ class PatchwiseColorStatistics:
     **Fit.** A group is label :math:`k` in patch :math:`p`, with :math:`n_k(p)`
     pixels (`counts`). The shared parameters of a label, if the statistic has any,
     come from random samples of its patches (`sample_size`); a patch with
-    :math:`n_k(p) \ge n_{\min}` (`min_pixels`) gets its own fit :math:`\theta_k(p)`,
-    on at most `group_size` random pixels.
+    :math:`n_k(p) \ge n_{\min}` gets its own fit :math:`\theta_k(p)`, on at most
+    `group_size` random pixels. The threshold :math:`n_{\min}` (`min_pixels`) is
+    `min_cover` times the mean patch area, so it keeps its meaning for any image size
+    and number of patches.
 
     **Random samples** (`rng`). Each sample draws from its own generator, seeded from
     the entropy of the fit and the stage, label and patch
@@ -181,7 +186,7 @@ class PatchwiseColorStatistics:
         self,
         model: ColorStatistics,
         patches: tuple[int, int] = (20, 20),
-        min_pixels: int = 2000,
+        min_cover: float = MIN_COVER,
         smoothing: float = 0.0,
         sample_size: int = 200_000,
         group_size: int = 100_000,
@@ -195,8 +200,9 @@ class PatchwiseColorStatistics:
             Statistic fitted per patch and label.
         patches : tuple[int, int]
             Number of patches (rows, cols).
-        min_pixels : int
-            Pixels of a label a patch needs for its own fit.
+        min_cover : float
+            Share of a patch, in (0, 1], a label must cover for its own fit (see
+            `min_pixels`).
         smoothing : float
             Gaussian standard deviation on the patch grid, in patches.
         sample_size : int
@@ -211,10 +217,13 @@ class PatchwiseColorStatistics:
             (unlike the SPEC default ``None``) makes fits reproducible.
 
         """
+        if not 0 < min_cover <= 1:
+            raise ValueError(f"min_cover must be in (0, 1], got {min_cover}.")
         self.model = model
         """Statistic fitted per patch and label."""
         self.patches = (int(patches[0]), int(patches[1]))
-        self.min_pixels = int(min_pixels)
+        self.min_cover = float(min_cover)
+        """Share of a patch a label must cover for its own fit."""
         self.smoothing = float(smoothing)
         self.sample_size = int(sample_size)
         self.group_size = int(group_size)
@@ -239,6 +248,15 @@ class PatchwiseColorStatistics:
         """Rows of each row of patches."""
         self.col_slices: list[slice] = []
         """Columns of each column of patches."""
+
+    @property
+    def min_pixels(self) -> int:
+        """Pixels of a label a patch needs for its own fit: `min_cover` times the mean
+        patch area of the image fitted on (known after `fit`)."""
+        if self.shape is None:
+            raise ValueError("min_pixels follows from the image: fit first.")
+        area = self.shape[0] * self.shape[1] / (self.patches[0] * self.patches[1])
+        return max(1, round(self.min_cover * area))
 
     @staticmethod
     def _sample(

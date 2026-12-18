@@ -343,20 +343,20 @@ quantile_weights = "normal"
         f"""
 [corrections.color_statistics_illumination]
 patches = [2, 4]
-min_pixels = 100
+min_cover = 0.1
 map_resolution = 1.0
 {quantiles_section}{checker_section}"""
         if illumination
         else ""
     )
-    # Axis patches finer than the gain's, with few pixels: the thin seal then has points
+    # Axis patches finer than the gain's, a small cover: the thin seal then has points
     # of its own in most patches. A patch of the sand alone fixes the map only along the
     # sand colours and would turn the seal colour.
     if axis:
         illumination_section += """
 [corrections.axis_illumination]
 patches = [4, 4]
-min_pixels = 30
+min_cover = 0.06
 map_resolution = 1.0
 """
     corrections = (
@@ -443,7 +443,7 @@ boundary_band = 1
 
 [image_porosity.color_statistics]
 patches = [2, 4]
-min_pixels = 100
+min_cover = 0.1
 
 [[color_path]]
 name = "path"

@@ -155,7 +155,7 @@ show_maps(
 # On this image both find the same grains; axial flags slightly more of the faint
 # ones.
 
-statistics = {"patches": [6, 10], "min_pixels": 500}
+statistics = {"patches": [6, 10], "min_cover": 0.06}
 axial = porosity({"method": "color_statistics", "color_statistics": statistics})
 isotropic = porosity(
     {

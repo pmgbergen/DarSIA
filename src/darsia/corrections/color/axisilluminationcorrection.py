@@ -389,8 +389,8 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
                         weights.append(own * reference.weight(name))
             if not points:
                 raise ValueError(
-                    "No (chosen) region has a patch with enough pixels (min_pixels) for "
-                    "an axis illumination correction."
+                    "No (chosen) region covers enough of a patch (min_cover) for an "
+                    "axis illumination correction."
                 )
             points, weights = np.array(points), np.array(weights)
             log_map, offset = fit_affine_residual(
