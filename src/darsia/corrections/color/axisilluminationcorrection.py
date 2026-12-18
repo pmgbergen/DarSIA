@@ -1,10 +1,11 @@
-"""Illumination correction beyond the diagonal: an affine residual map per patch.
+"""Illumination correction beyond the diagonal: an affine map per patch.
 
-Applied after :class:`~darsia.ColorStatisticsIlluminationCorrection` (per-channel gain),
-it matches the 3-D color histograms of each region across the patches through points
+It matches the 3-D color histograms of each region across the patches through points
 along each patch's own main color axis (`AxisQuantiles`): a small affine map per patch,
-in exp-log form ``c -> expm(Lambda(p)) c + b(p)``. The model, the fit and its limits are
-written out in the Notes of `AxisIlluminationCorrection`.
+in exp-log form ``c -> expm(Lambda(p)) c + b(p)``. Usable alone, but best after
+:class:`~darsia.ColorStatisticsIlluminationCorrection` (per-channel gain): the fit is
+first order, so it corrects a strong uneven light only in part. The model, the fit and
+its limits are written out in the Notes of `AxisIlluminationCorrection`.
 """
 
 from __future__ import annotations
@@ -237,7 +238,7 @@ if NUMBA_AVAILABLE:
 
 
 class AxisIlluminationCorrection(darsia.BaseCorrection):
-    r"""Affine residual illumination correction from points along the color axes.
+    r"""Affine illumination correction from points along the color axes.
 
     Setup (`setup`) on a baseline, typically already corrected per channel
     (:class:`~darsia.ColorStatisticsIlluminationCorrection`; alone, the first-order fit
@@ -255,11 +256,12 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
 
     Notes
     -----
-    **Model.** After the per-channel gain, the light left is an affine map per patch,
-    :math:`c \mapsto M(p)\, c + b(p)`: a mixing of the channels (e.g. a spectrum of
-    the light that changes over the rig, seen through overlapping camera bands) and
-    an offset (e.g. stray light). It turns and stretches the 3-D color distribution
-    of every region in the patch in the same way.
+    **Model.** The light, or what the per-channel gain leaves of it, is an affine map
+    per patch, :math:`c \mapsto M(p)\, c + b(p)`: a gain per channel (diagonal
+    :math:`M`), a mixing of the channels (e.g. a spectrum of the light that changes
+    over the rig, seen through overlapping camera bands) and an offset (e.g. stray
+    light). It turns and stretches the 3-D color distribution of every region in the
+    patch in the same way.
 
     **Data: segment points.** The colors of a region in a patch spread mostly along
     one line, :math:`c = m + t a` (grains darker and brighter than the typical color).
