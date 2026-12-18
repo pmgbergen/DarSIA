@@ -8,7 +8,7 @@ import numpy as np
 
 from darsia.corrections.color.axisilluminationcorrection import DAMPING
 from darsia.corrections.color.colorstatisticsilluminationcorrection import (
-    COARSE_WIDTH,
+    MAP_RESOLUTION,
     MIN_MEDIAN,
 )
 from darsia.signals.color.statistics.marginal import check_levels
@@ -1182,7 +1182,7 @@ class ColorStatisticsIlluminationCorrectionConfig:
         quantile_weights = "equal"  # or "normal"
         # Numerical options; the defaults suit all usual rigs.
         min_median = 1e-3
-        coarse_width = 1000
+        map_resolution = 0.125
 
     """
 
@@ -1316,18 +1316,18 @@ class ColorStatisticsIlluminationCorrectionConfig:
         },
     )
     """Lower bound of the median colours."""
-    coarse_width: int = field(
-        default=COARSE_WIDTH,
+    map_resolution: float = field(
+        default=MAP_RESOLUTION,
         metadata={
-            "name": "Gain raster width (numerical)",
+            "name": "Map resolution (numerical)",
             "help": (
-                "Approximate width in pixels of the raster the gain is evaluated on "
-                "before it is interpolated to the image. Should be several times the "
-                "number of patches across. Numerical; the default suits all usual rigs."
+                "Fraction of the image resolution the gain is evaluated on before "
+                "it is interpolated bilinearly to every pixel (1: every pixel). "
+                "Numerical; the default 0.125 suits all usual rigs."
             ),
         },
     )
-    """Approximate width of the raster the gain is evaluated on."""
+    """Resolution of the raster the gain is evaluated on (fraction of the image)."""
 
     def load(
         self, sec: dict, roi_registry: "RoiRegistry | None" = None
@@ -1385,12 +1385,16 @@ class ColorStatisticsIlluminationCorrectionConfig:
             sec, "quantile_weights", self.quantile_weights, QuantileWeights, context
         )
         self.min_median = float(sec.get("min_median", self.min_median))
-        self.coarse_width = int(sec.get("coarse_width", self.coarse_width))
-        for name in ("min_median", "coarse_width"):
-            if not getattr(self, name) > 0:
-                raise ValueError(
-                    f"{context} {name} must be positive, got {getattr(self, name)}"
-                )
+        if not self.min_median > 0:
+            raise ValueError(
+                f"{context} min_median must be positive, got {self.min_median}"
+            )
+        self.map_resolution = float(sec.get("map_resolution", self.map_resolution))
+        if not 0 < self.map_resolution <= 1:
+            raise ValueError(
+                f"{context} map_resolution must be in (0, 1], "
+                f"got {self.map_resolution}"
+            )
         return self
 
 
@@ -1418,7 +1422,7 @@ class AxisIlluminationCorrectionConfig:
         levels = [10, 50, 90]  # points along the axis (percent); at least two
         damping = 1.0        # larger: smoother and weaker
         # Numerical option; the default suits all usual rigs.
-        coarse_width = 1000
+        map_resolution = 0.125
 
     """
 
@@ -1522,18 +1526,18 @@ class AxisIlluminationCorrectionConfig:
         },
     )
     """Damping of the linear part, relative to the spread of a patch's points."""
-    coarse_width: int = field(
-        default=COARSE_WIDTH,
+    map_resolution: float = field(
+        default=MAP_RESOLUTION,
         metadata={
-            "name": "Map raster width (numerical)",
+            "name": "Map resolution (numerical)",
             "help": (
-                "Approximate width in pixels of the raster the map is evaluated on "
-                "before it is interpolated to the image. Numerical; the default suits "
-                "all usual rigs."
+                "Fraction of the image resolution the map is evaluated on before "
+                "it is interpolated bilinearly to every pixel (1: every pixel). "
+                "Numerical; the default 0.125 suits all usual rigs."
             ),
         },
     )
-    """Approximate width of the raster the map is evaluated on."""
+    """Resolution of the raster the map is evaluated on (fraction of the image)."""
 
     def load(
         self, sec: dict, roi_registry: "RoiRegistry | None" = None
@@ -1585,12 +1589,14 @@ class AxisIlluminationCorrectionConfig:
         if len(self.levels) < 2:
             raise ValueError(f"{context} levels must hold at least two levels.")
         self.damping = float(sec.get("damping", self.damping))
-        self.coarse_width = int(sec.get("coarse_width", self.coarse_width))
-        for name in ("damping", "coarse_width"):
-            if not getattr(self, name) > 0:
-                raise ValueError(
-                    f"{context} {name} must be positive, got {getattr(self, name)}"
-                )
+        if not self.damping > 0:
+            raise ValueError(f"{context} damping must be positive, got {self.damping}")
+        self.map_resolution = float(sec.get("map_resolution", self.map_resolution))
+        if not 0 < self.map_resolution <= 1:
+            raise ValueError(
+                f"{context} map_resolution must be in (0, 1], "
+                f"got {self.map_resolution}"
+            )
         return self
 
 

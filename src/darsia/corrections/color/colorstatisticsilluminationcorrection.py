@@ -43,8 +43,22 @@ logger = logging.getLogger(__name__)
 
 MIN_MEDIAN = 1e-3
 """Default lower bound of the median colours (colours in [0, 1]; finite log)."""
-COARSE_WIDTH = 1000
-"""Default approximate width of the raster the gain is evaluated on before upsampling."""
+MAP_RESOLUTION = 0.125
+"""Default resolution of the raster the gain is evaluated on before upsampling, as a
+fraction of the image resolution (1: every pixel)."""
+
+
+def _raster(shape: tuple[int, int], resolution: float) -> tuple[np.ndarray, np.ndarray]:
+    """Rows and columns (pixels) of a raster at `resolution` of an image of `shape`.
+
+    The raster cells are centred as in `cv2.resize`, so that bilinear upsampling lands
+    on the pixel positions.
+    """
+    size = [max(1, round(n * resolution)) for n in shape]
+    rows, cols = (
+        (np.arange(n) + 0.5) * (full / n) - 0.5 for n, full in zip(size, shape)
+    )
+    return rows, cols
 
 
 def fit_light(
@@ -279,8 +293,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     fit (colours, residuals, groups) are stored.
 
     Correction (`correct_array`): the image times the gain, per colour channel, in blocks
-    of rows (bounded memory); the gain is upsampled from a raster of about
-    `coarse_width` columns, evaluated once.
+    of rows (bounded memory); the gain is upsampled from a raster at `map_resolution`
+    of the image resolution, evaluated once.
 
     Notes
     -----
@@ -460,8 +474,9 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
     outer centres), :math:`G(x) = \exp(\widetilde{\log g}(x)) > 0`.
 
     **Correction.** :math:`I(x) \mapsto G(x)\, I(x)` for every image :math:`I`; the gain
-    is evaluated on a raster of about `coarse_width` columns and upsampled bilinearly.
-    With raster step :math:`h` and patch size :math:`L` (pixels), the relative error is
+    is evaluated on a raster at `map_resolution` of the image resolution and upsampled
+    bilinearly. With raster step :math:`h` (pixels, the inverse of `map_resolution`)
+    and patch size :math:`L` (pixels), the relative error is
     about :math:`(h/L)^2/8`, far below the image noise unless the patches are only a few
     raster cells wide.
 
@@ -530,8 +545,8 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         """Gain per colour channel at the patch centres (3, R, C)."""
         self.shape: tuple[int, int] | None = None
         """Shape (rows, cols) of the images the correction was set up for."""
-        self.coarse_width: int = COARSE_WIDTH
-        """Approximate width of the raster the gain is evaluated on (see `coarse`)."""
+        self.map_resolution: float = MAP_RESOLUTION
+        """Resolution of the raster the gain is evaluated on (see `coarse`)."""
         # Diagnostics of the fit (setup only; stored, not needed to correct).
         self.region_ids: np.ndarray | None = None
         """Region of each reference colour the light was fitted on (K,)."""
@@ -567,7 +582,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         statistics: PatchwiseColorStatistics,
         ids: list[int] | None = None,
         min_median: float = MIN_MEDIAN,
-        coarse_width: int = COARSE_WIDTH,
+        map_resolution: float = MAP_RESOLUTION,
         references: Sequence[ReferenceColors] = (QuantileColors(),),
         mask: darsia.Image | None = None,
     ) -> ColorStatisticsIlluminationCorrection:
@@ -588,9 +603,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         min_median : float
             Lower bound of the reference colours (colours in [0, 1]), for a finite log;
             bounded colours get almost no weight.
-        coarse_width : int
-            Approximate width of the raster the gain is evaluated on before it is
-            upsampled bilinearly to the image (see `coarse`); kept for the correction.
+        map_resolution : float
+            Resolution of the raster the gain is evaluated on before it is upsampled
+            bilinearly to the image, as a fraction of the image resolution, in (0, 1]
+            (see `coarse`); kept for the correction.
         references : Sequence[ReferenceColors]
             Reference colours of each region (default: all levels of the
             `ChannelQuantiles` model), e.g. ``(QuantileColors((10, 50, 90)),)``; see the
@@ -606,12 +622,10 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             Self.
 
         """
-        for name, value in (
-            ("min_median", min_median),
-            ("coarse_width", coarse_width),
-        ):
-            if not value > 0:
-                raise ValueError(f"{name} must be positive, got {value}.")
+        if not min_median > 0:
+            raise ValueError(f"min_median must be positive, got {min_median}.")
+        if not 0 < map_resolution <= 1:
+            raise ValueError(f"map_resolution must be in (0, 1], got {map_resolution}.")
         with darsia.timed("illumination: colour statistics fit"):
             statistics.fit(baseline, regions, mask=mask)
 
@@ -674,7 +688,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         self.rows = np.asarray(statistics.rows, dtype=float)
         self.cols = np.asarray(statistics.cols, dtype=float)
         self.shape = tuple(int(n) for n in baseline.img.shape[:2])
-        self.coarse_width = int(coarse_width)
+        self.map_resolution = float(map_resolution)
         self._fields = None
         self._coarse = None
         logger.info(
@@ -839,20 +853,14 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
 
     @property
     def coarse(self) -> np.ndarray:
-        """Gain on a raster of about `coarse_width` columns, (Hc, Wc, 3) float32.
+        """Gain on a raster at `map_resolution`, (Hc, Wc, 3) float32.
 
         The raster cells are centred as in `cv2.resize`, so that bilinear upsampling
         lands on the pixel positions; the gain is smooth, so the upsampled gain equals
         the spline up to far below the noise of an image.
         """
         if self._coarse is None:
-            height, width = self.shape
-            step = max(1, width // self.coarse_width)
-            size = (max(1, round(height / step)), max(1, round(width / step)))
-            rows, cols = (
-                (np.arange(n) + 0.5) * (full / n) - 0.5
-                for n, full in zip(size, self.shape)
-            )
+            rows, cols = _raster(self.shape, self.map_resolution)
             self._coarse = self.gain(rows, cols).astype(np.float32)
         return self._coarse
 
@@ -945,7 +953,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
             cols=self.cols,
             grid=self.grid,
             shape=np.array(self.shape),
-            coarse_width=np.array(self.coarse_width),
+            map_resolution=np.array(self.map_resolution),
             **diagnostics,
         )
         logger.info(f"Illumination correction saved to {path}.")
@@ -964,10 +972,7 @@ class ColorStatisticsIlluminationCorrection(darsia.BaseCorrection):
         self.cols = data["cols"]
         self.grid = data["grid"]
         self.shape = tuple(int(n) for n in data["shape"])
-        # Files saved before `coarse_width` was stored used the default.
-        self.coarse_width = (
-            int(data["coarse_width"]) if "coarse_width" in data.files else COARSE_WIDTH
-        )
+        self.map_resolution = float(data["map_resolution"])
         for name in self._DIAGNOSTICS:
             setattr(self, name, data[name] if name in data.files else None)
         if self.region_references is None and self.region_ids is not None:

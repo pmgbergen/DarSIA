@@ -116,7 +116,7 @@ and bright grains, which see the same light; the gain then holds for more than t
 typical colour. With "normal" weights, levels far from the median count less, as they
 are noisier. The table `illumination_regions.csv` gets one row per facies and level.
 
-The fields marked "(numerical)" — `min_median`, `coarse_width` — tune the fit and
+The fields marked "(numerical)" — `min_median`, `map_resolution` — tune the fit and
 the interpolation of the gain; the defaults suit all usual rigs. The light itself is
 fitted exactly, without iterations to tune.
 

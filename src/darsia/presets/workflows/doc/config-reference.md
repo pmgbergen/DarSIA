@@ -169,7 +169,7 @@ quantiles = [50]     # levels (percent) per channel; [50] (default): the median
 quantile_weights = "equal"  # or "normal"
 # Numerical options (optional; the defaults suit all usual rigs):
 min_median = 1e-3    # lower bound of the median colours (colours in [0, 1])
-coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
+map_resolution = 0.125  # raster of the gain, fraction of the image resolution
 ```
 - Idea: one region has one true colour, so its local median colour follows the light,
   and the light does not depend on the region. The median colour of each region is
@@ -235,11 +235,12 @@ coarse_width = 1000  # width (pixels) of the raster the gain is evaluated on
   because the segmentation merges them with a sand layer: the water above the sand,
   the meniscus, a colour checker. Grains stay in; this is not a porosity mask. The
   setup stops with an error if no pixel is left.
-- Numerical options, all positive: `min_median` bounds the medians so their log is
+- Numerical options: `min_median` (positive) bounds the medians so their log is
   finite (bounded medians get almost no weight). The light is fitted exactly (a
-  small linear system, no iteration). The gain is evaluated on a raster of about
-  `coarse_width` columns and interpolated bilinearly to the image; keep it several
-  times the number of patches across. `coarse_width` is stored with the correction.
+  small linear system, no iteration). The gain is evaluated on a raster at
+  `map_resolution` of the image resolution (in (0, 1]; 1: every pixel) and
+  interpolated bilinearly to the image; keep the raster step, 1 / `map_resolution`
+  pixels, well below the patch size. `map_resolution` is stored with the correction.
 - `[corrections.illumination]` (k-means colours of random squares, optimisation, one
   scalar factor) and `[corrections.patchwise_illumination]` (mean colour per patch
   against one global mean, which flattens facies contrast too) remain available.
@@ -261,7 +262,7 @@ min_pixels = 2000
 levels = [10, 50, 90]  # points along the axis (percent); at least two
 damping = 1.0          # larger: smoother and weaker
 # Numerical option (optional):
-coarse_width = 1000    # width (pixels) of the raster the map is evaluated on
+map_resolution = 0.125  # raster of the map, fraction of the image resolution
 ```
 - Idea: the colours of one region in one patch lie close to a line (sand colour,
   darker and brighter grains). The points at `levels` along the main axis of that
@@ -287,10 +288,10 @@ coarse_width = 1000    # width (pixels) of the raster the map is evaluated on
   area) and `axis_illumination_segments.csv`: per region, the tilt (degrees) of its
   segment over the patches and the misfit of its points (%), median and 90th
   percentile, on the baseline before and after the correction.
-- Cost: applying it takes about 0.1 s per 35-Mpx image; the setup evaluates the map
-  on its raster once (a matrix exponential per raster cell, about 10 s at
-  `coarse_width = 1000`). Shown in the ff_bilbo development gallery (raw, per-channel
-  gain, axis alone, both).
+- Cost: applying it takes about 0.5 s per 35-Mpx image. Evaluating the map on its
+  raster (a matrix exponential per raster cell) is a one-time cost, not per image:
+  once at setup and once at the first image after a stored rig is loaded; tens of
+  seconds on a full-size photo at the default `map_resolution = 0.125`.
 
 ## Restoration section
 The restoration acts on the signal, before the flash, and on the images of color

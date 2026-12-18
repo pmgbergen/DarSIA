@@ -337,11 +337,14 @@ quantile_weights = "normal"
         if quantiles
         else ""
     )
+    # The image is small (patches of a few raster cells at the default map resolution):
+    # evaluate the maps at every pixel.
     illumination_section = (
         f"""
 [corrections.color_statistics_illumination]
 patches = [2, 4]
 min_pixels = 100
+map_resolution = 1.0
 {quantiles_section}{checker_section}"""
         if illumination
         else ""
@@ -354,6 +357,7 @@ min_pixels = 100
 [corrections.axis_illumination]
 patches = [4, 4]
 min_pixels = 30
+map_resolution = 1.0
 """
     corrections = (
         f"""
