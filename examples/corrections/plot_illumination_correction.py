@@ -607,8 +607,8 @@ print(
 # shows as ripples in them (seen in a live test with axis patches as fine as those of
 # the gain; four times coarser per direction cut the ripples to a third). Keep the axis
 # patches coarse, the frame and other materials out of the fitted area (``rois``,
-# ``no_rois``), and the ridge (``ridge``, default 1) between 1 and 3: a larger ridge
-# corrects less, and disturbs the tracer colors less. Outside the fitted area (gray
+# ``no_rois``), and the damping (``damping``, default 1) between 1 and 3: a larger
+# damping corrects less, and disturbs the tracer colors less. Outside the fitted area (gray
 # above: the water and the color checker) the map is extrapolated as well and need not
 # fit these materials. Baselines with more colors than those of the sand would pin the
 # map down for other colors.

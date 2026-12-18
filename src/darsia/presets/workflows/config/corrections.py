@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, Type, get_args
 
 import numpy as np
 
-from darsia.corrections.color.axisilluminationcorrection import RIDGE
+from darsia.corrections.color.axisilluminationcorrection import DAMPING
 from darsia.corrections.color.colorstatisticsilluminationcorrection import (
     COARSE_WIDTH,
     MIN_MEDIAN,
@@ -1416,7 +1416,7 @@ class AxisIlluminationCorrectionConfig:
         patches = [10, 20]
         min_pixels = 2000
         levels = [10, 50, 90]  # points along the axis (percent); at least two
-        ridge = 1.0          # pulls the map towards the identity
+        damping = 1.0        # larger: smoother and weaker
         # Numerical option; the default suits all usual rigs.
         coarse_width = 1000
 
@@ -1509,18 +1509,19 @@ class AxisIlluminationCorrectionConfig:
         },
     )
     """Levels (percent) of the points along the axis; at least two."""
-    ridge: float = field(
-        default=RIDGE,
+    damping: float = field(
+        default=DAMPING,
         metadata={
-            "name": "Ridge",
+            "name": "Damping",
             "help": (
                 "Pulls the map towards the identity, relative to the spread of a "
                 "patch's points. Larger: smoother and weaker; smaller: follows the "
-                "patches closer, also their noise. Default 1."
+                "patches closer, also their noise. Default 1; raise it (up to about "
+                "3) if tracer colours ripple."
             ),
         },
     )
-    """Ridge on the linear part, relative to the spread of a patch's points."""
+    """Damping of the linear part, relative to the spread of a patch's points."""
     coarse_width: int = field(
         default=COARSE_WIDTH,
         metadata={
@@ -1555,7 +1556,7 @@ class AxisIlluminationCorrectionConfig:
         ------
         ValueError
             For unknown regions, invalid patches, fewer than two or invalid levels, or
-            non-positive ridge or coarse width.
+            non-positive damping or coarse width.
 
         """
         context = "[corrections.axis_illumination]"
@@ -1583,9 +1584,9 @@ class AxisIlluminationCorrectionConfig:
             raise ValueError(f"{context} levels: {error}") from error
         if len(self.levels) < 2:
             raise ValueError(f"{context} levels must hold at least two levels.")
-        self.ridge = float(sec.get("ridge", self.ridge))
+        self.damping = float(sec.get("damping", self.damping))
         self.coarse_width = int(sec.get("coarse_width", self.coarse_width))
-        for name in ("ridge", "coarse_width"):
+        for name in ("damping", "coarse_width"):
             if not getattr(self, name) > 0:
                 raise ValueError(
                     f"{context} {name} must be positive, got {getattr(self, name)}"

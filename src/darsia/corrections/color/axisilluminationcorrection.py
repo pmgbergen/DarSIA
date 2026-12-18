@@ -37,12 +37,10 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
-RIDGE = 1.0
-"""Default ridge of `fit_affine_residual`, relative to the spread of a patch's points.
-
-From a sweep on a real rig (pt, after the per-channel correction; out of sample, from
-the four neighbor patches): 1 reduces the segment tilt most (0.3 and 3 less), 3 keeps
-the point misfit lowest; 1 is the compromise."""
+DAMPING = 1.0
+"""Default damping of `fit_affine_residual`: a ridge (Tikhonov) penalty on the log map,
+relative to the spread of a patch's points; larger is smoother and corrects less; raise
+it (up to about 3) if tracer colors ripple."""
 
 
 def reference_points(points: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -70,24 +68,26 @@ def reference_points(points: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 
 def fit_affine_residual(
-    points: np.ndarray, references: np.ndarray, weights: np.ndarray, ridge: float
+    points: np.ndarray, references: np.ndarray, weights: np.ndarray, damping: float
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""Affine map per patch from its points to their references, in exp-log form.
 
-    Per patch, weighted least squares with a ridge on the linear part,
+    Per patch, weighted least squares with a ridge (Tikhonov) penalty on the linear
+    part, scaled by the damping,
 
     .. math::
 
         \min_{\Lambda, b} \sum_k w_k \bigl|(I + \Lambda) x_k + b - X_k\bigr|^2
-        + \lambda |\Lambda|_F^2, \qquad \lambda = \text{ridge}\; \operatorname{tr} S / 3,
+        + \lambda |\Lambda|_F^2, \qquad
+        \lambda = \text{damping}\; \operatorname{tr} S / 3,
 
     with :math:`S` the weighted scatter matrix of the patch's points (weights summing
-    to 1), so the ridge does not depend on the color scale. The solution is
+    to 1), so the damping does not depend on the color scale. The solution is
     :math:`\Lambda^T = (S + \lambda I)^{-1} \sum_k w_k \bar x_k (\bar X_k - \bar x_k)^T`
     (centred points). :math:`\Lambda` is the first-order log of the map,
     :math:`\exp(\Lambda) \approx I + \Lambda`; the offset is then fitted for
     :math:`M = \exp(\Lambda)`: :math:`b = \bar X - M \bar x` (weighted means). Points
-    on one line (one region) fix :math:`\Lambda` only along the line; the ridge keeps
+    on one line (one region) fix :math:`\Lambda` only along the line; the damping keeps
     the rest 0.
 
     Parameters
@@ -98,8 +98,8 @@ def fit_affine_residual(
         References (K, 3) (`reference_points`).
     weights : np.ndarray
         Weights (K, R, C), 0 where a point has no own fit.
-    ridge : float
-        Relative ridge, positive.
+    damping : float
+        Relative damping, positive.
 
     Returns
     -------
@@ -110,8 +110,8 @@ def fit_affine_residual(
         Offset :math:`b` (3, R, C); 0 in patches without weight.
 
     """
-    if not ridge > 0:
-        raise ValueError(f"ridge must be positive, got {ridge}.")
+    if not damping > 0:
+        raise ValueError(f"damping must be positive, got {damping}.")
     rows, cols = weights.shape[1:]
     log_map = np.zeros((3, 3, rows, cols))
     offset = np.zeros((3, rows, cols))
@@ -130,7 +130,8 @@ def fit_affine_residual(
             lam = np.zeros((3, 3))
             if spread > 0:
                 cross = xc.T @ (w[:, None] * (target - target_mean - xc))
-                lam = np.linalg.solve(scatter + ridge * spread / 3 * np.eye(3), cross).T
+                penalty = damping * spread / 3 * np.eye(3)
+                lam = np.linalg.solve(scatter + penalty, cross).T
             log_map[:, :, i, j] = lam
             offset[:, i, j] = target_mean - scipy.linalg.expm(lam) @ x_mean
     return log_map, offset
@@ -234,8 +235,9 @@ if NUMBA_AVAILABLE:
 class AxisIlluminationCorrection(darsia.BaseCorrection):
     r"""Affine residual illumination correction from points along the color axes.
 
-    Setup (`setup`) on a baseline already corrected per channel
-    (:class:`~darsia.ColorStatisticsIlluminationCorrection`): `PatchwiseColorStatistics`
+    Setup (`setup`) on a baseline, typically already corrected per channel
+    (:class:`~darsia.ColorStatisticsIlluminationCorrection`; alone, the first-order fit
+    corrects a strong per-channel light only in part): `PatchwiseColorStatistics`
     with `AxisQuantiles` gives, per region and patch, points along the patch's own
     main color axis (`AxisQuantileColors`: start, middle and end of the segment the
     colors spread along). Per patch, `fit_affine_residual` maps the points of all
@@ -265,10 +267,11 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
 
     **Fit.** Per patch, the points :math:`x_k(p)` of all regions and levels are fitted
     to their references :math:`X_k` (`fit_affine_residual`): weighted least squares
-    (pixels of the region in the patch) with a ridge on the linear part. One region
-    gives points on one line: the map is then fixed only along it, and the ridge keeps
-    the directions across it unchanged, so the map turns and stretches the axis and
-    keeps the rest. Several regions with different axes fix more of the map.
+    (pixels of the region in the patch), damped by a ridge penalty on the linear part.
+    One region gives points on one line: the map is then fixed only along it, and the
+    damping keeps the directions across it unchanged, so the map turns and stretches
+    the axis and keeps the rest. Several regions with different axes fix more of the
+    map.
 
     **Exp-log form.** The fitted linear part is used as the log of the map,
     :math:`M(p) = \exp(\Lambda(p))` (matrix exponential), to first order the fitted
@@ -300,7 +303,7 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
     shorter than a tracer's color change, so noise of the map from patch to patch
     shows as ripples in the tracer colors (pt rig: axis patches as fine as those of
     the per-channel correction; four times coarser per direction cut them to a third).
-    Keep the patches coarse and the ridge at 1 or above.
+    Keep the patches coarse and the damping at 1 or above.
 
     """
 
@@ -325,16 +328,16 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
         statistics: PatchwiseColorStatistics,
         ids: list[int] | None = None,
         references: Sequence[ReferenceColors] = (AxisQuantileColors(),),
-        ridge: float = RIDGE,
+        damping: float = DAMPING,
         coarse_width: int = COARSE_WIDTH,
         mask: darsia.Image | None = None,
     ) -> AxisIlluminationCorrection:
-        """Fit the affine map per patch on a baseline corrected per channel.
+        """Fit the affine map per patch on a baseline.
 
         Parameters
         ----------
         baseline : darsia.Image
-            Color image, after the per-channel illumination correction.
+            Color image, typically after the per-channel illumination correction.
         regions : darsia.Image
             Regions (labels, facies or one global region) on the grid of the baseline.
         statistics : PatchwiseColorStatistics
@@ -345,8 +348,8 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
             image.
         references : Sequence[ReferenceColors]
             Reference points of each region (default: all levels of `AxisQuantiles`).
-        ridge : float
-            Ridge on the linear part, relative to the spread of a patch's points
+        damping : float
+            Damping of the linear part, relative to the spread of a patch's points
             (`fit_affine_residual`).
         coarse_width : int
             Approximate width of the raster the map is evaluated on.
@@ -386,7 +389,7 @@ class AxisIlluminationCorrection(darsia.BaseCorrection):
                 )
             points, weights = np.array(points), np.array(weights)
             log_map, offset = fit_affine_residual(
-                points, reference_points(points, weights), weights, ridge
+                points, reference_points(points, weights), weights, damping
             )
             grid = np.concatenate([log_map.reshape(9, *offset.shape[1:]), offset])
             covered = weights.sum(axis=0) > 0
