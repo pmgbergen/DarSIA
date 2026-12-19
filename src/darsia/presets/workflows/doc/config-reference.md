@@ -320,6 +320,9 @@ options = { weight = 0.1, method = "chambolle" }
     the boolean porosity, equally weighted, so only sure pore pixels inform the pore
     concentration, whatever a mixed pixel shows; `"image_porosity"`: weighted by the
     stored image porosity, see the image porosity section; `"none"`: plain average).
+    Where the REV around a pixel holds no weight (a hole larger than the REV), the
+    REV doubles there until it does, at most 4 times (16 REVs); pixels still without
+    weight get 0.
   - `"tvd"`: total variation denoising; options `method`, `weight` (a number,
     `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`, `omega`,
     `regularization`.
