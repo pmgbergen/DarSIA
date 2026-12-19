@@ -79,7 +79,9 @@ def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averag
     restoration_config = _config(
         RestorationStepConfig(
             method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(rev_size=0.005),
+            volume_averaging_options=VolumeAveragingConfig(
+                rev_size=0.005, mask="image_porosity"
+            ),
         ),
         ignore=["boolean_porosity"],
     )
@@ -145,6 +147,26 @@ def test_build_restoration_volume_averaging_with_default_rev_size():
     restoration = _build(restoration_config, _rig(shape=(10, 10)))
     assert isinstance(restoration, RestorationSteps)
     assert isinstance(restoration.models[0], darsia.VolumeAveraging)
+
+
+def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
+    """By default only the pixels of the boolean porosity count, equally weighted."""
+    boolean_porosity = np.ones((10, 10), dtype=bool)
+    boolean_porosity[3:5, 2:7] = False
+    image_porosity = np.where(boolean_porosity, 0.8, 0.1)
+
+    restoration = _build(
+        RestorationConfig().load({"method": "volume_average"}),
+        _rig(
+            shape=(10, 10),
+            image_porosity=image_porosity,
+            boolean_porosity=boolean_porosity,
+        ),
+    )
+
+    np.testing.assert_array_equal(
+        restoration.models[0].mask.img, boolean_porosity.astype(float)
+    )
 
 
 @pytest.mark.parametrize(

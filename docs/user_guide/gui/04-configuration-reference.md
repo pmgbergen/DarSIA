@@ -173,7 +173,7 @@ steps and the rest of the analysis), `volume_average` or `tvd`; `ignore` (not se
 here) can exclude `boolean_porosity` or `image_porosity` masks from the averaging and
 denoising steps. `image_porosity` excludes the grains and the band at label boundaries
 (`[image_porosity] boundary_band`); with `[image_porosity] method = "none"` only the
-band. `volume_average` (Mask, default `image_porosity`) and the porosity
+band. `volume_average` (Mask, default `boolean_porosity`) and the porosity
 weights and masks need **Setup > Image porosity** to have run; `[image_porosity]
 method` (default `"none"`: no detection; `"color_statistics"`: patch-wise colour
 statistics interpolated smoothly; `"kmeans"`: legacy) sets how the image porosity is
