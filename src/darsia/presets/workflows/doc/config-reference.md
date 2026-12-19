@@ -343,7 +343,10 @@ options = { weight = 0.1, method = "chambolle" }
   (porosity, ignore masks, labels of expert knowledge regions, pressure and
   temperature) is taken on that grid with `darsia.transfer`: labels and masks at the
   center of each pixel, fields by area averaging. The REV size of a volume averaging
-  step is in meters, so it covers the same area on any grid.
+  step is in meters, so it covers the same area on any grid. A resize averages the
+  signal of grains and pores alike, so steps that use the image porosity (a porosity
+  `mask` or `weight`, or `ignore`) cannot take the grains out after it; the factory
+  warns about that order. To keep the grains out, put the resize after these steps.
 - **Single method:** `[restoration] method = "..."` with `[restoration.options]` is
   read as one step (the form before the list of steps). A file uses either the steps
   or a single method, not both.

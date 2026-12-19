@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -292,6 +293,61 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
 
     # Porosity averaged onto the 2 x 2 grid, the ignored upper half (center sampled)
     np.testing.assert_allclose(captured["weight"], [[0.0, 0.0], [0.2, 0.4]])
+
+
+def _volume_average(mask: str = "boolean_porosity") -> RestorationStepConfig:
+    return RestorationStepConfig(
+        method="volume_average",
+        volume_averaging_options=VolumeAveragingConfig(rev_size=0.2, mask=mask),
+    )
+
+
+@pytest.mark.parametrize(
+    "steps, ignore, warned",
+    [
+        ([_resize(0.5), _volume_average()], [], True),
+        ([_volume_average(), _resize(0.5)], [], False),
+        ([_resize(0.5), _volume_average("none")], [], False),
+        ([_resize(0.5), _volume_average("none")], ["boolean_porosity"], True),
+        (
+            [
+                _resize(0.5),
+                RestorationStepConfig(
+                    method="tvd", tvd_options=TVDConfig(weight="image_porosity")
+                ),
+            ],
+            [],
+            True,
+        ),
+        (
+            [
+                _resize(0.5),
+                RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
+            ],
+            [],
+            False,
+        ),
+    ],
+    ids=[
+        "resize, average",
+        "average, resize",
+        "resize, plain average",
+        "resize, plain average, ignore",
+        "resize, tvd with porosity",
+        "resize, tvd",
+    ],
+)
+def test_build_restoration_warns_on_a_resize_before_the_porosity(
+    caplog, steps, ignore, warned
+):
+    """A resize averages grains into the signal; later porosity weights cannot undo it."""
+    with caplog.at_level(
+        logging.WARNING, logger="darsia.presets.workflows.restoration"
+    ):
+        _build(_config(*steps, ignore=ignore), _rig(shape=(20, 40)))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("resize step comes before" in message for message in messages) == warned
 
 
 def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid():
