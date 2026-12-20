@@ -6,9 +6,10 @@ A photo of a sand-packed rig shows the color of the pore space, which a pH indic
 changes when CO2 dissolves, but also sand grains of other colors, reflections, and
 pixels at layer boundaries that mix two sands. The *image porosity* marks each pixel of
 the baseline image between 1 (the typical color of its layer: pore space) and 0 (a
-grain, a reflection, a mixed pixel). Under linear color mixing, a value is roughly one
-minus the fraction of the pixel covered by grains. It is not the physical porosity of
-the sands.
+grain, a reflection, a mixed pixel). A value says how close the color of a pixel is to
+the typical color of its layer, so how far the pixel can be trusted to show the pore
+space. It is an indicator, neither the fraction of the pixel covered by grains nor the
+physical porosity of the sands.
 
 In the workflows it is configured in the ``[image_porosity]`` section and computed by
 the setup step "Image porosity" (GUI: Setup > Image porosity; command line:
@@ -21,9 +22,9 @@ new rig setup, run it again. It stores the map in
 
 Each workflow decides whether it uses the map:
 
-* the restoration: ``volume_average`` averages weighted by it (``mask``, default
-  ``"image_porosity"``), ``[restoration] ignore`` leaves out pixels, and the TVD
-  ``weight`` can follow it;
+* the restoration: ``volume_average`` averages over its boolean form or weighted by it
+  (``mask``, default ``"boolean_porosity"``), ``[restoration] ignore`` leaves out
+  pixels, and the TVD ``weight`` can follow it;
 * the color calibration, ``[calibration.color] mask = "boolean_porosity"``: calibrate on
   the porous pixels only;
 * the legacy illumination correction, ``[corrections.illumination] mask``.

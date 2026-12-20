@@ -117,11 +117,12 @@ side = true
   interpolates them smoothly (cubic splines through the patch centres, linear beyond),
   so they follow illumination trends; each pixel is scored against the statistics of
   its label at its location: 1 up to the `noise_percentile` of the local distances from
-  the typical (median) colour, 0 from the `key_percentile` on, linear in between (under
-  linear colour mixing: 1 - grain fraction). `statistic = "axial"` measures the distance
-  along the main colour axis of the facies, darker (`dark`) or brighter (`bright`),
-  and off it (`side`: other hue); `"isotropic"` the distance in any direction. The options
-  table is `ColorStatisticsConfig` (`config/color_statistics.py`), usable elsewhere.
+  the typical (median) colour, 0 from the `key_percentile` on, linear in between. The
+  score says how far a pixel can be trusted to show the pore space; it is no grain
+  fraction. `statistic = "axial"` measures the distance along the main colour axis of
+  the facies, darker (`dark`) or brighter (`bright`), and off it (`side`: other hue);
+  `"isotropic"` the distance in any direction. The options table is
+  `ColorStatisticsConfig` (`config/color_statistics.py`), usable elsewhere.
   Each method keeps its own options table and output folder.
 - Regions (`regions`): the methods compare pixels within each region (above: "per
   label"). `"labels"`: the segments (default; tighter statistics where segments of one

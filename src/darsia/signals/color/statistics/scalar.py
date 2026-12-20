@@ -57,11 +57,12 @@ class AxialDistance(ScalarColorStatistics):
 
     Notes
     -----
-    Under linear colour mixing a pixel with grain fraction :math:`\varphi` has the
-    colour :math:`(1 - \varphi)\, m + \varphi\, g`. Grains differ from the typical
-    colour :math:`m` mostly in brightness, so the colours of a facies spread along one
-    main axis: dark grains towards the darker side, bright grains and reflections
-    towards the brighter side; grains of another hue leave the axis.
+    A pixel that shows part of a grain has a colour between the typical colour
+    :math:`m` and the grain colour :math:`g`. Grains differ from :math:`m` mostly in
+    brightness, so the colours of a facies spread along one main axis: dark grains
+    towards the darker side, bright grains and reflections towards the brighter side;
+    grains of another hue leave the axis. The score built from these distances says how
+    far a pixel can be trusted to show the pore space; it is no grain fraction.
 
     **Shared axis** (`fit_shared`, per label). With :math:`r_i = c_i - m_{j(i)}` the
     colours relative to their group medians, pooled over the groups and centred,
