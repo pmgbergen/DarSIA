@@ -4,29 +4,39 @@ definition of a restoration object.
 
 """
 
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 import skimage
 
 import darsia
+from darsia.restoration.restoration import Restoration
 
 
-class TVD:
+class TVD(Restoration):
     """Total variation denoising interface.
 
     Connects to skimage.restoration.denoise_tv_* methods as well as to the DarSIA
-    implementation of the split Bregman method (:mod:'split_bregman_tvd.py').
+    implementation of the split Bregman method (:mod:'split_bregman_tvd.py'). The
+    weight is the TV weight; with a mask, only the pixels of the mask get the denoised
+    values (see :class:`Restoration`).
 
     """
 
-    def __init__(self, key: str = "", **kwargs) -> None:
+    def __init__(
+        self,
+        key: str = "",
+        mask: Optional[Union[darsia.Image, np.ndarray]] = None,
+        **kwargs,
+    ) -> None:
         """Constructor.
 
         Parameters
         ----------
         key : str
             Prefix for kwargs arguments.
+        mask : Image or array, optional
+            Boolean; the pixels that get the denoised values.
         """
         # Determine method
         self.method = kwargs.pop(key + "method", "chambolle").lower()
@@ -38,36 +48,13 @@ class TVD:
             self.regularization = kwargs.pop("regularization", 1.0)
 
         # General parameters
-        self.weight = kwargs.pop(key + "weight", 0.1)
+        super().__init__(weight=kwargs.pop(key + "weight", 0.1), mask=mask)
         self.max_num_iter = kwargs.pop(key + "max_num_iter", 200)
         self.eps = kwargs.pop(key + "eps", 2e-4)
         self.kwargs = kwargs
 
-    def __call__(
-        self, img: Union[np.ndarray, darsia.Image]
-    ) -> Union[np.ndarray, darsia.Image]:
-        """Application of TV denoising.
-
-        Parameters
-        ----------
-        img : np.ndarray or Image
-            Image.
-
-        Returns
-        -------
-        np.ndarray or Image
-            Upscaled image (same type as input).
-        """
-
-        if isinstance(img, np.ndarray):
-            return self._tvd_array(img)
-        elif isinstance(img, darsia.Image):
-            return self._tvd_image(img)
-        else:
-            raise TypeError(f"Input type {type(img)} not supported.")
-
-    def _tvd_array(self, img: np.ndarray) -> np.ndarray:
-        """Application of anisotropic resizing and tv denoising to numpy array.
+    def _restore(self, img: np.ndarray) -> np.ndarray:
+        """TV denoising of a numpy array.
 
         Parameters
         ----------
@@ -77,7 +64,7 @@ class TVD:
         Returns
         -------
         np.ndarray
-            Upscaled image.
+            Denoised image.
         """
 
         # Apply TVD
@@ -120,23 +107,6 @@ class TVD:
 
         else:
             raise ValueError(f"Method {self.method} not supported.")
-
-    def _tvd_image(self, img: darsia.Image) -> darsia.Image:
-        """Application of anisotropic resizing and tv denoising to darsia.Image.
-
-        Parameters
-        ----------
-        img : darsia.Image
-            Image.
-
-        Returns
-        -------
-        darsia.Image
-            Upscaled image.
-        """
-        img_copy = img.copy()
-        img_copy.img = self._tvd_array(img.img)
-        return img_copy
 
 
 def tvd(

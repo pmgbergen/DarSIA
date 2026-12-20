@@ -341,6 +341,7 @@ from .restoration.resize import equalize_voxel_size as equalize_voxel_size
 from .restoration.resize import resize as resize
 from .restoration.resize import transfer as transfer
 from .restoration.resize import uniform_refinement as uniform_refinement
+from .restoration.restoration import Restoration as Restoration
 from .restoration.split_bregman_tvd import split_bregman_tvd as split_bregman_tvd
 from .restoration.tvd import TVD as TVD
 from .restoration.tvd import tvd as tvd

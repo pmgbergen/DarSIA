@@ -214,7 +214,7 @@ def _build_step(
             weight.img *= active_mask
         model = darsia.VolumeAveraging(
             rev=darsia.REV(size=volume_averaging.rev_size, img=grid),
-            mask=weight,
+            weight=weight,
         )
         return model, grid
 

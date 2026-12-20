@@ -37,7 +37,7 @@ class ConcentrationAnalysis:
         ] = None,
         signal_reduction: Optional[darsia.SignalReduction] = None,
         balancing: Optional[darsia.Model] = None,
-        restoration: Optional[darsia.TVD] = None,
+        restoration: Optional[Union[darsia.Restoration, darsia.Model]] = None,
         model: Optional[darsia.Model] = None,
         labels: Optional[darsia.Image] = None,  # TODO rm. not used?
         **kwargs,
@@ -58,8 +58,9 @@ class ConcentrationAnalysis:
             Reduction from multi-channel to scalar data.
         balancing : darsia.Model, optional
             Operator balancing the signal, e.g. across facies.
-        restoration : darsia.TVD, optional
-            Regulariser applied to the scalar signal.
+        restoration : darsia.Restoration or darsia.Model, optional
+            Restoration applied to the scalar signal (one restoration, or several in
+            sequence, e.g. the restoration steps of the workflows).
         model : darsia.Model, optional
             Conversion of the signal to a physical quantity.
         labels : darsia.Image, optional
@@ -514,7 +515,7 @@ class PriorPosteriorConcentrationAnalysis(ConcentrationAnalysis):
         ],
         signal_reduction: darsia.SignalReduction,
         balancing: Optional[darsia.Model],
-        restoration: darsia.TVD,
+        restoration: Optional[Union[darsia.Restoration, darsia.Model]],
         prior_model: darsia.Model,
         posterior_model: darsia.Model,
         labels: Optional[darsia.Image] = None,
