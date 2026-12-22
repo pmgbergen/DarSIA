@@ -143,9 +143,6 @@ def test_restoration_config_steps_keep_their_order(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
         """
-[restoration]
-ignore = ["boolean_porosity"]
-
 [[restoration.steps]]
 method = "resize"
 options = { mode = "scale", scale = 0.2 }
@@ -167,7 +164,6 @@ options = { mode = "target_shape", target_shape = [10, 20] }
     assert cfg.steps[0].resize_options == ResizeConfig(mode="scale", scale=0.2)
     assert cfg.steps[1].tvd_options.weight == pytest.approx(0.3)
     assert cfg.steps[2].resize_options.target_shape == (10, 20)
-    assert cfg.ignore == ["boolean_porosity"]
 
 
 def test_restoration_config_rejects_steps_and_a_single_method(tmp_path):

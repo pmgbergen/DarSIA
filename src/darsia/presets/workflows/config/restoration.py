@@ -16,10 +16,6 @@ RestorationMask = Literal["all", "not_boolean_porosity"]
 """Masks of a restoration step, the pixels it changes: the whole image, or every pixel
 outside the boolean porosity."""
 
-RestorationIgnoreMask = Literal["image_porosity", "boolean_porosity"]
-"""Ignore masks of the restoration (`[restoration] ignore`): pixels with image porosity
-0, or outside the boolean porosity."""
-
 
 @dataclass
 class VolumeAveragingConfig:
@@ -38,9 +34,9 @@ class VolumeAveragingConfig:
                 "Pixels that inform the average: 'boolean_porosity': the pixels of the "
                 "boolean porosity of Setup > Image porosity, equally weighted (only sure "
                 "pore pixels inform the pore concentration); 'image_porosity': all "
-                "pixels, weighted by the image porosity (pixels with porosity 0, e.g. "
-                "the band at label boundaries, do not contribute); 'none': all pixels, "
-                "equally weighted (plain average)."
+                "pixels, weighted by the image porosity (pixels with porosity 0 do not "
+                "contribute: those below [image_porosity] cutoff and the band at label "
+                "boundaries); 'none': all pixels, equally weighted (plain average)."
             ),
             "options": list(get_args(RestorationWeight)),
         },
@@ -341,19 +337,6 @@ class RestorationConfig:
         },
     )
     """Restoration steps, in the order of application."""
-    ignore: list[str] = field(
-        default_factory=list,
-        metadata={
-            "name": "Ignore regions",
-            "help": (
-                "Regions excluded from all averaging and denoising steps: "
-                "'image_porosity' (image porosity 0: grains and the band at label "
-                "boundaries; only the band with [image_porosity] method 'none'), "
-                "'boolean_porosity' (image porosity at most its boolean threshold)."
-            ),
-            "placeholder": "e.g., boolean_porosity",
-        },
-    )
 
     def load(self, path: Path | dict) -> "RestorationConfig":
         if isinstance(path, dict):
@@ -363,17 +346,6 @@ class RestorationConfig:
 
         # Check if restoration is active.
         self.active = bool(sec.get("active", self.active))
-
-        # Allow to mask out certain regions from restoration.
-        self.ignore = _get_key(sec, "ignore", default=[], required=False, type_=list)
-        if not all(isinstance(entry, str) for entry in self.ignore):
-            raise ValueError("restoration.ignore must be a list of strings.")
-        allowed = get_args(RestorationIgnoreMask)
-        unknown = [entry for entry in self.ignore if entry not in allowed]
-        if unknown:
-            raise ValueError(
-                f"[restoration] ignore: unknown {unknown}; allowed: {list(allowed)}."
-            )
 
         # Steps, or a single method (read as one step)
         if "steps" in sec:

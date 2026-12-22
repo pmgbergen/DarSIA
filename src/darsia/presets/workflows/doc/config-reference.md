@@ -138,9 +138,8 @@ side = true
   `"none"` not used.
   - restoration: `volume_average` option `weight = "none" | "image_porosity" |
     "boolean_porosity"` (default `"boolean_porosity"`), TVD `weight = "image_porosity"`
-    / `"boolean_porosity"`, ignore masks `"image_porosity"` / `"boolean_porosity"`; a
-    `volume_average` with `mask = "not_boolean_porosity"` changes only the pixels
-    outside the boolean porosity;
+    / `"boolean_porosity"`; a `volume_average` with `mask = "not_boolean_porosity"`
+    changes only the pixels outside the boolean porosity;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
     pixels of the ROIs): calibrate on the boolean porosity only;
   - `[corrections.illumination] mask = "none" | "boolean_porosity"` (default
@@ -303,8 +302,7 @@ modes. It is a list of steps, applied in the given order; a method may occur mor
 than once.
 ```toml
 [restoration]
-active = true                  # optional; false skips the restoration
-ignore = ["boolean_porosity"]  # optional; for all averaging and denoising steps
+active = true  # optional; false skips the restoration
 
 [[restoration.steps]]
 method = "resize"
@@ -323,7 +321,9 @@ options = { weight = 0.1, method = "chambolle" }
     `"boolean_porosity"`: the pixels of the boolean porosity, equally weighted, so only
     sure pore pixels inform the pore concentration, whatever a mixed pixel shows;
     `"image_porosity"`: weighted by the stored image porosity, see the image porosity
-    section; `"none"`: plain average; called `mask` before, an old file stops with an
+    section, so pixels below `[image_porosity] cutoff` and the band at label
+    boundaries do not contribute; set `cutoff` to `tol` to weight only the sure pores
+    by their image porosity; `"none"`: plain average; called `mask` before, an old file stops with an
     error) and `mask`. Where the REV around a pixel holds no weight (a hole larger than
     the REV), the REV doubles there until it does, at most 4 times (16 REVs); pixels
     still without weight get 0.
@@ -337,26 +337,16 @@ options = { weight = 0.1, method = "chambolle" }
   `mask = "not_boolean_porosity"` it fills these pixels from the pores around them.
 - `active` of a step (optional, default true): false skips the step and keeps its
   values.
-- `ignore` (optional): list of named ignore masks applied in additive mode; they
-  leave pixels out of the weights of all averaging and denoising steps.
-  - Currently supported:
-    - `"boolean_porosity"` (ignore regions outside the boolean porosity mask, the
-      pixels of the step mask `"not_boolean_porosity"`)
-    - `"image_porosity"` (ignore regions with non-positive image porosity: grains
-      and the band at label boundaries, `[image_porosity] boundary_band`, default 5 px
-      on each side; with `[image_porosity] method = "none"` only the band)
-  - Other names are an error at load. The band at label boundaries has one setting,
-    `[image_porosity] boundary_band`.
-  - The porosity weights, masks and ignore masks need the setup step "Image porosity"
-    to have run (see the image porosity section).
+- The porosity weights and masks need the setup step "Image porosity" to have run
+  (see the image porosity section).
 - **Resolution:** after a resize step, all later steps and the rest of the analysis
   (flash, expert knowledge, mass) work on the new grid. The rig data they use
-  (porosity, ignore masks, labels of expert knowledge regions, pressure and
+  (porosity, masks, labels of expert knowledge regions, pressure and
   temperature) is taken on that grid with `darsia.transfer`: labels and masks at the
   center of each pixel, fields by area averaging. The REV size of a volume averaging
   step is in meters, so it covers the same area on any grid. A resize averages the
   signal of grains and pores alike, so steps that use the image porosity (a porosity
-  `mask` or `weight`, or `ignore`) cannot take the grains out after it; the factory
+  `weight` or `mask`) cannot take the grains out after it; the factory
   warns about that order. To keep the grains out, put the resize after these steps.
 - **Single method:** `[restoration] method = "..."` with `[restoration.options]` is
   read as one step (the form before the list of steps). A file uses either the steps

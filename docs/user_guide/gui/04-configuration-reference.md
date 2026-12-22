@@ -190,11 +190,11 @@ options = { rev_size = 0.005, weight = "boolean_porosity", mask = "not_boolean_p
 ```
 The weight says which pixels are read, the mask which pixels are written.
 
-`ignore` (not set here) can exclude `boolean_porosity` or `image_porosity` masks from
-the weights of the averaging and denoising steps. `image_porosity` excludes the grains
-and the band at label boundaries (`[image_porosity] boundary_band`); with
-`[image_porosity] method = "none"` only the band. The porosity weights and masks need
-**Setup > Image porosity** to have run; `[image_porosity]
+With `weight = "image_porosity"`, pixels with image porosity 0 do not contribute: those
+below `[image_porosity] cutoff` and the band at label boundaries
+(`[image_porosity] boundary_band`). To weight only the sure pores by their image
+porosity, set `[image_porosity] cutoff` to the boolean threshold `tol`. The porosity
+weights and masks need **Setup > Image porosity** to have run; `[image_porosity]
 method` (default `"none"`: no detection; `"color_statistics"`: patch-wise colour
 statistics interpolated smoothly; `"kmeans"`: legacy) sets how the image porosity is
 computed, `regions` (`"labels"`, default; `"facies"`; `"global"`: label agnostic) within

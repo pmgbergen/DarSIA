@@ -61,7 +61,6 @@ def _control(entry, key):
 
 CONFIG = {
     "restoration": {
-        "ignore": ["boolean_porosity"],
         "steps": [
             {"method": "resize", "options": {"mode": "scale", "scale": 0.2}},
             {"method": "tvd", "options": {"weight": 0.3}},
@@ -102,7 +101,6 @@ def test_saved_steps_load_with_the_options_of_their_method(qapp):
     assert steps[0]["options"]["scale"] == 0.2
     assert "rev_size" not in steps[0]["options"]  # hidden groups are left out
     assert steps[1]["options"]["weight"] == 0.3
-    assert restoration["ignore"] == ["boolean_porosity"]
     config = RestorationConfig().load(restoration)
     assert [step.method for step in config.steps] == ["resize", "tvd"]
     assert config.steps[0].resize_options.scale == 0.2

@@ -17,8 +17,8 @@ from darsia.presets.workflows.restoration import RestorationSteps, build_restora
 META = {"space_dim": 2, "dimensions": [1.0, 2.0]}
 
 
-def _config(*steps: RestorationStepConfig, ignore=None) -> RestorationConfig:
-    return RestorationConfig(steps=list(steps), ignore=ignore or [])
+def _config(*steps: RestorationStepConfig) -> RestorationConfig:
+    return RestorationConfig(steps=list(steps))
 
 
 def _resize(scale: float) -> RestorationStepConfig:
@@ -54,85 +54,6 @@ class _Porosity:
 
 def _build(restoration_config, rig):
     return build_restoration(restoration_config, rig, _Porosity(rig))
-
-
-def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averaging(
-    monkeypatch,
-):
-    captured = {}
-
-    class _FakeVolumeAveraging:
-        def __init__(self, rev, weight, mask=None):
-            captured["weight"] = weight
-
-        def __call__(self, img):
-            return img
-
-    monkeypatch.setattr(
-        "darsia.presets.workflows.restoration.darsia.VolumeAveraging",
-        _FakeVolumeAveraging,
-    )
-    monkeypatch.setattr(
-        "darsia.presets.workflows.restoration.darsia.REV",
-        lambda size, img: SimpleNamespace(size=size, img=img),
-    )
-
-    restoration_config = _config(
-        RestorationStepConfig(
-            method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(
-                rev_size=0.005, weight="image_porosity"
-            ),
-        ),
-        ignore=["boolean_porosity"],
-    )
-    fluidflower = _rig(
-        image_porosity=[[0.2, 0.4], [0.6, 0.8]],
-        boolean_porosity=[[True, False], [True, True]],
-    )
-
-    _build(restoration_config, fluidflower)
-
-    np.testing.assert_allclose(
-        captured["weight"].img,
-        np.array([[0.2, 0.0], [0.6, 0.8]], dtype=float),
-    )
-
-
-def test_build_restoration_applies_boolean_porosity_ignore_mask_to_tvd_weight(
-    monkeypatch,
-):
-    captured = {}
-
-    class _FakeTVD:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-        def __call__(self, img):
-            return img
-
-    monkeypatch.setattr("darsia.presets.workflows.restoration.darsia.TVD", _FakeTVD)
-
-    restoration_config = _config(
-        RestorationStepConfig(
-            method="tvd", tvd_options=TVDConfig(method="chambolle", weight=2.0)
-        ),
-        ignore=["boolean_porosity"],
-    )
-    fluidflower = _rig(boolean_porosity=[[True, False], [False, True]])
-
-    _build(restoration_config, fluidflower)
-
-    np.testing.assert_allclose(
-        captured["weight"],
-        np.array([[2.0, 0.0], [0.0, 2.0]], dtype=float),
-    )
-    assert captured["method"] == "heterogeneous bregman"
-
-
-def test_unknown_ignore_mask_raises_at_load():
-    with pytest.raises(ValueError, match=r"ignore: unknown \['unknown-mask'\]"):
-        RestorationConfig().load({"method": "tvd", "ignore": ["unknown-mask"]})
 
 
 def test_build_restoration_volume_averaging_with_default_rev_size():
@@ -209,12 +130,8 @@ def test_build_restoration_volume_averaging_on_the_grains_keeps_the_pores():
     np.testing.assert_array_equal(restored, expected)
 
 
-@pytest.mark.parametrize(
-    "weight, ignore",
-    [("image_porosity", []), ("boolean_porosity", []), (0.1, ["boolean_porosity"])],
-    ids=["image porosity", "boolean porosity", "ignore mask"],
-)
-def test_build_restoration_runs_heterogeneous_tvd(weight, ignore):
+@pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])
+def test_build_restoration_runs_heterogeneous_tvd(weight):
     """Regression test: the routes to 'heterogeneous bregman' run the real TVD with the
     configured regularization (it also reached the solver as an unknown keyword)."""
     boolean_porosity = np.ones((8, 8), dtype=bool)
@@ -222,9 +139,7 @@ def test_build_restoration_runs_heterogeneous_tvd(weight, ignore):
     image_porosity = np.where(boolean_porosity, 0.8, 0.1)
     options = TVDConfig(weight=weight, regularization=0.1, max_num_iter=5)
     restoration = _build(
-        _config(
-            RestorationStepConfig(method="tvd", tvd_options=options), ignore=ignore
-        ),
+        _config(RestorationStepConfig(method="tvd", tvd_options=options)),
         _rig(
             shape=(8, 8),
             image_porosity=image_porosity,
@@ -297,8 +212,19 @@ def test_build_restoration_averages_by_area_like_the_legacy_restoration():
     assert np.array_equal(restoration(signal), legacy)
 
 
-def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch):
-    """Porosity and ignore masks of later steps are on the grid of their input."""
+@pytest.mark.parametrize(
+    "weight, expected",
+    [
+        # Porosity averaged onto the 2 x 2 grid
+        ("image_porosity", [[0.2, 0.4], [0.2, 0.4]]),
+        # Boolean porosity without the upper half (center sampled)
+        ("boolean_porosity", [[0.0, 0.0], [1.0, 1.0]]),
+    ],
+)
+def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(
+    monkeypatch, weight, expected
+):
+    """The porosity of later steps is on the grid of their input."""
     captured = {}
 
     class _FakeTVD:
@@ -315,10 +241,7 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
     image_porosity[:, :5] = 0.2  # left half with lower porosity
     restoration_config = _config(
         _resize(0.2),
-        RestorationStepConfig(
-            method="tvd", tvd_options=TVDConfig(weight="image_porosity")
-        ),
-        ignore=["boolean_porosity"],
+        RestorationStepConfig(method="tvd", tvd_options=TVDConfig(weight=weight)),
     )
 
     _build(
@@ -330,8 +253,7 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
         ),
     )
 
-    # Porosity averaged onto the 2 x 2 grid, the ignored upper half (center sampled)
-    np.testing.assert_allclose(captured["weight"], [[0.0, 0.0], [0.2, 0.4]])
+    np.testing.assert_allclose(captured["weight"], expected)
 
 
 def _volume_average(
@@ -346,12 +268,11 @@ def _volume_average(
 
 
 @pytest.mark.parametrize(
-    "steps, ignore, warned",
+    "steps, warned",
     [
-        ([_resize(0.5), _volume_average()], [], True),
-        ([_volume_average(), _resize(0.5)], [], False),
-        ([_resize(0.5), _volume_average("none")], [], False),
-        ([_resize(0.5), _volume_average("none")], ["boolean_porosity"], True),
+        ([_resize(0.5), _volume_average()], True),
+        ([_volume_average(), _resize(0.5)], False),
+        ([_resize(0.5), _volume_average("none")], False),
         (
             [
                 _resize(0.5),
@@ -359,7 +280,6 @@ def _volume_average(
                     method="tvd", tvd_options=TVDConfig(weight="image_porosity")
                 ),
             ],
-            [],
             True,
         ),
         (
@@ -367,12 +287,10 @@ def _volume_average(
                 _resize(0.5),
                 RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
             ],
-            [],
             False,
         ),
         (
             [_resize(0.5), _volume_average("none", mask="not_boolean_porosity")],
-            [],
             True,
         ),
     ],
@@ -380,20 +298,17 @@ def _volume_average(
         "resize, average",
         "average, resize",
         "resize, plain average",
-        "resize, plain average, ignore",
         "resize, tvd with porosity",
         "resize, tvd",
         "resize, plain average on the grains",
     ],
 )
-def test_build_restoration_warns_on_a_resize_before_the_porosity(
-    caplog, steps, ignore, warned
-):
+def test_build_restoration_warns_on_a_resize_before_the_porosity(caplog, steps, warned):
     """A resize averages grains into the signal; later porosity weights cannot undo it."""
     with caplog.at_level(
         logging.WARNING, logger="darsia.presets.workflows.restoration"
     ):
-        _build(_config(*steps, ignore=ignore), _rig(shape=(20, 40)))
+        _build(_config(*steps), _rig(shape=(20, 40)))
 
     messages = [record.getMessage() for record in caplog.records]
     assert any("resize step comes before" in message for message in messages) == warned
