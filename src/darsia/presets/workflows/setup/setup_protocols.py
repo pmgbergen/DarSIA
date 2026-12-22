@@ -337,10 +337,29 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
     if start is None:
         raise ValueError(
             "The start of the experiment is the earliest injection start, but the "
-            f"injection protocol {path} has no injections: fill it in and run the "
-            f"protocol setup again, {other_rule}."
+            f"injection protocol {path} has no injections: fill it in, {other_rule}."
         )
     return start
+
+
+def _imaging_protocols(config: FluidFlowerConfig) -> list[darsia.ImagingProtocol]:
+    """The imaging protocols of all folders.
+
+    Raises
+    ------
+    FileNotFoundError
+        If an imaging protocol does not exist yet.
+    """
+    values = list((config.protocols.imaging or {}).values())
+    files = [_protocol_path(value, "imaging") for value in values]
+    missing = [str(file) for file in files if file is not None and not file.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "The start of the experiment is read from the imaging protocols, but "
+            f"they do not exist yet ({', '.join(missing)}): run the protocol setup "
+            "(user_interface_preprocessing --protocol)."
+        )
+    return [darsia.ImagingProtocol(value) for value in values]
 
 
 def _date_in_imaging_protocols(
@@ -371,12 +390,14 @@ def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
     the earliest date in the imaging protocols ("first image"); the date of the
     baseline or of [protocols].experiment_start_image in the imaging protocols
     ("baseline", "image"); [protocols].experiment_start_date ("date"). Dates of
-    images come from the imaging protocols, which the setup writes before.
+    images come from the imaging protocols, which the protocol setup writes.
 
     Raises
     ------
     ValueError
         If the rule finds no start.
+    FileNotFoundError
+        If the rule reads imaging protocols that do not exist yet.
     """
     rule = config.protocols.experiment_start
     if rule == "injection start":
@@ -384,9 +405,7 @@ def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
     if rule == "date":
         date = config.protocols.experiment_start_date
         return _parse_experiment_start_date(date), rule
-    protocols = [
-        darsia.ImagingProtocol(value) for value in config.protocols.imaging.values()
-    ]
+    protocols = _imaging_protocols(config)
     if rule == "first image":
         starts = [start for start in (p.start for p in protocols) if start is not None]
         if not starts:
@@ -423,6 +442,46 @@ def _store_experiment_start(
     )
 
 
+@required_sections("data", "protocols")
+def setup_experiment_start(path: Path | list[Path]) -> datetime:
+    """Store the start of the experiment.
+
+    The start follows the rule [protocols].experiment_start, worked out from the
+    protocols that the protocol setup generated or the user gave, and is stored in
+    `experiment_json`; relative times count from it. The step only reads the
+    protocol files and rewrites a product of the setup, so it needs no --force.
+    `setup_imaging_protocol` runs it at its end; it also runs on its own
+    (user_interface_preprocessing --experiment-start).
+
+    Parameters
+    ----------
+    path : Path | list[Path]
+        Path(s) to the config file(s).
+
+    Returns
+    -------
+    datetime
+        The start of the experiment.
+
+    Raises
+    ------
+    ValueError
+        If the rule finds no start.
+    FileNotFoundError
+        If the rule reads imaging protocols that do not exist yet.
+    """
+    logger.info("\033[92mStoring the start of the experiment...\033[0m")
+
+    config = FluidFlowerConfig(path, require_data=False, require_results=False)
+    config.check(*list_required_sections(setup_experiment_start))
+    assert config.data is not None
+    assert config.protocols is not None
+
+    start, defined_by = _experiment_start(config)
+    _store_experiment_start(config, start, defined_by)
+    return start
+
+
 def _store_pressure_temperature_protocol(
     config: FluidFlowerConfig, start: datetime
 ) -> None:
@@ -432,11 +491,17 @@ def _store_pressure_temperature_protocol(
     start of the experiment; in mode 'Load from CSV' the checked content of the
     user's file. Always rewritten: the stored protocol is a product of the setup, not
     input.
+
+    Raises
+    ------
+    ValueError
+        If the mode is unknown.
     """
     assert config.data is not None
     assert config.protocols is not None
     protocols = config.protocols
-    if protocols.pressure_temperature_mode == "constant":
+    mode = protocols.pressure_temperature_mode
+    if mode == "constant":
         df = pd.DataFrame(
             {
                 "datetime": [start],
@@ -448,9 +513,11 @@ def _store_pressure_temperature_protocol(
                 ],
             }
         )
-    else:
+    elif mode == "Load from CSV":
         assert protocols.pressure_temperature is not None
         df = darsia.PressureTemperatureProtocol(protocols.pressure_temperature).df
+    else:
+        raise ValueError(f"Unknown pressure-temperature mode: {mode!r}.")
     path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
     _write_csv(df, path)
     logger.info("Saved pressure-temperature protocol to %s", path)
@@ -466,11 +533,12 @@ def setup_imaging_protocol(
     """Generate imaging and injection protocol CSV templates, and store the start of
     the experiment and the pressure-temperature protocol the analyses use.
 
-    Both are stored in `<results>/setup/protocols`. The start (`experiment_json`)
-    follows the rule [protocols].experiment_start; relative times count from it. The
-    pressure-temperature protocol (`protocol_csv`) comes from the values in
-    [protocols] (mode 'constant') or from the user's file (mode 'Load from CSV'),
-    which is input only.
+    Both are stored in `<results>/setup/protocols`. The start is stored by
+    `setup_experiment_start`, which also runs on its own
+    (user_interface_preprocessing --experiment-start) to store it again without
+    regenerating the templates. The pressure-temperature protocol (`protocol_csv`)
+    comes from the values in [protocols] (mode 'constant') or from the user's file
+    (mode 'Load from CSV'), which is input only.
     """
     logger.info("\033[92mSetting up protocol CSV templates...\033[0m")
     del show
@@ -595,6 +663,5 @@ def setup_imaging_protocol(
             logger.info(
                 "Saved empty injection protocol CSV template to %s", injection_path
             )
-    start, defined_by = _experiment_start(config)
-    _store_experiment_start(config, start, defined_by)
+    start = setup_experiment_start(path)
     _store_pressure_temperature_protocol(config, start)

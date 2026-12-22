@@ -341,8 +341,11 @@ it anchors the timestamps of interval-mode imaging. The protocol setup stores
 the start with its rule in `<results>/setup/protocols/experiment.json`
 (`{"start": ..., "defined_by": "injection start"}`) and logs it; the analyses read
 only that file. If the rule finds no start, for instance `"injection start"` without
-injections, the protocol setup stops. Run the protocol setup again after changing the
-rule or its inputs.
+injections, the protocol setup stops before it stores the pressure-temperature
+protocol; run it again once the inputs are complete. Once the protocol setup has run,
+store the start again after changing the rule or its inputs
+(`user_interface_preprocessing --experiment-start`): it rereads the protocols,
+rewrites `experiment.json`, and needs no `--force`.
 
 ## Color embedding registry
 

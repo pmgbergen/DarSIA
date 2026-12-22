@@ -9,6 +9,7 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
 - `--all` (protocol; excludes crop correction, which is always interactive and
   opt-in)
 - `--protocol`
+- `--experiment-start` (the last step of `--protocol`, on its own)
 - `--crop`
 - `--force` (for protocol overwrite)
 - `--show`
@@ -22,6 +23,9 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
 - Store the pressure/temperature protocol the analyses use in
   `<results>/setup/protocols/pressure_temperature.csv`, from the constant values in
   `[protocols]` or from the user's file (input only); always rewritten
+- Once the protocol setup has run, store the start again with `--experiment-start`
+  after changing the rule or its inputs: it only reads the protocol files, so it
+  needs no `--force`
 - Interactively set up crop correction (`[corrections.curvature]`)
 
 ## Typical command

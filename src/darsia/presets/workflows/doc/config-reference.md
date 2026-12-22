@@ -71,6 +71,9 @@ experiment_start = "injection start" # default
 The dates of images come from the imaging protocols; `experiment_start_date` has no
 time zone. The protocol setup stores the start and its rule in
 `<results>/setup/protocols/experiment.json`, and stops if the rule finds no start.
+Once the protocol setup has run, `user_interface_preprocessing --experiment-start`
+stores the start again after changing the rule or its inputs, without regenerating
+the protocols.
 `start_reference` is not the start of the experiment: it anchors the timestamps of
 interval-mode imaging.
 

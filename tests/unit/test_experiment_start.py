@@ -1,5 +1,6 @@
-"""The start of the experiment: chosen and stored by the protocol setup
-(`experiment.json`), and read from there by the experiment."""
+"""The start of the experiment: chosen and stored by the setup of the start
+(`experiment.json`), which the protocol setup also runs, and read from there by the
+experiment."""
 
 from __future__ import annotations
 
@@ -14,7 +15,10 @@ from PIL import Image
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.results_folder import experiment_json
-from darsia.presets.workflows.setup.setup_protocols import setup_imaging_protocol
+from darsia.presets.workflows.setup.setup_protocols import (
+    setup_experiment_start,
+    setup_imaging_protocol,
+)
 
 FIRST_IMAGE = datetime(2026, 1, 1, 12, 0, 0)
 """Date of the first image (its modification time, imaging mode 'ctime')."""
@@ -242,3 +246,35 @@ def test_rule_without_a_start_is_refused(
     with pytest.raises(ValueError, match=match):
         setup_imaging_protocol(path)
     assert not experiment_json(tmp_path / "results").exists()
+
+
+def test_start_is_stored_again_without_regenerating_the_protocols(
+    tmp_path: Path,
+) -> None:
+    """A new rule needs only the setup of the start: the protocol setup would need
+    --force to overwrite the generated imaging protocol."""
+    rule = 'experiment_start = "injection start"'
+    path = _config(tmp_path, rule + "\n" + _injection(tmp_path, [INJECTION_START]))
+    setup_imaging_protocol(path)
+    imaging = tmp_path / "imaging_images.csv"
+    generated = imaging.read_bytes()
+
+    date = datetime(2026, 2, 1, 8, 30)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            rule, f'experiment_start = "date"\nexperiment_start_date = "{date}"'
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FileExistsError, match="--force"):
+        setup_imaging_protocol(path)
+
+    assert setup_experiment_start(path) == date
+    assert _stored_start(tmp_path) == {"start": date.isoformat(), "defined_by": "date"}
+    assert imaging.read_bytes() == generated
+
+
+def test_start_step_needs_the_imaging_protocols(tmp_path: Path) -> None:
+    path = _config(tmp_path, 'experiment_start = "first image"')
+    with pytest.raises(FileNotFoundError, match="--protocol"):
+        setup_experiment_start(path)
