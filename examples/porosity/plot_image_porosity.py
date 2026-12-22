@@ -23,8 +23,9 @@ new rig setup, run it again. It stores the map in
 Each workflow decides whether it uses the map:
 
 * the restoration: ``volume_average`` averages over its boolean form or weighted by it
-  (``mask``, default ``"boolean_porosity"``), ``[restoration] ignore`` leaves out
-  pixels, and the TVD ``weight`` can follow it;
+  (``weight``, default ``"boolean_porosity"``), a step ``mask =
+  "not_boolean_porosity"`` changes only the pixels outside the boolean porosity,
+  ``[restoration] ignore`` leaves out pixels, and the TVD ``weight`` can follow it;
 * the color calibration, ``[calibration.color] mask = "boolean_porosity"``: calibrate on
   the porous pixels only;
 * the legacy illumination correction, ``[corrections.illumination] mask``.

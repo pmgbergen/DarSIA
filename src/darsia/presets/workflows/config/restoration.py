@@ -8,8 +8,13 @@ from typing import Literal, Union, get_args
 from .resize import ResizeConfig
 from .utils import _get_key, _get_section_from_toml, load_choice
 
-VolumeAveragingMask = Literal["none", "image_porosity", "boolean_porosity"]
-"""Weighting masks: none, the image porosity, or the boolean porosity."""
+RestorationWeight = Literal["none", "image_porosity", "boolean_porosity"]
+"""Weights of a restoration step, how much each pixel informs it: none (all equally),
+the image porosity, or the boolean porosity."""
+
+RestorationMask = Literal["all", "not_boolean_porosity"]
+"""Masks of a restoration step, the pixels it changes: the whole image, or every pixel
+outside the boolean porosity."""
 
 RestorationIgnoreMask = Literal["image_porosity", "boolean_porosity"]
 """Ignore masks of the restoration (`[restoration] ignore`): pixels with image porosity
@@ -25,18 +30,34 @@ class VolumeAveragingConfig:
             "help": "Size of the representative elementary volume (REV) in meters.",
         },
     )
-    mask: VolumeAveragingMask = field(
+    weight: RestorationWeight = field(
         default="boolean_porosity",
+        metadata={
+            "name": "Weight",
+            "help": (
+                "Pixels that inform the average: 'boolean_porosity': the pixels of the "
+                "boolean porosity of Setup > Image porosity, equally weighted (only sure "
+                "pore pixels inform the pore concentration); 'image_porosity': all "
+                "pixels, weighted by the image porosity (pixels with porosity 0, e.g. "
+                "the band at label boundaries, do not contribute); 'none': all pixels, "
+                "equally weighted (plain average)."
+            ),
+            "options": list(get_args(RestorationWeight)),
+        },
+    )
+    mask: RestorationMask = field(
+        default="all",
         metadata={
             "name": "Mask",
             "help": (
-                "'boolean_porosity': average over the pixels of the boolean porosity of "
-                "Setup > Image porosity, equally weighted (only sure pore pixels inform "
-                "the pore concentration); 'image_porosity': average weighted by the "
-                "image porosity (pixels with porosity 0, e.g. the boundary band, do not "
-                "contribute); 'none': plain average."
+                "Pixels this step changes; all others keep the measured signal. 'all': "
+                "the whole image. 'not_boolean_porosity': every pixel outside the "
+                "boolean porosity of Setup > Image porosity: grains, pixels of "
+                "uncertain color and the band at label boundaries. With weight "
+                "'boolean_porosity' and mask 'not_boolean_porosity' the step fills "
+                "these pixels from the pores around them."
             ),
-            "options": list(get_args(VolumeAveragingMask)),
+            "options": list(get_args(RestorationMask)),
         },
     )
 
@@ -44,8 +65,11 @@ class VolumeAveragingConfig:
         self.rev_size = _get_key(
             sec, "rev_size", self.rev_size, required=False, type_=float
         )
+        self.weight = load_choice(
+            sec, "weight", self.weight, RestorationWeight, "volume_average"
+        )
         self.mask = load_choice(
-            sec, "mask", self.mask, VolumeAveragingMask, "volume_average"
+            sec, "mask", self.mask, RestorationMask, "volume_average"
         )
         return self
 

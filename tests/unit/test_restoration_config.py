@@ -33,7 +33,34 @@ def test_restoration_config_volume_average_defaults(tmp_path):
     assert step.active
     assert isinstance(step.volume_averaging_options, VolumeAveragingConfig)
     assert step.volume_averaging_options.rev_size == pytest.approx(0.005)  # default
-    assert step.volume_averaging_options.mask == "boolean_porosity"  # default
+    assert step.volume_averaging_options.weight == "boolean_porosity"  # default
+    assert step.volume_averaging_options.mask == "all"  # default
+
+
+def test_restoration_config_volume_average_weight_and_mask(tmp_path):
+    cfg_path = _write_toml(
+        tmp_path,
+        '[[restoration.steps]]\nmethod = "volume_average"\n'
+        'options = { weight = "none", mask = "not_boolean_porosity" }\n',
+    )
+    options = _single_step(RestorationConfig().load(cfg_path)).volume_averaging_options
+    assert (options.weight, options.mask) == ("none", "not_boolean_porosity")
+
+
+@pytest.mark.parametrize(
+    "method, mask",
+    [
+        ("volume_average", "pores"),
+        ("volume_average", "image_porosity"),  # the former key of the weight
+    ],
+)
+def test_restoration_config_rejects_an_unknown_mask(tmp_path, method, mask):
+    cfg_path = _write_toml(
+        tmp_path,
+        f'[[restoration.steps]]\nmethod = "{method}"\noptions = {{ mask = "{mask}" }}\n',
+    )
+    with pytest.raises(ValueError, match=rf"{method} mask must be one of"):
+        RestorationConfig().load(cfg_path)
 
 
 def test_restoration_config_volume_average_custom_rev_size(tmp_path):

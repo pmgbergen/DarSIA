@@ -169,12 +169,32 @@ method = "volume_average"
 options = { rev_size = 0.005 }
 ```
 A step's `method` is `resize` (coarser resolution by area averaging, for all later
-steps and the rest of the analysis), `volume_average` or `tvd`; `ignore` (not set
-here) can exclude `boolean_porosity` or `image_porosity` masks from the averaging and
-denoising steps. `image_porosity` excludes the grains and the band at label boundaries
-(`[image_porosity] boundary_band`); with `[image_porosity] method = "none"` only the
-band. `volume_average` (Mask, default `boolean_porosity`) and the porosity
-weights and masks need **Setup > Image porosity** to have run; `[image_porosity]
+steps and the rest of the analysis), `volume_average` or `tvd`.
+
+`volume_average` takes a `weight`, the pixels that inform the average:
+`boolean_porosity` (default; the pixels of the boolean porosity, equally weighted),
+`image_porosity` (all pixels, weighted by the image porosity) or `none` (a plain
+average). This key was called `mask` before; a config with the old key stops with an
+error and needs `mask` renamed to `weight`.
+
+`volume_average` takes a `mask`, the pixels the step changes; all others keep the
+measured signal. `all` (default) is the whole image. `not_boolean_porosity` is
+every pixel outside the boolean porosity: grains, pixels of uncertain color and the
+band at label boundaries. So `weight = "boolean_porosity"` with
+`mask = "not_boolean_porosity"` fills these pixels from the pores around them and keeps
+the pores as measured:
+```toml
+[[restoration.steps]]
+method = "volume_average"
+options = { rev_size = 0.005, weight = "boolean_porosity", mask = "not_boolean_porosity" }
+```
+The weight says which pixels are read, the mask which pixels are written.
+
+`ignore` (not set here) can exclude `boolean_porosity` or `image_porosity` masks from
+the weights of the averaging and denoising steps. `image_porosity` excludes the grains
+and the band at label boundaries (`[image_porosity] boundary_band`); with
+`[image_porosity] method = "none"` only the band. The porosity weights and masks need
+**Setup > Image porosity** to have run; `[image_porosity]
 method` (default `"none"`: no detection; `"color_statistics"`: patch-wise colour
 statistics interpolated smoothly; `"kmeans"`: legacy) sets how the image porosity is
 computed, `regions` (`"labels"`, default; `"facies"`; `"global"`: label agnostic) within

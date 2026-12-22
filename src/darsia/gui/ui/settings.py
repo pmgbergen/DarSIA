@@ -2884,6 +2884,10 @@ class SettingsFactory:
         group_displayed_names: dict[str, set[str]] = {}
         active_list_base: dict[str, tuple[set[str], bool]] = {}
         skip_keys: set[str] = set()
+        # Widgets of the option groups shown by `depends_on`. Groups may share keys (same
+        # toml_key and field name, e.g. the `weight` of two restoration methods); only
+        # one widget per key is registered, so the shown group's widgets are saved.
+        shown_group_inputs: dict = {}
 
         for key, value in self.main_window.settings_inputs.items():
             if isinstance(value, dict) and "checkbox" in value:
@@ -2949,7 +2953,11 @@ class SettingsFactory:
                                 # If not active, skip this group's sub-inputs. Groups
                                 # may share keys (same toml_key and field name); skip
                                 # a key only if its registered widget is this group's.
-                                if not is_active:
+                                if is_active:
+                                    shown_group_inputs.update(
+                                        value.get("sub_inputs", {})
+                                    )
+                                else:
                                     skip_keys.update(
                                         sub_key
                                         for sub_key, sub_widget in value.get(
@@ -2958,6 +2966,9 @@ class SettingsFactory:
                                         if self.main_window.settings_inputs.get(sub_key)
                                         is sub_widget
                                     )
+
+        self.main_window.settings_inputs.update(shown_group_inputs)
+        skip_keys.difference_update(shown_group_inputs)
 
         # Second pass: save all regular values (non-group dicts),
         # skipping unchecked group sub-inputs.

@@ -156,6 +156,33 @@ def test_single_method_form_is_shown_as_one_step_and_saved_as_steps(qapp):
     assert restoration["steps"][0]["options"]["weight"] == 0.05
 
 
+def test_options_of_the_same_name_are_saved_from_the_shown_method(qapp):
+    """volume_average and tvd both have `weight` (one widget per key in the step);
+    each step saves the widgets of its own method."""
+    factory, window, _, _ = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "volume_average",
+                        "options": {"weight": "none", "mask": "not_boolean_porosity"},
+                    },
+                    {
+                        "method": "tvd",
+                        "options": {"weight": 0.3},
+                    },
+                ]
+            }
+        }
+    )
+
+    steps = _saved(factory, window)["steps"]
+
+    assert steps[0]["options"]["weight"] == "none"
+    assert steps[0]["options"]["mask"] == "not_boolean_porosity"
+    assert steps[1]["options"]["weight"] == 0.3
+
+
 def test_single_method_form_without_method_has_no_steps(qapp):
     factory, window, result, _ = _build({"restoration": {"method": "none"}})
 

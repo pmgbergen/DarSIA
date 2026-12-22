@@ -62,7 +62,7 @@ def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averag
     captured = {}
 
     class _FakeVolumeAveraging:
-        def __init__(self, rev, weight):
+        def __init__(self, rev, weight, mask=None):
             captured["weight"] = weight
 
         def __call__(self, img):
@@ -81,7 +81,7 @@ def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averag
         RestorationStepConfig(
             method="volume_average",
             volume_averaging_options=VolumeAveragingConfig(
-                rev_size=0.005, mask="image_porosity"
+                rev_size=0.005, weight="image_porosity"
             ),
         ),
         ignore=["boolean_porosity"],
@@ -168,6 +168,45 @@ def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
     np.testing.assert_array_equal(
         restoration.models[0].weight, boolean_porosity.astype(float)
     )
+    assert restoration.models[0].mask is None  # default mask "all"
+
+
+def _grain_rig(shape=(10, 10)):
+    """Rig with a block of grains (outside the boolean porosity), and the porosity."""
+    boolean_porosity = np.ones(shape, dtype=bool)
+    boolean_porosity[3:5, 2:7] = False
+    image_porosity = np.where(boolean_porosity, 0.8, 0.1)
+    rig = _rig(
+        shape=shape, image_porosity=image_porosity, boolean_porosity=boolean_porosity
+    )
+    return rig, boolean_porosity
+
+
+def test_build_restoration_volume_averaging_on_the_grains_keeps_the_pores():
+    """weight = boolean_porosity, mask = not_boolean_porosity: the holes-only average."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(3).random(pores.shape)
+    options = VolumeAveragingConfig(
+        rev_size=0.4, weight="boolean_porosity", mask="not_boolean_porosity"
+    )
+
+    restoration = _build(
+        _config(
+            RestorationStepConfig(
+                method="volume_average", volume_averaging_options=options
+            )
+        ),
+        rig,
+    )
+    restored = restoration(signal)
+
+    assert np.array_equal(restored[pores], signal[pores])
+    expected = darsia.VolumeAveraging(
+        rev=darsia.REV(size=0.4, img=rig.baseline),
+        weight=pores.astype(float),
+        mask=~pores,
+    )(signal)
+    np.testing.assert_array_equal(restored, expected)
 
 
 @pytest.mark.parametrize(
@@ -295,10 +334,14 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
     np.testing.assert_allclose(captured["weight"], [[0.0, 0.0], [0.2, 0.4]])
 
 
-def _volume_average(mask: str = "boolean_porosity") -> RestorationStepConfig:
+def _volume_average(
+    weight: str = "boolean_porosity", mask: str = "all"
+) -> RestorationStepConfig:
     return RestorationStepConfig(
         method="volume_average",
-        volume_averaging_options=VolumeAveragingConfig(rev_size=0.2, mask=mask),
+        volume_averaging_options=VolumeAveragingConfig(
+            rev_size=0.2, weight=weight, mask=mask
+        ),
     )
 
 
@@ -327,6 +370,11 @@ def _volume_average(mask: str = "boolean_porosity") -> RestorationStepConfig:
             [],
             False,
         ),
+        (
+            [_resize(0.5), _volume_average("none", mask="not_boolean_porosity")],
+            [],
+            True,
+        ),
     ],
     ids=[
         "resize, average",
@@ -335,6 +383,7 @@ def _volume_average(mask: str = "boolean_porosity") -> RestorationStepConfig:
         "resize, plain average, ignore",
         "resize, tvd with porosity",
         "resize, tvd",
+        "resize, plain average on the grains",
     ],
 )
 def test_build_restoration_warns_on_a_resize_before_the_porosity(

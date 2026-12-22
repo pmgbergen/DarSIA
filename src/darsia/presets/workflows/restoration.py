@@ -43,7 +43,14 @@ class RestorationSteps(darsia.CombinedModel):
 
 
 class RestorationMaskFactory:
-    """Factory for predefined restoration ignore masks, on a given grid."""
+    """Factory for the masks of the restoration, on a given grid.
+
+    Two kinds, with opposite roles: ignore masks (`[restoration] ignore`; True = the
+    pixel is left out of the weights) and the masks of the steps (`mask`; True = the
+    step changes the pixel). The ignore mask `boolean_porosity` and the step mask
+    `not_boolean_porosity` are the same array.
+
+    """
 
     def __init__(
         self,
@@ -56,16 +63,29 @@ class RestorationMaskFactory:
         self.image_porosity = image_porosity
         self._ignore_mask_builders = {
             "image_porosity": self._image_porosity_ignore_mask,
-            "boolean_porosity": self._boolean_porosity_ignore_mask,
+            "boolean_porosity": self._not_boolean_porosity,
         }
         assert set(self._ignore_mask_builders) == set(get_args(RestorationIgnoreMask))
 
     def _image_porosity_ignore_mask(self) -> np.ndarray:
         return _required(self.image_porosity).map_on(self.grid).img <= 0
 
-    def _boolean_porosity_ignore_mask(self) -> np.ndarray:
+    def _not_boolean_porosity(self) -> np.ndarray:
+        """Every pixel outside the boolean porosity."""
         boolean_porosity = _required(self.image_porosity).boolean_on(self.grid)
         return ~boolean_porosity.img.astype(bool)
+
+    def build_mask(self, name: str) -> np.ndarray | None:
+        """Mask of a step, True where the step changes the signal.
+
+        Parameters
+        ----------
+        name : str
+            `"all"` (None: the whole image) or `"not_boolean_porosity"`; checked when
+            the config is loaded (`RestorationMask`).
+
+        """
+        return None if name == "all" else self._not_boolean_porosity()
 
     def build_ignore_mask(self, mask_names: list[str]) -> np.ndarray | None:
         if len(mask_names) == 0:
@@ -147,7 +167,7 @@ def _uses_porosity(step: RestorationStepConfig, ignore: list[str]) -> bool:
     """Whether a step weights or masks the signal by the image porosity."""
     if step.method == "volume_average":
         options = step.volume_averaging_options or VolumeAveragingConfig()
-        return options.mask != "none" or len(ignore) > 0
+        return options.weight != "none" or options.mask != "all" or len(ignore) > 0
     if step.method == "tvd":
         options = step.tvd_options or TVDConfig()
         return isinstance(options.weight, str) or len(ignore) > 0
@@ -203,10 +223,10 @@ def _build_step(
 
     if step.method == "volume_average":
         volume_averaging = step.volume_averaging_options or VolumeAveragingConfig()
-        if volume_averaging.mask == "image_porosity":
+        if volume_averaging.weight == "image_porosity":
             # Work on a copy as the stored image porosity is shared.
             weight = _required(image_porosity).map_on(grid).copy()
-        elif volume_averaging.mask == "boolean_porosity":
+        elif volume_averaging.weight == "boolean_porosity":
             weight = _required(image_porosity).boolean_on(grid).astype(float)
         else:
             weight = darsia.ones_like(grid, mode="voxels", dtype=float)
@@ -215,6 +235,7 @@ def _build_step(
         model = darsia.VolumeAveraging(
             rev=darsia.REV(size=volume_averaging.rev_size, img=grid),
             weight=weight,
+            mask=mask_factory.build_mask(volume_averaging.mask),
         )
         return model, grid
 
