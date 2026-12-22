@@ -295,6 +295,7 @@ are interpolated onto a map of `resolution` (height, width in pixels; default
 [protocols]
 imaging_mode = "exif"                 # or "ctime"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
+experiment_start = "injection start"  # or "first image", "baseline", "image", "date"
 pressure_temperature_mode = "constant"  # or "Load from CSV" with pressure_temperature = "<file>.csv"
 pressure_bar = 1.013
 temperature_celsius = 20.0
@@ -324,13 +325,24 @@ A protocol of a single row (as in the mode `"constant"`) gives the same state fo
 every image, so images need no date for it.
 
 **Start of the experiment.** Relative times count from the start of the experiment:
-`[[data_interval]]` and the `time` column of the analysis results (in seconds). The
-start is the earliest start in the injection protocol. The protocol setup stores it
-with the rule that chose it in `<results>/setup/protocols/experiment.json`
+`[[data_interval]]` and the `time` column of the analysis results (in seconds).
+`experiment_start` chooses the rule that defines it:
+
+- `"injection start"` (the default): the earliest start in the injection protocol;
+- `"first image"`: the earliest image in the imaging protocols, over all folders;
+- `"baseline"`: the date of `[data].baseline` in the imaging protocols;
+- `"image"`: the date of `experiment_start_image` in the imaging protocols;
+- `"date"`: `experiment_start_date`, a local date without a time zone, e.g.
+  `"2026-01-01 12:00:00"`.
+
+The dates of images come from the imaging protocols, not from the image files.
+`start_reference` (in the GUI: *Imaging anchor*) is not the start of the experiment:
+it anchors the timestamps of interval-mode imaging. The protocol setup stores
+the start with its rule in `<results>/setup/protocols/experiment.json`
 (`{"start": ..., "defined_by": "injection start"}`) and logs it; the analyses read
-only that file. Without an injection protocol, or with one without injections, the
-protocol setup stops: fill in the injection protocol first. Run the protocol setup
-again after changing the injection protocol.
+only that file. If the rule finds no start, for instance `"injection start"` without
+injections, the protocol setup stops. Run the protocol setup again after changing the
+rule or its inputs.
 
 ## Color embedding registry
 

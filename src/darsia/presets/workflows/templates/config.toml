@@ -43,6 +43,9 @@ imaging = "./data/imaging_protocol.csv"
 # "/abs/path/to/folder_b" = ["./data/imaging_protocol_b.xlsx", "Sheet1"]
 pressure_temperature = "./data/pressure_temperature_protocol.csv"
 imaging_mode = "exif"
+# start of the experiment: "injection start", "first image", "baseline",
+# "image" (with experiment_start_image) or "date" (with experiment_start_date)
+experiment_start = "injection start"
 
 [labeling]
 colored_image = "./data/segmented_baseline.png"

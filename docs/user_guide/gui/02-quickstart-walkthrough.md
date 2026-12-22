@@ -47,6 +47,7 @@ use_cache = false
 [protocols]
 imaging_mode = "exif"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
+experiment_start = "injection start"  # or "first image", "baseline", "image", "date"
 pressure_temperature_mode = "constant"  # or "Load from CSV" with pressure_temperature = "<file>.csv"
 pressure_bar = 1.013
 temperature_celsius = 20.0

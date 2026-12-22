@@ -14,6 +14,7 @@ from natsort import natsorted, ns
 
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
+from darsia.presets.workflows.config.protocols import _parse_experiment_start_date
 from darsia.presets.workflows.config.sections import (
     list_required_sections,
     required_sections,
@@ -315,9 +316,8 @@ def _write_empty_injection_template(path: Path) -> None:
     _write_csv(df, path)
 
 
-def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
-    """Start of the experiment and the rule that chose it: the earliest start of the
-    injection protocol (`darsia.InjectionProtocol.start`).
+def _injection_start(config: FluidFlowerConfig) -> datetime:
+    """The earliest start of the injection protocol (`darsia.InjectionProtocol.start`).
 
     Raises
     ------
@@ -326,19 +326,82 @@ def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
     """
     injection = config.protocols.injection
     path = _protocol_path(injection, "injection")
+    other_rule = "or choose another rule in [protocols].experiment_start"
     if path is None or not path.exists():
         raise ValueError(
             "The start of the experiment is the earliest injection start, but no "
-            "injection protocol is configured or found ([protocols].injection)."
+            "injection protocol is configured or found ([protocols].injection): "
+            f"configure one, {other_rule}."
         )
     start = darsia.InjectionProtocol(injection).start
     if start is None:
         raise ValueError(
             "The start of the experiment is the earliest injection start, but the "
             f"injection protocol {path} has no injections: fill it in and run the "
-            "protocol setup again."
+            f"protocol setup again, {other_rule}."
         )
-    return start, "injection start"
+    return start
+
+
+def _date_in_imaging_protocols(
+    protocols: list[darsia.ImagingProtocol], image: Path, key: str
+) -> datetime:
+    """Date of an image in the first imaging protocol that lists it.
+
+    Raises
+    ------
+    ValueError
+        If no imaging protocol lists the image.
+    """
+    for protocol in protocols:
+        try:
+            return pd.Timestamp(protocol.get_datetime(Path(image))).to_pydatetime()
+        except ValueError:
+            continue
+    raise ValueError(
+        f"The start of the experiment is the date of {key} {image}, but no imaging "
+        "protocol lists it."
+    )
+
+
+def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
+    """Start of the experiment by the rule [protocols].experiment_start, and the rule.
+
+    The rules are: the earliest start of the injection protocol ("injection start");
+    the earliest date in the imaging protocols ("first image"); the date of the
+    baseline or of [protocols].experiment_start_image in the imaging protocols
+    ("baseline", "image"); [protocols].experiment_start_date ("date"). Dates of
+    images come from the imaging protocols, which the setup writes before.
+
+    Raises
+    ------
+    ValueError
+        If the rule finds no start.
+    """
+    rule = config.protocols.experiment_start
+    if rule == "injection start":
+        return _injection_start(config), rule
+    if rule == "date":
+        date = config.protocols.experiment_start_date
+        return _parse_experiment_start_date(date), rule
+    protocols = [
+        darsia.ImagingProtocol(value) for value in config.protocols.imaging.values()
+    ]
+    if rule == "first image":
+        starts = [start for start in (p.start for p in protocols) if start is not None]
+        if not starts:
+            raise ValueError(
+                "The start of the experiment is the first image, but the imaging "
+                "protocols list no images."
+            )
+        return min(starts), rule
+    if rule == "baseline":
+        baseline = config.data.baseline
+        return _date_in_imaging_protocols(protocols, baseline, "the baseline"), rule
+    if rule == "image":
+        image = config.protocols.experiment_start_image
+        return _date_in_imaging_protocols(protocols, image, "the image"), rule
+    raise ValueError(f"Unknown rule for the start of the experiment: {rule!r}.")
 
 
 def _store_experiment_start(
@@ -403,8 +466,8 @@ def setup_imaging_protocol(
     """Generate imaging and injection protocol CSV templates, and store the start of
     the experiment and the pressure-temperature protocol the analyses use.
 
-    Both are stored in `<results>/setup/protocols`. The start (`experiment_json`) is
-    the earliest injection start; relative times count from it. The
+    Both are stored in `<results>/setup/protocols`. The start (`experiment_json`)
+    follows the rule [protocols].experiment_start; relative times count from it. The
     pressure-temperature protocol (`protocol_csv`) comes from the values in
     [protocols] (mode 'constant') or from the user's file (mode 'Load from CSV'),
     which is input only.
