@@ -10,6 +10,9 @@ from typing import Union
 
 import cv2
 import numpy as np
+import qdldl
+import scipy.ndimage
+import scipy.sparse
 from skimage.restoration import inpaint_biharmonic
 
 import darsia
@@ -169,6 +172,137 @@ class TeleaInpainting(Inpainting):
             scaled.astype(np.uint16), self._holes, self.radius, cv2.INPAINT_TELEA
         )
         return low + filled * (span / self.LEVELS)
+
+
+class HarmonicInpainting(Inpainting):
+    """Fill the holes with the solution of the Laplace equation (5-point stencil): each
+    hole pixel is the mean of its four neighbors, the data next to the holes are the
+    boundary values, and no flux crosses the image border. The smoothest fill: no values
+    beyond those on the boundary, and no parameter.
+
+    Solved directly (sparse LDL^T factorization, ``qdldl``), in batches of whole
+    connected holes (4-neighbors, as the stencil). Holes that do not touch do not
+    interact: the batches give the fill of one solve, while the memory follows the
+    largest batch (about 0.4 GB per million holes) instead of all holes. A connected
+    hole larger than a batch is a batch of its own.
+
+    """
+
+    def __init__(
+        self,
+        mask: Union[darsia.Image, np.ndarray],
+        batch_size: int = 1_000_000,
+        keep_factors: bool = False,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        mask : Image or array
+            Boolean, two-dimensional; the holes.
+        batch_size : int
+            Holes per factorization; connected holes are never split.
+        keep_factors : bool
+            Keep the factorizations of the setup: each call only solves, but all
+            factorizations stay in memory. Otherwise each call factorizes again, one
+            batch at a time.
+
+        """
+        super().__init__(mask)
+        self.batch_size = batch_size
+        """Holes per factorization."""
+
+        # Each connected hole to a batch, in the order of the labels; a batch is closed
+        # before it would exceed the batch size.
+        labels, count = scipy.ndimage.label(self.mask)
+        sizes = np.bincount(labels.ravel(), minlength=count + 1)[1:]
+        batch_of = np.zeros(count + 1, dtype=np.int64)
+        batch, filled = 0, 0
+        for label, size in enumerate(sizes.tolist(), start=1):
+            if filled and filled + size > batch_size:
+                batch, filled = batch + 1, 0
+            batch_of[label] = batch
+            filled += size
+
+        # The holes of each batch, by flat index (int32 where it suffices, for memory).
+        itype = np.int32 if self.mask.size < 2**31 else np.int64
+        holes = np.flatnonzero(self.mask).astype(itype)
+        batches = batch_of[labels.ravel()[holes]]
+        del labels, batch_of
+        order = np.argsort(batches, kind="stable")
+        holes, batches = holes[order], batches[order]
+        self._batches = (
+            np.split(holes, np.flatnonzero(np.diff(batches)) + 1) if holes.size else []
+        )
+        """Flat indices of the holes of each batch, ascending."""
+        self._factors = (
+            [self._factorize(holes) for holes in self._batches]
+            if keep_factors
+            else None
+        )
+        """The factorization and the boundary of each batch, if kept."""
+
+    def _factorize(self, holes: np.ndarray) -> tuple:
+        """Factorize the 5-point Laplacian on one batch of holes.
+
+        Parameters
+        ----------
+        holes : np.ndarray
+            Flat indices of the holes, ascending; whole connected holes.
+
+        Returns
+        -------
+        tuple
+            The factorization (``qdldl.Solver``), and per direction the positions of
+            the holes next to data and the flat indices of those data.
+
+        """
+        rows, cols = self.mask.shape
+        mask = self.mask.ravel()
+        row, col = np.divmod(holes, cols)
+        size = holes.size
+
+        # Per direction: a neighbor in the image adds one to the diagonal; a hole
+        # neighbor couples (-1), a data neighbor is a boundary value. No neighbor
+        # beyond the image border: no flux there.
+        degree = np.zeros(size)
+        upper_rows, upper_cols = [np.arange(size)], [np.arange(size)]
+        boundary = []
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            r, c = row + dr, col + dc
+            inside = np.flatnonzero((r >= 0) & (r < rows) & (c >= 0) & (c < cols))
+            degree[inside] += 1
+            neighbor = r[inside] * cols + c[inside]
+            hole = mask[neighbor]
+            boundary.append((inside[~hole], neighbor[~hole]))
+            # A hole neighbor lies in the same connected hole, hence in this batch.
+            # Those below and to the right come later: the upper triangle.
+            if dr + dc > 0:
+                upper_rows.append(inside[hole])
+                upper_cols.append(np.searchsorted(holes, neighbor[hole]))
+        values = np.full(sum(i.size for i in upper_rows), -1.0)
+        values[:size] = degree
+        upper = scipy.sparse.csc_matrix(
+            (values, (np.concatenate(upper_rows), np.concatenate(upper_cols))),
+            shape=(size, size),
+        )
+        return qdldl.Solver(upper, upper=True), boundary
+
+    def _fill(self, array: np.ndarray) -> np.ndarray:
+        values = np.ravel(array)
+        filled = np.array(array, dtype=np.float64)
+        for number, holes in enumerate(self._batches):
+            solver, boundary = (
+                self._factorize(holes)
+                if self._factors is None
+                else self._factors[number]
+            )
+            # The data next to the holes, summed per hole, are the right-hand side.
+            rhs = np.zeros(holes.size)
+            for hole, data in boundary:
+                rhs[hole] += values[data]
+            filled.flat[holes] = solver.solve(rhs)
+            del solver, boundary  # one factorization in memory at a time
+        return filled
 
 
 class BiharmonicInpainting(Inpainting):

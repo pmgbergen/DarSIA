@@ -29,6 +29,7 @@ def _holes() -> np.ndarray:
 METHODS = [
     darsia.NavierStokesInpainting,
     darsia.TeleaInpainting,
+    darsia.HarmonicInpainting,
     darsia.BiharmonicInpainting,
 ]
 
@@ -92,3 +93,32 @@ def test_channels_are_filled_as_if_alone(method):
     for channel in range(2):
         alone = inpainting(np.ascontiguousarray(signal[..., channel]))
         np.testing.assert_array_equal(filled[..., channel], alone)
+
+
+def test_harmonic_fills_a_linear_ramp_exactly():
+    """A linear ramp is harmonic: each pixel is the mean of its four neighbors. The
+    holes stay off the image border, where no flux crosses and the ramp is no
+    solution."""
+    holes = _holes()
+    holes[[0, -1], :] = holes[:, [0, -1]] = False
+    ramp = 0.5 + 0.01 * ROWS + 0.005 * COLS
+
+    filled = darsia.HarmonicInpainting(holes)(np.where(holes, 0.0, ramp))
+
+    np.testing.assert_allclose(filled, ramp, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("keep_factors", [False, True])
+@pytest.mark.parametrize("batch_size", [1, 30])
+def test_harmonic_batches_give_the_fill_of_one_solve(batch_size, keep_factors):
+    """Connected holes do not interact: a batch per hole (size 1) or a few holes per
+    batch, factorized per call or kept, give the fill of one batch of all holes."""
+    holes = _holes()
+    one = darsia.HarmonicInpainting(holes, batch_size=holes.sum())(SIGNAL)
+
+    inpainting = darsia.HarmonicInpainting(
+        holes, batch_size=batch_size, keep_factors=keep_factors
+    )
+
+    assert len(inpainting._batches) > 1
+    np.testing.assert_allclose(inpainting(SIGNAL), one, rtol=0, atol=1e-12)

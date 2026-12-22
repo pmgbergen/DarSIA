@@ -335,6 +335,7 @@ from .restoration.binaryinpaint import (
 )
 from .restoration.h1_regularization import H1_regularization as H1_regularization
 from .restoration.inpainting import BiharmonicInpainting as BiharmonicInpainting
+from .restoration.inpainting import HarmonicInpainting as HarmonicInpainting
 from .restoration.inpainting import Inpainting as Inpainting
 from .restoration.inpainting import NavierStokesInpainting as NavierStokesInpainting
 from .restoration.inpainting import TeleaInpainting as TeleaInpainting

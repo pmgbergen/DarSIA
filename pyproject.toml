@@ -55,6 +55,7 @@ dependencies = [
   "largestinteriorrectangle",
   "pydicom",
   "pyamg",
+  "qdldl",
   "shapely",
   "openpyxl",
   "toml",
