@@ -22,10 +22,15 @@ from darsia.restoration.restoration import Restoration
 class Inpainting(Restoration):
     """Fill the holes of a signal from the data around them.
 
-    The mask marks the holes; the pixels outside it are the data. The mask is required
-    and two-dimensional; trailing axes of the signal (channels) are filled one by one,
-    each as if alone. The result has the float type of the signal (float64 for other
-    types); outside the mask it is the signal bit for bit.
+    For two-dimensional images only: the fills are two-dimensional methods. The mask
+    marks the holes; the pixels outside it are the data. The mask is required and
+    two-dimensional; trailing axes of the signal (channels) are filled one by one, each
+    as if alone. This is not checked against the image: a three-dimensional image with a
+    mask on its first two axes would be filled slice by slice, each slice without its
+    neighbors in depth.
+
+    The result has the float type of the signal (float64 for other types); outside the
+    mask it is the signal bit for bit.
 
     The fill depends on the data only: before it, the holes hold the mean of the data.
     Both methods of ``cv2.inpaint`` let the values in the holes leak into the fill a
