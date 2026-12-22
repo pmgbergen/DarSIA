@@ -12,6 +12,7 @@ Run alone with `uv run pytest -m workflow`. With the environment variable
 kept) instead of a temporary folder, e.g. to open `<folder>/config.toml` in the GUI.
 """
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from darsia.presets.workflows.calibration.calibration_color_paths import (
 from darsia.presets.workflows.calibration.calibration_color_to_mass_analysis import (
     calibration_color_to_mass_analysis_from_context,
 )
+from darsia.presets.workflows.results_folder import experiment_json
 from darsia.presets.workflows.rig import Rig
 from darsia.presets.workflows.setup.setup_depth import setup_depth_map
 from darsia.presets.workflows.setup.setup_facies import setup_facies
@@ -39,7 +41,13 @@ from darsia.presets.workflows.setup.setup_protocols import setup_imaging_protoco
 from darsia.presets.workflows.setup.setup_rig import setup_rig
 from darsia.presets.workflows.user_interface_analysis import run_analysis
 
-from .synthetic import SAND, SEAL, SyntheticExperiment, make_synthetic_experiment
+from .synthetic import (
+    SAND,
+    SEAL,
+    START,
+    SyntheticExperiment,
+    make_synthetic_experiment,
+)
 
 pytestmark = pytest.mark.workflow
 
@@ -153,6 +161,12 @@ def analysed(experiment, calibrated) -> Path:
     )
     run_analysis(Rig, args)
     return calibrated
+
+
+def test_start_of_the_experiment(results):
+    """The protocol setup stores the start, the injection start, with its rule."""
+    stored = json.loads(experiment_json(results).read_text())
+    assert stored == {"start": START.isoformat(), "defined_by": "injection start"}
 
 
 def test_labels_and_facies(experiment, results):

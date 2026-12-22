@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import datetime, timedelta
@@ -17,7 +18,11 @@ from darsia.presets.workflows.config.sections import (
     list_required_sections,
     required_sections,
 )
-from darsia.presets.workflows.results_folder import PRESSURE_TEMPERATURE, protocol_csv
+from darsia.presets.workflows.results_folder import (
+    PRESSURE_TEMPERATURE,
+    experiment_json,
+    protocol_csv,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -310,14 +315,60 @@ def _write_empty_injection_template(path: Path) -> None:
     _write_csv(df, path)
 
 
+def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
+    """Start of the experiment and the rule that chose it: the earliest start of the
+    injection protocol (`darsia.InjectionProtocol.start`).
+
+    Raises
+    ------
+    ValueError
+        If no injection protocol is configured, or it has no injections.
+    """
+    injection = config.protocols.injection
+    path = _protocol_path(injection, "injection")
+    if path is None or not path.exists():
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but no "
+            "injection protocol is configured or found ([protocols].injection)."
+        )
+    start = darsia.InjectionProtocol(injection).start
+    if start is None:
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but the "
+            f"injection protocol {path} has no injections: fill it in and run the "
+            "protocol setup again."
+        )
+    return start, "injection start"
+
+
+def _store_experiment_start(
+    config: FluidFlowerConfig, start: datetime, defined_by: str
+) -> None:
+    """Store the start of the experiment (`experiment_json`), from which relative
+    times count. Always rewritten, like the stored protocols."""
+    path = experiment_json(config.data.results)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"start": start.isoformat(), "defined_by": defined_by}, indent=2),
+        encoding="utf-8",
+    )
+    logger.info(
+        "Start of the experiment: %s (%s); relative times count from it. Saved to %s",
+        start,
+        defined_by,
+        path,
+    )
+
+
 def _store_pressure_temperature_protocol(
     config: FluidFlowerConfig, start: datetime
 ) -> None:
     """Store the pressure-temperature protocol the analyses use (`protocol_csv`).
 
     In mode 'constant' it is a single row of the values in [protocols], dated at the
-    start of the images; in mode 'Load from CSV' the checked content of the user's
-    file. Always rewritten: the stored protocol is a product of the setup, not input.
+    start of the experiment; in mode 'Load from CSV' the checked content of the
+    user's file. Always rewritten: the stored protocol is a product of the setup, not
+    input.
     """
     assert config.data is not None
     assert config.protocols is not None
@@ -349,12 +400,14 @@ def setup_imaging_protocol(
     force: bool = False,
     show: bool = False,
 ) -> None:
-    """Generate imaging and injection protocol CSV templates, and store the
-    pressure-temperature protocol the analyses use.
+    """Generate imaging and injection protocol CSV templates, and store the start of
+    the experiment and the pressure-temperature protocol the analyses use.
 
-    The pressure-temperature protocol is stored in `<results>/setup/protocols`
-    (`protocol_csv`), from the values in [protocols] (mode 'constant') or from the
-    user's file (mode 'Load from CSV'), which is input only.
+    Both are stored in `<results>/setup/protocols`. The start (`experiment_json`) is
+    the earliest injection start; relative times count from it. The
+    pressure-temperature protocol (`protocol_csv`) comes from the values in
+    [protocols] (mode 'constant') or from the user's file (mode 'Load from CSV'),
+    which is input only.
     """
     logger.info("\033[92mSetting up protocol CSV templates...\033[0m")
     del show
@@ -479,4 +532,6 @@ def setup_imaging_protocol(
             logger.info(
                 "Saved empty injection protocol CSV template to %s", injection_path
             )
-    _store_pressure_temperature_protocol(config, overall_start)
+    start, defined_by = _experiment_start(config)
+    _store_experiment_start(config, start, defined_by)
+    _store_pressure_temperature_protocol(config, start)

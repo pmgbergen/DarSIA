@@ -162,6 +162,27 @@ def protocol_csv(results: Path, name: str) -> Path:
     return Path(results) / "setup" / "protocols" / f"{name}.csv"
 
 
+def experiment_json(results: Path) -> Path:
+    """Start of the experiment, as stored by the protocol setup.
+
+    The file holds the start (`"start"`, an ISO date) and the rule that chose it
+    (`"defined_by"`). Relative times count from this start: `[[data_interval]]` and
+    the `time` of images and results.
+
+    Parameters
+    ----------
+    results : Path
+        The results folder (`[data].results`).
+
+    Returns
+    -------
+    Path
+        `<results>/setup/protocols/experiment.json`.
+
+    """
+    return Path(results) / "setup" / "protocols" / "experiment.json"
+
+
 # ! ---- GUI HELPERS ----
 
 _ANALYSIS_MODE_ACTIONS = {
@@ -430,9 +451,9 @@ def _protocol_target_path(value: Any) -> Path | None:
 
 
 def _has_configured_protocol_files(merged: dict[str, Any]) -> bool:
-    """Whether every configured protocol file (imaging/injection) and the stored
-    pressure-temperature protocol (`protocol_csv`) already exist on disk,
-    regardless of mode.
+    """Whether every configured protocol file (imaging/injection), the stored
+    pressure-temperature protocol (`protocol_csv`) and the stored start of the
+    experiment (`experiment_json`) already exist on disk, regardless of mode.
 
     Protocol paths are arbitrary user-configured locations, not necessarily
     anywhere near <results>/setup, so this checks the actual configured paths
@@ -452,10 +473,11 @@ def _has_configured_protocol_files(merged: dict[str, Any]) -> bool:
     target = _protocol_target_path(protocols.get("injection"))
     if target is not None:
         targets.append(target)
-    # The pressure-temperature protocol as stored by the protocol setup
+    # The pressure-temperature protocol and the start, as stored by the protocol setup
     results = _results_folder_from_merged_config(merged)
     if results is not None:
         targets.append(protocol_csv(results, PRESSURE_TEMPERATURE))
+        targets.append(experiment_json(results))
 
     if not targets:
         return False

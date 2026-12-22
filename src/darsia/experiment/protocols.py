@@ -430,6 +430,13 @@ class InjectionProtocol:
         """Number of injections in the protocol."""
 
     @property
+    def start(self) -> datetime | None:
+        """Earliest start of the injections; None without injections."""
+        if self.num_injections == 0:
+            return None
+        return self.df["start"].min().to_pydatetime()
+
+    @property
     def has_mass(self) -> bool:
         """Whether the protocol defines a mass rate for every injection."""
         return bool(self.df["rate_kg_s"].notna().all())

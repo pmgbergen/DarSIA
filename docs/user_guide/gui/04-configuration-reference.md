@@ -323,6 +323,15 @@ analyses read only that file; run the protocol setup again after changing the in
 A protocol of a single row (as in the mode `"constant"`) gives the same state for
 every image, so images need no date for it.
 
+**Start of the experiment.** Relative times count from the start of the experiment:
+`[[data_interval]]` and the `time` column of the analysis results (in seconds). The
+start is the earliest start in the injection protocol. The protocol setup stores it
+with the rule that chose it in `<results>/setup/protocols/experiment.json`
+(`{"start": ..., "defined_by": "injection start"}`) and logs it; the analyses read
+only that file. Without an injection protocol, or with one without injections, the
+protocol setup stops: fill in the injection protocol first. Run the protocol setup
+again after changing the injection protocol.
+
 ## Color embedding registry
 
 ```toml

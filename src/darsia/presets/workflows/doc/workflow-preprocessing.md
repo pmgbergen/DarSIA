@@ -15,6 +15,9 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
 
 ## Purpose
 - Generate imaging/injection protocol CSV templates
+- Store the start of the experiment, from which relative times count, in
+  `<results>/setup/protocols/experiment.json`: the earliest injection start, with the
+  rule that chose it (`defined_by`); always rewritten, and read by the analyses
 - Store the pressure/temperature protocol the analyses use in
   `<results>/setup/protocols/pressure_temperature.csv`, from the constant values in
   `[protocols]` or from the user's file (input only); always rewritten
