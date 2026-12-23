@@ -31,7 +31,7 @@ _SUPPORTED_EXPERIMENT_STARTS = {
     "date",
 }
 _SUPPORTED_PRESSURE_TEMPERATURE_MODES = {"constant", "Load from CSV"}
-_SUPPORTED_INJECTION_MODES = {"constant", "Load from CSV"}
+_SUPPORTED_INJECTION_MODES = {"constant", "Load from CSV", "none"}
 _SUPPORTED_INJECTION_RATE_UNITS = {
     "kg/s",
     "g/s",
@@ -254,6 +254,10 @@ class InjectionProtocolConfig:
             "name": "Injection protocol",
             "help": "Path to the injection-protocol file, or [file, sheet].",
             "widget": "file",
+            "depends_on": {
+                "field": "injection_mode",
+                "value": ["constant", "Load from CSV"],
+            },
             "group": "Operating conditions",
             "table_viewer": "csv",
         },
@@ -267,13 +271,16 @@ class InjectionProtocolConfig:
                 "'constant' writes a single-row protocol from the rate and "
                 "coordinates below, spanning the whole run; 'Load from CSV' leaves "
                 "an existing injection-protocol file alone, or writes an empty "
-                "(header-only) template if none exists yet."
+                "(header-only) template if none exists yet. Both need the file "
+                "above. 'none': no injection protocol, for an experiment without "
+                "injection; the injected amounts and the rescaled products are then "
+                "unavailable, and the calibration shows the detected amounts only."
             ),
-            "options": ["constant", "Load from CSV"],
+            "options": ["constant", "Load from CSV", "none"],
             "group": "Operating conditions",
         },
     )
-    """Injection template mode: 'constant' or 'Load from CSV'."""
+    """Injection mode: 'constant', 'Load from CSV' or 'none'."""
     injection_rate_unit: str = field(
         default="kg/s",
         metadata={
@@ -373,6 +380,24 @@ class InjectionProtocolConfig:
         self.injection_coordinates = tuple(
             float(value) for value in injection_coordinates
         )
+
+    def injection_protocol(self) -> Path | tuple[Path, str] | None:
+        """The injection protocol of the experiment: None for injection_mode 'none'.
+
+        Raises
+        ------
+        ValueError
+            If the mode needs a file ('constant', 'Load from CSV') and none is set.
+        """
+        if self.injection_mode == "none":
+            return None
+        if self.injection is None:
+            raise ValueError(
+                f"[protocols].injection_mode = '{self.injection_mode}' needs "
+                "[protocols].injection: set the file, or injection_mode = 'none' for "
+                "an experiment without injection."
+            )
+        return self.injection
 
 
 def _parse_experiment_start_date(value: str | None) -> datetime:

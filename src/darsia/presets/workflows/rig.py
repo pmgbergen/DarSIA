@@ -1522,8 +1522,7 @@ class Rig:
     def load_experiment(self, experiment: darsia.ProtocolledExperiment) -> None:
         """Load experiment and associated protocols.
 
-        This gives images read from files their date (`read`) and is required to
-        compute the injected mass correctly.
+        This gives images read from files their date and their time (`read`).
 
         Parameters
         ----------
@@ -1532,6 +1531,5 @@ class Rig:
             injection, and pressure/temperature protocols.
         """
         self.experiment = experiment
-        self.injection_protocol = experiment.injection_protocol
         self.reference_date = experiment.experiment_start
         logger.info("Experiment and protocols loaded.")

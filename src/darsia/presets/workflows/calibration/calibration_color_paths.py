@@ -138,7 +138,6 @@ def calibration_color_paths_from_context(
     assert config.data is not None
     assert config.protocols is not None
     assert config.protocols.imaging is not None
-    assert config.protocols.injection is not None
 
     # ! ---- SELECT EMBEDDING AND LABELS ----
 

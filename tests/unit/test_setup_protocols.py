@@ -112,6 +112,41 @@ def test_preview_protocol_setup_conflicts_lists_existing_targets(
     assert all(path.exists() for path in conflicts)
 
 
+def test_without_injection_the_injection_file_is_left_alone(tmp_path: Path) -> None:
+    """injection_mode 'none' neither writes a configured injection file nor counts it
+    as a conflict."""
+    _create_image(tmp_path / "images" / "img_0001.JPG", 1_700_000_000)
+    config_path = tmp_path / "config.toml"
+    _write_config(
+        config_path,
+        _base_config(tmp_path).replace(
+            'imaging_mode = "ctime"',
+            'imaging_mode = "ctime"\ninjection_mode = "none"\n'
+            'experiment_start = "first image"',
+        ),
+    )
+
+    setup_imaging_protocol(config_path, force=False)
+
+    assert not (tmp_path / "protocols" / "injection_protocol.csv").exists()
+    conflicts = preview_protocol_setup_conflicts(config_path)
+    assert [path.name for path in conflicts] == ["imaging_protocol.csv"]
+
+
+def test_injection_mode_without_a_file_is_refused(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    _write_config(
+        config_path,
+        "\n".join(
+            line
+            for line in _base_config(tmp_path).splitlines()
+            if not line.startswith("injection =")
+        ),
+    )
+    with pytest.raises(ValueError, match="injection_mode = 'none'"):
+        preview_protocol_setup_conflicts(config_path)
+
+
 def test_protocol_config_defaults_to_exif_mode(tmp_path: Path) -> None:
     config_path = tmp_path / "config.toml"
     _write_config(

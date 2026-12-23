@@ -63,7 +63,7 @@ class ProtocolledExperiment:
     start : datetime
         Start of the experiment, as stored by the protocol setup (`experiment_json`).
     injection_protocol : Path | tuple[Path, str], optional
-        Injection protocol.
+        Injection protocol; None for an experiment without injection.
     pressure_temperature_protocol : Path | tuple[Path, str], optional
         Pressure-temperature protocol as stored by the protocol setup.
     blacklist_protocol : Path | tuple[Path, str] | dict, optional
@@ -112,8 +112,12 @@ class ProtocolledExperiment:
             self.imaging_protocols = None
             self._resolved_protocol_folders = []
         """Imaging protocol(s)."""
-        self.injection_protocol = darsia.InjectionProtocol(injection_protocol)
-        """Injection protocol."""
+        self.injection_protocol: darsia.InjectionProtocol | None = (
+            None
+            if injection_protocol is None
+            else darsia.InjectionProtocol(injection_protocol)
+        )
+        """Injection protocol; None for an experiment without injection."""
         self.pressure_temperature_protocol = darsia.PressureTemperatureProtocol(
             pressure_temperature_protocol
         )
@@ -164,7 +168,7 @@ class ProtocolledExperiment:
             data=config.data.data,
             imaging_protocol=config.protocols.imaging,
             start=start,
-            injection_protocol=config.protocols.injection,
+            injection_protocol=config.protocols.injection_protocol(),
             pressure_temperature_protocol=pressure_temperature,
             blacklist_protocol=config.protocols.blacklist,
         )

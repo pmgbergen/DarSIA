@@ -128,7 +128,7 @@ def preview_protocol_setup_conflicts(path: Path | list[Path]) -> list[Path]:
     imaging_targets = _imaging_protocol_paths(
         config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocols.injection, "injection")
+    injection_path = _protocol_path(config.protocols.injection_protocol(), "injection")
     targets = _generation_targets(config, imaging_targets, injection_path)
     return _overwrite_conflicts(targets)
 
@@ -322,16 +322,23 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
     Raises
     ------
     ValueError
-        If no injection protocol is configured, or it has no injections.
+        If the experiment has no injection protocol (injection_mode 'none'), the
+        protocol file is missing, or it has no injections.
     """
-    injection = config.protocols.injection
-    path = _protocol_path(injection, "injection")
+    injection = config.protocols.injection_protocol()
     other_rule = "or choose another rule in [protocols].experiment_start"
-    if path is None or not path.exists():
+    if injection is None:
         raise ValueError(
-            "The start of the experiment is the earliest injection start, but no "
-            "injection protocol is configured or found ([protocols].injection): "
-            f"configure one, {other_rule}."
+            "The start of the experiment is the earliest injection start, but the "
+            "experiment has no injection protocol ([protocols].injection_mode = "
+            "'none'): choose another rule in [protocols].experiment_start."
+        )
+    path = _protocol_path(injection, "injection")
+    if not path.exists():
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but the "
+            f"injection protocol {path} does not exist: run the protocol setup "
+            f"(user_interface_preprocessing --protocol), {other_rule}."
         )
     start = darsia.InjectionProtocol(injection).start
     if start is None:
@@ -560,7 +567,7 @@ def setup_imaging_protocol(
     imaging_targets = _imaging_protocol_paths(
         config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocols.injection, "injection")
+    injection_path = _protocol_path(config.protocols.injection_protocol(), "injection")
 
     for imaging_path in imaging_targets.values():
         _assert_csv(imaging_path, "imaging")
