@@ -58,6 +58,9 @@ temperature_celsius = 20.0
 
 ![Setup → Protocols surfaces the Data section: folders, format, baseline image, results folder](images/placeholder.png)
 
+After changing `experiment_start` once the protocols exist, select Preprocessing →
+*Start of the experiment* to store the start again; it overwrites no protocol file.
+
 Other Setup steps not screenshotted here but present in `sample_config.toml`:
 
 - **Facies** (`[facies]`, `[facies.0..2]`) — maps segmented sand-layer labels

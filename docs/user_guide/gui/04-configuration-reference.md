@@ -326,7 +326,7 @@ every image, so images need no date for it.
 
 **Start of the experiment.** Relative times count from the start of the experiment:
 `[[data_interval]]` and the `time` column of the analysis results (in seconds).
-`experiment_start` chooses the rule that defines it:
+`experiment_start` (in the GUI: *Time zero*) chooses the rule that defines it:
 
 - `"injection start"` (the default): the earliest start in the injection protocol;
 - `"first image"`: the earliest image in the imaging protocols, over all folders;
@@ -345,7 +345,9 @@ injections, the protocol setup stops before it stores the pressure-temperature
 protocol; run it again once the inputs are complete. Once the protocol setup has run,
 store the start again after changing the rule or its inputs
 (`user_interface_preprocessing --experiment-start`): it rereads the protocols,
-rewrites `experiment.json`, and needs no `--force`.
+rewrites `experiment.json`, and needs no `--force`. In the GUI, the rule has its own
+step in the preprocessing wizard (*Start of the experiment*), and Preprocessing →
+*Start of the experiment*, or the wizard's last step, stores the start again.
 
 ## Color embedding registry
 

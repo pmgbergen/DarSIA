@@ -145,7 +145,7 @@ class ImagingProtocolConfig:
                 "What anchors the timestamps of interval-mode imaging: the first "
                 "image in each folder, the configured baseline image, a fixed "
                 "datetime, or a specific reference image. Not the start of the "
-                "experiment: see 'Experiment start'."
+                "experiment (time zero), which has its own setting."
             ),
             "options": ["first_image", "baseline", "fixed", "image"],
             "group": "Image registry",
@@ -413,15 +413,16 @@ class ExperimentStartConfig:
     experiment_start: str = field(
         default="injection start",
         metadata={
-            "name": "Experiment start",
+            "name": "Time zero",
             "help": (
                 "What defines the start of the experiment, from which relative times "
                 "count ([[data_interval]] and the time of the results): the earliest "
                 "start in the injection protocol, the first image in the imaging "
                 "protocols, the baseline image or a chosen image (their dates in the "
                 "imaging protocols), or a date given here. The protocol setup stores "
-                "it in <results>/setup/protocols/experiment.json; run it again after "
-                "changing this."
+                "it in <results>/setup/protocols/experiment.json; after changing "
+                "this, store it again (Preprocessing → Start of the experiment, or the "
+                "wizard's last step)."
             ),
             "options": ["injection start", "first image", "baseline", "image", "date"],
             "group": "Experiment start",
@@ -432,7 +433,7 @@ class ExperimentStartConfig:
     experiment_start_image: Path | None = field(
         default=None,
         metadata={
-            "name": "Start image",
+            "name": "Image at time zero",
             "help": (
                 "Image whose date in the imaging protocols is the start of the "
                 "experiment (experiment_start='image')."
@@ -446,7 +447,7 @@ class ExperimentStartConfig:
     experiment_start_date: str | None = field(
         default=None,
         metadata={
-            "name": "Start date",
+            "name": "Date at time zero",
             "help": (
                 "Date and time of the start of the experiment, without a time zone "
                 "(experiment_start='date')."
@@ -604,9 +605,9 @@ class ProtocolsConfig(
     # Reverse order on purpose: dataclasses collect inherited fields in
     # reverse-MRO order, and that order is what the GUI renders top to bottom.
     PressureTemperatureProtocolConfig,
-    ExperimentStartConfig,
     InjectionProtocolConfig,
     ImagingProtocolConfig,
+    ExperimentStartConfig,
 ):
     """All three protocols for a run and the start of the experiment, read from one
     flat [protocols] section."""

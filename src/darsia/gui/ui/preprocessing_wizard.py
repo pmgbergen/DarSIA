@@ -7,13 +7,14 @@ hand — the three are just different speeds of the same editor. Only the
 series-catalogue step is wizard-specific, and it writes plain config sections too.
 
 Scoped to preprocessing: it configures rig/corrections/depth values and can launch
-the preprocessing CLI (protocols, crop correction), but never
-the remaining Setup routines (depth map, segmentation, facies, computed rig) —
+the preprocessing CLI (protocols, the start of the experiment, crop correction), but
+never the remaining Setup routines (depth map, segmentation, facies, computed rig) —
 those stay in the flat Setup tab, run separately once preprocessing is done.
 """
 
+import json
 import sys
-from dataclasses import fields as dataclass_fields
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -38,13 +39,18 @@ from darsia.presets.workflows.config.catalogue import (
     load_catalogue,
 )
 from darsia.presets.workflows.config.protocols import (
+    ExperimentStartConfig,
     ImagingProtocolConfig,
     InjectionProtocolConfig,
     PressureTemperatureProtocolConfig,
 )
+from darsia.presets.workflows.results_folder import (
+    _results_folder_from_merged_config,
+    experiment_json,
+)
 
 from .preprocessing import resolve_overwrite_conflicts
-from .schema.dataclass_introspection import get_section_fields
+from .schema.dataclass_introspection import get_part_fields, get_section_fields
 from .theme import muted_text_color, success_color, theme_signal
 from .widgets import NoScrollComboBox
 
@@ -52,6 +58,7 @@ ASSETS_DIR = Path(__file__).parent / "assets" / "preprocessing_wizard"
 NO_SERIES = "None — start blank"
 
 PROTOCOL_STEP_CONFIGS = {
+    "experiment_start": ExperimentStartConfig,
     "imaging": ImagingProtocolConfig,
     "injection": InjectionProtocolConfig,
     "pressure_temperature": PressureTemperatureProtocolConfig,
@@ -62,7 +69,7 @@ PROTOCOL_STEP_CONFIGS = {
 def _protocol_fields(config_class) -> list[dict]:
     """Schema for only the [protocols] fields declared by one sub-config.
 
-    The three protocol configs are mixed into a single flat ProtocolsConfig (so the
+    The protocol configs are mixed into a single flat ProtocolsConfig (so the
     TOML stays flat), which means the generic schema is flat too. Filtering by the
     declaring class is what gives each wizard step its own fields, and keeps the
     split honest: add a field to a sub-config and it appears on that step.
@@ -70,11 +77,8 @@ def _protocol_fields(config_class) -> list[dict]:
     Group boxes are dropped, since the step's own page title already names the
     protocol; expert mode keeps its grouping untouched.
     """
-    own_names = {f.name for f in dataclass_fields(config_class)}
     selected = []
-    for setting in get_section_fields("protocols") or []:
-        if setting["key"].rsplit(".", 1)[-1] not in own_names:
-            continue
+    for setting in get_part_fields("protocols", config_class):
         setting = dict(setting)
         setting.pop("group_name", None)
         selected.append(setting)
@@ -175,6 +179,22 @@ STEPS = [
         ),
     ),
     (
+        "experiment_start",
+        "Start of the experiment",
+        "Time zero, from which every time in the results counts.",
+        (
+            "Pick what defines it: the earliest start in the injection protocol (the "
+            "default), the first image over all folders, the baseline image, an image "
+            "you choose, or a date you type in. The imaging and injection protocols "
+            "follow in the next steps; the dates of images come from the imaging "
+            "protocol. The protocol setup works out the start and stores it in "
+            "<results>/setup/protocols/experiment.json, the only place the analyses "
+            "read it. Changed only the rule? On the last step, untick 'Generate the "
+            "protocol CSV files' and keep 'Store the start of the experiment again': "
+            "no protocol file is overwritten."
+        ),
+    ),
+    (
         "imaging",
         "Imaging protocol",
         "Which image was taken when.",
@@ -184,8 +204,9 @@ STEPS = [
             "from the file), or compute timestamps from a cadence you declare "
             "('interval') — useful when the camera fired every N seconds and the "
             "metadata is unreliable. Choose 'Load from CSV' if you already wrote the CSV "
-            "yourself, and it will be left untouched. The start reference is what "
-            "counts as time zero, and anchors the other two protocols as well."
+            "yourself, and it will be left untouched. The imaging anchor sets where "
+            "'interval' timestamps count from, and where a constant injection begins. "
+            "It is not the start of the experiment, set on the previous step."
         ),
     ),
     (
@@ -351,6 +372,7 @@ class PreprocessingWizardDialog(QDialog):
         self._piece_checkboxes: dict[str, QCheckBox] = {}
         self._built_pages: set[int] = set()
         self._run_protocols_checkbox: QCheckBox | None = None
+        self._run_start_checkbox: QCheckBox | None = None
         self._catalogue = self._load_catalogue()
 
         # The wizard takes over the shared widget registry while it is open: flush
@@ -506,8 +528,9 @@ class PreprocessingWizardDialog(QDialog):
 
     # Steps whose fields must be forgotten + rebuilt on every visit, because
     # they either read state an earlier step may have changed (imaging's
-    # per-folder rows), summarise everything (review), or their lock state
-    # depends on the series step's checkboxes (rig/depth/type_resize/curvature).
+    # per-folder rows, the stored start in the results folder), summarise
+    # everything (review), or their lock state depends on the series step's
+    # checkboxes (rig/depth/type_resize/curvature).
     _LOCKABLE_STEP_FIELDS = {
         "rig": lambda: get_section_fields("rig") or [],
         "depth": lambda: get_section_fields("depth") or [],
@@ -519,12 +542,17 @@ class PreprocessingWizardDialog(QDialog):
         _scroll, layout = self._page_containers[index]
         step_id = STEPS[index][0]
 
-        rebuild_always = step_id in ("imaging", "review", *self._LOCKABLE_STEP_FIELDS)
+        rebuild_always = step_id in (
+            "imaging",
+            "experiment_start",
+            "review",
+            *self._LOCKABLE_STEP_FIELDS,
+        )
         if not rebuild_always and index in self._built_pages:
             return
 
-        if step_id == "imaging":
-            self._forget_fields(_protocol_fields(ImagingProtocolConfig))
+        if step_id in ("imaging", "experiment_start"):
+            self._forget_fields(_protocol_fields(PROTOCOL_STEP_CONFIGS[step_id]))
         elif step_id in self._LOCKABLE_STEP_FIELDS:
             self._forget_fields(self._LOCKABLE_STEP_FIELDS[step_id]())
         self._clear_layout(layout)
@@ -542,6 +570,8 @@ class PreprocessingWizardDialog(QDialog):
             self._fill_type_resize_page(layout)
         elif step_id == "curvature":
             self._fill_curvature_page(layout)
+        elif step_id == "experiment_start":
+            self._fill_experiment_start_page(layout)
         elif step_id in PROTOCOL_STEP_CONFIGS:
             self._fill_protocol_page(layout, step_id)
         else:
@@ -741,6 +771,27 @@ class PreprocessingWizardDialog(QDialog):
         layout.addWidget(holder)
         self.main_window.settings_factory.build_tab_form(form, settings_list)
 
+    def _fill_experiment_start_page(self, layout) -> None:
+        """The rule for the start of the experiment, and the start stored last."""
+        self._fill_protocol_page(layout, "experiment_start")
+        stored = QLabel(self._stored_start_text())
+        stored.setWordWrap(True)
+        stored.setStyleSheet(f"color: {muted_text_color(self.palette()).name()};")
+        layout.addWidget(stored)
+
+    def _stored_start_text(self) -> str:
+        """The start the protocol setup stored (`experiment_json`), as a line."""
+        results = _results_folder_from_merged_config(self.main_window.config_dict)
+        path = experiment_json(results) if results is not None else None
+        if path is None or not path.exists():
+            return "No start stored yet: the protocol setup stores it when you finish."
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            start = datetime.fromisoformat(stored["start"])
+            return f"Stored start: {start} ({stored['defined_by']})"
+        except (OSError, ValueError, KeyError, TypeError):
+            return f"The stored start in {path} cannot be read: store it again."
+
     def _fill_review_page(self, layout) -> None:
         config = self.main_window.config_dict
         data = config.get("data", {})
@@ -774,6 +825,12 @@ class PreprocessingWizardDialog(QDialog):
             add("Experiment series", self._series_combo.currentText())
             add("Copied pieces", "\n".join(chosen) if chosen else "None selected")
 
+        rule = str(protocols.get("experiment_start", "injection start"))
+        detail = {
+            "date": protocols.get("experiment_start_date"),
+            "image": protocols.get("experiment_start_image"),
+        }.get(rule)
+        add("Start of the experiment", f"{rule}: {detail}" if detail else rule)
         add("Imaging protocol", str(protocols.get("imaging_mode", "exif")))
         add("Injection protocol", str(protocols.get("injection_mode", "constant")))
         add(
@@ -792,15 +849,32 @@ class PreprocessingWizardDialog(QDialog):
         run_box = QGroupBox("Run after finishing")
         run_layout = QVBoxLayout(run_box)
 
-        self._run_protocols_checkbox = QCheckBox("Generate the protocol CSV files")
-        self._run_protocols_checkbox.setToolTip(
-            "Runs protocol setup with the modes chosen above. Protocols set to "
-            "'Load from CSV' are left untouched; you are asked before anything is "
-            "overwritten."
+        protocols_checkbox = QCheckBox("Generate the protocol CSV files")
+        protocols_checkbox.setToolTip(
+            "Runs protocol setup with the modes chosen above, and stores the start of "
+            "the experiment. Protocols set to 'Load from CSV' are left untouched; you "
+            "are asked before anything is overwritten."
         )
-        self._run_protocols_checkbox.setChecked(True)
-        run_layout.addWidget(self._run_protocols_checkbox)
+        protocols_checkbox.setChecked(True)
+        run_layout.addWidget(protocols_checkbox)
+
+        # The protocol setup stores the start as well, so this one only runs alone
+        start_checkbox = QCheckBox("Store the start of the experiment again")
+        start_checkbox.setToolTip(
+            "Rereads the protocol files as they are and stores the start by the rule "
+            "chosen above; no protocol file is overwritten. Available when the "
+            "protocol CSV files are not generated, which stores the start as well."
+        )
+        start_checkbox.setChecked(True)
+        start_checkbox.setEnabled(not protocols_checkbox.isChecked())
+        protocols_checkbox.toggled.connect(
+            lambda checked: start_checkbox.setEnabled(not checked)
+        )
+        run_layout.addWidget(start_checkbox)
         layout.addWidget(run_box)
+
+        self._run_protocols_checkbox = protocols_checkbox
+        self._run_start_checkbox = start_checkbox
 
         note = QLabel(
             "The wizard only covers preparation — computing the depth map, "
@@ -854,6 +928,8 @@ class PreprocessingWizardDialog(QDialog):
         actions = []
         if self._checked(self._run_protocols_checkbox):
             actions.append("protocol")
+        if self._checked(self._run_start_checkbox):
+            actions.append("experiment_start")
 
         config_file = self.main_window.config_file
         force = False
@@ -966,6 +1042,8 @@ class PreprocessingWizardDialog(QDialog):
         ]
         if "protocol" in actions:
             argv.append("--protocol")
+        if "experiment_start" in actions:
+            argv.append("--experiment-start")
         if force:
             argv.append("--force")
 

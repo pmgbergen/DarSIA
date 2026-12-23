@@ -14,7 +14,10 @@ from PIL import Image
 
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
-from darsia.presets.workflows.results_folder import experiment_json
+from darsia.presets.workflows.results_folder import (
+    experiment_json,
+    has_workflow_output,
+)
 from darsia.presets.workflows.setup.setup_protocols import (
     setup_experiment_start,
     setup_imaging_protocol,
@@ -278,3 +281,10 @@ def test_start_step_needs_the_imaging_protocols(tmp_path: Path) -> None:
     path = _config(tmp_path, 'experiment_start = "first image"')
     with pytest.raises(FileNotFoundError, match="--protocol"):
         setup_experiment_start(path)
+
+
+def test_sidebar_shows_the_stored_start(tmp_path: Path) -> None:
+    path = _config(tmp_path, _injection(tmp_path, [INJECTION_START]))
+    assert not has_workflow_output("preprocessing", path, ["experiment_start"])
+    setup_imaging_protocol(path)
+    assert has_workflow_output("preprocessing", path, ["experiment_start"])

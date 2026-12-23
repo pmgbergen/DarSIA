@@ -489,10 +489,11 @@ def _has_preprocessing_output(config_path: Path, actions: list[str]) -> bool:
     output file(s). See _has_configured_protocol_files for why this checks actual
     file paths instead of a guessed subfolder.
 
-    "crop" has no single known output file (it writes crop corners straight
-    into [corrections.curvature] in the config, not a separate artifact), so
-    it always reports "not done" here — same as before this file distinguished
-    preprocessing from setup at all.
+    "experiment start" is done once the stored start of the experiment
+    (`experiment_json`) exists. "crop" has no single known output file (it writes
+    crop corners straight into [corrections.curvature] in the config, not a
+    separate artifact), so it always reports "not done" here — same as before this
+    file distinguished preprocessing from setup at all.
     """
     merged = _load_workflow_config(config_path)
     selected = {action.strip().lower().replace("_", " ") for action in actions}
@@ -500,6 +501,9 @@ def _has_preprocessing_output(config_path: Path, actions: list[str]) -> bool:
     checks = []
     if "protocols" in selected or "all" in selected:
         checks.append(_has_configured_protocol_files(merged))
+    if "experiment start" in selected:
+        results = _results_folder_from_merged_config(merged)
+        checks.append(results is not None and experiment_json(results).exists())
 
     if not checks:
         return False
