@@ -2888,6 +2888,9 @@ class SettingsFactory:
         # toml_key and field name, e.g. the `weight` of two restoration methods); only
         # one widget per key is registered, so the shown group's widgets are saved.
         shown_group_inputs: dict = {}
+        # Widgets of the groups hidden by `depends_on`: a group nested in a shown group
+        # (its sub-inputs are also the shown group's) stays hidden.
+        hidden_group_widgets: set[int] = set()
 
         for key, value in self.main_window.settings_inputs.items():
             if isinstance(value, dict) and "checkbox" in value:
@@ -2958,6 +2961,12 @@ class SettingsFactory:
                                         value.get("sub_inputs", {})
                                     )
                                 else:
+                                    hidden_group_widgets.update(
+                                        id(sub_widget)
+                                        for sub_widget in value.get(
+                                            "sub_inputs", {}
+                                        ).values()
+                                    )
                                     skip_keys.update(
                                         sub_key
                                         for sub_key, sub_widget in value.get(
@@ -2967,6 +2976,11 @@ class SettingsFactory:
                                         is sub_widget
                                     )
 
+        shown_group_inputs = {
+            key: widget
+            for key, widget in shown_group_inputs.items()
+            if id(widget) not in hidden_group_widgets
+        }
         self.main_window.settings_inputs.update(shown_group_inputs)
         skip_keys.difference_update(shown_group_inputs)
 

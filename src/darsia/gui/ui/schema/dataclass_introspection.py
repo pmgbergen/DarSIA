@@ -301,9 +301,16 @@ def _build_fields(dataclass_type: type, key_prefix: str) -> list[dict[str, Any]]
         if is_dataclass(inner_type):
             # For group fields, decouple identity key from storage key:
             # - Identity key (field_row_map, settings_inputs) uses field.name for uniqueness
-            # - Storage key (children's prefix) uses toml_key override (if any) for TOML
+            # - Storage key (children's prefix) uses toml_key override (if any) for TOML;
+            #   with `in_parent_table` the children are stored in the parent's table
+            #   (option groups of a selector that share one table, e.g. the denoisers)
             own_key = f"{key_prefix}.{field.name}"
-            storage_key = f"{key_prefix}.{field.metadata.get('toml_key', field.name)}"
+            if field.metadata.get("in_parent_table", False):
+                storage_key = key_prefix
+            else:
+                storage_key = (
+                    f"{key_prefix}.{field.metadata.get('toml_key', field.name)}"
+                )
 
             # Guard: dataclass-typed fields cannot also carry "group" metadata
             # (would nest boxes)

@@ -5,6 +5,8 @@ in a given order, each with a method and the options of that method.
 """
 
 import copy
+from dataclasses import dataclass, field
+from typing import Literal
 
 import pytest
 from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QLineEdit, QWidget
@@ -194,3 +196,124 @@ def test_single_method_form_without_method_has_no_steps(qapp):
     assert result["entries"] == []
     restoration = _saved(factory, window)
     assert restoration["steps"] == [] and "method" not in restoration
+
+
+# Option groups in their parent's table: a selector picks one of two groups whose
+# fields share the parent's table and the name `weight`.
+
+
+@dataclass
+class _Average:
+    size: float = field(default=1.0, metadata={"name": "Size"})
+    weight: Literal["none", "pores"] = field(
+        default="pores", metadata={"name": "Weight", "options": ["none", "pores"]}
+    )
+
+
+@dataclass
+class _Smooth:
+    weight: float = field(default=0.1, metadata={"name": "Weight"})
+    iterations: int = field(default=10, metadata={"name": "Iterations"})
+
+
+@dataclass
+class _Options:
+    kind: Literal["average", "smooth"] = field(
+        default="average", metadata={"name": "Kind", "options": ["average", "smooth"]}
+    )
+    average: _Average | None = field(
+        default=None,
+        metadata={
+            "name": "Average",
+            "in_parent_table": True,
+            "depends_on": {"field": "kind", "value": "average"},
+        },
+    )
+    smooth: _Smooth | None = field(
+        default=None,
+        metadata={
+            "name": "Smooth",
+            "in_parent_table": True,
+            "depends_on": {"field": "kind", "value": "smooth"},
+        },
+    )
+
+
+@dataclass
+class _Step:
+    method: Literal["plain", "denoise"] = field(
+        default="denoise", metadata={"name": "Method", "options": ["plain", "denoise"]}
+    )
+    options: _Options | None = field(
+        default=None,
+        metadata={
+            "name": "Options",
+            "depends_on": {"field": "method", "value": "denoise"},
+        },
+    )
+
+
+TOY = {
+    "toy": {
+        "steps": [
+            {
+                "method": "denoise",
+                "options": {"kind": "average", "size": 2.0, "weight": "none"},
+            },
+            {
+                "method": "denoise",
+                "options": {"kind": "smooth", "weight": 0.3, "iterations": 5},
+            },
+        ]
+    }
+}
+
+
+def _build_toy(config_dict):
+    window = MockMainWindow(copy.deepcopy(config_dict))
+    factory = SettingsFactory(window)
+    parent = QWidget()
+    form = QFormLayout(parent)
+    setting = {"key": "toy.steps", "name": "Steps", "entry_title": "Step"}
+    _, result = factory.create_dataclass_list_input(
+        setting, _Step, form_context={"form": form}
+    )
+    window.settings_inputs[setting["key"]] = factory._wrap_multi_row_result(result)
+    return factory, window, result, parent
+
+
+def test_groups_in_the_parent_table_store_their_fields_there(qapp):
+    _, _, result, _ = _build_toy(TOY)
+
+    keys = set(result["entries"][0]["group"]["sub_inputs"])
+
+    assert {"entry.options.size", "entry.options.weight"} <= keys
+    assert "entry.options.iterations" in keys
+    assert not any(key.startswith("entry.options.average.") for key in keys)
+    assert _control(result["entries"][0], "entry.options.size").text() == "2.0"
+    assert _control(result["entries"][1], "entry.options.iterations").text() == "5"
+
+
+def test_the_selector_shows_the_group_in_the_parent_table(qapp):
+    _, _, result, parent = _build_toy(TOY)
+    parent.show()
+    groups = result["entries"][0]["group"]["sub_inputs"]
+    average = groups["entry.options.average"]["widget"]
+    smooth = groups["entry.options.smooth"]["widget"]
+    assert average.isVisible() and not smooth.isVisible()
+
+    _control(result["entries"][0], "entry.options.kind").setCurrentText("smooth")
+
+    assert smooth.isVisible() and not average.isVisible()
+
+
+def test_only_the_shown_group_in_the_parent_table_is_saved(qapp):
+    """The groups are nested in the shown options group: the hidden one is left out,
+    and the shared `weight` comes from the shown one."""
+    factory, window, _, _ = _build_toy(TOY)
+
+    factory._sync_settings_inputs_to_config_dict()
+
+    steps = window.config_dict["toy"]["steps"]
+    assert steps[0]["options"] == {"kind": "average", "size": 2.0, "weight": "none"}
+    assert steps[1]["options"] == {"kind": "smooth", "weight": 0.3, "iterations": 5}
