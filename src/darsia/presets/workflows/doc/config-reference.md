@@ -7,8 +7,8 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[rig]`: geometry metadata (`dim`, `width`, `height`, optional `path`).
 - `[corrections]`: type/resize/drift/curvature/color/relative_color/illumination settings
   (illumination: see "Illumination corrections").
-- `[restoration]`: restoration steps (resize, volume averaging, TVD, inpainting) in free
-  order.
+- `[restoration]`: restoration steps (resize, inpainting, denoising: volume averaging or
+  TVD) in free order.
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
 - `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
@@ -137,8 +137,9 @@ side = true
 - Whether the image porosity is used is decided by each consumer. One vocabulary:
   `"image_porosity"` is the continuous map, `"boolean_porosity"` the map > `tol`,
   `"none"` not used.
-  - restoration: `volume_average` option `weight = "none" | "image_porosity" |
-    "boolean_porosity"` (default `"boolean_porosity"`), TVD `weight = "image_porosity"`
+  - restoration: the `denoising` step with `denoiser = "volume_average"`, option
+    `weight = "none" | "image_porosity" | "boolean_porosity"` (default
+    `"boolean_porosity"`), with `denoiser = "tvd"`, option `weight = "image_porosity"`
     / `"boolean_porosity"`; an `inpainting` step fills the pixels outside the boolean
     porosity;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
@@ -310,29 +311,32 @@ method = "resize"
 options = { mode = "scale", scale = 0.2 }
 
 [[restoration.steps]]
-method = "tvd"
-options = { weight = 0.1, method = "chambolle" }
+method = "denoising"
+options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
 ```
-- `method` of a step:
+- `method` of a step, one of three categories (the step methods `volume_average` and
+  `tvd` of earlier versions are the denoisers of `denoising`):
   - `"resize"`: changes the resolution by area averaging. Options as for
     `[corrections.resize]`: `mode = "scale"` with `scale`, or
     `mode = "target_shape"` with `target_shape = [rows, cols]`.
-  - `"volume_average"`: averages over a representative elementary volume; options
-    `rev_size` in meters, `weight` (the pixels that inform the average; default
-    `"boolean_porosity"`: the pixels of the boolean porosity, equally weighted, so only
-    sure pore pixels inform the pore concentration, whatever a mixed pixel shows;
-    `"image_porosity"`: weighted by the stored image porosity, see the image porosity
-    section, so pixels below `[image_porosity] cutoff` and the band at label
-    boundaries do not contribute; set `cutoff` to `tol` to weight only the sure pores
-    by their image porosity; `"none"`: plain average, the weight to use after an
-    `inpainting` step, since the porosity weights read only the pores; called `mask`
-    before, an old `mask` key is ignored and the default applies). The step changes
-    every pixel. Where the REV around a pixel holds no weight (a hole larger than the
-    REV), the REV doubles there until it does, at most 4 times (16 REVs); pixels still
-    without weight get 0.
-  - `"tvd"`: total variation denoising; options `method`, `weight` (a number,
-    `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`, `omega`,
-    `regularization`.
+  - `"denoising"`: smooths the signal on every pixel. Option `denoiser`, with the
+    denoiser's options in the same table:
+    - `"volume_average"` (default): averages over a representative elementary
+      volume; options `rev_size` in meters, `weight` (the pixels that inform the
+      average; default `"boolean_porosity"`: the pixels of the boolean porosity,
+      equally weighted, so only sure pore pixels inform the pore concentration,
+      whatever a mixed pixel shows; `"image_porosity"`: weighted by the stored image
+      porosity, see the image porosity section, so pixels below `[image_porosity]
+      cutoff` and the band at label boundaries do not contribute; set `cutoff` to `tol`
+      to weight only the sure pores by their image porosity; `"none"`: plain average,
+      the weight to use after an `inpainting` step, since the porosity weights read
+      only the pores; called `mask` before, an old `mask` key is ignored and the
+      default applies). Where the REV around a pixel holds no weight (a hole larger
+      than the REV), the REV doubles there until it does, at most 4 times (16 REVs);
+      pixels still without weight get 0.
+    - `"tvd"`: total variation denoising; options `method`, `weight` (the TV weight: a
+      number, `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`,
+      `omega`, `regularization`.
   - `"inpainting"`: fills every pixel outside the boolean porosity from the pores
     around them; the pores keep the measured signal bit for bit. Options `fill`
     (`"harmonic"`, default: the Laplace equation, each filled pixel the mean of its
@@ -356,8 +360,8 @@ options = { weight = 0.1, method = "chambolle" }
   (flash, expert knowledge, mass) work on the new grid. The rig data they use
   (porosity, masks, labels of expert knowledge regions, pressure and
   temperature) is taken on that grid with `darsia.transfer`: labels and masks at the
-  center of each pixel, fields by area averaging. The REV size of a volume averaging
-  step is in meters, so it covers the same area on any grid. A resize averages the
+  center of each pixel, fields by area averaging. The REV size of a volume average is
+  in meters, so it covers the same area on any grid. A resize averages the
   signal of grains and pores alike, so steps that use the image porosity (a porosity
   `weight` or an inpainting step) cannot take the grains out after it; the factory
   warns about that order. To keep the grains out, put the resize after these steps.

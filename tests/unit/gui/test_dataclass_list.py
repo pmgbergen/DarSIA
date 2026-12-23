@@ -65,10 +65,12 @@ CONFIG = {
     "restoration": {
         "steps": [
             {"method": "resize", "options": {"mode": "scale", "scale": 0.2}},
-            {"method": "tvd", "options": {"weight": 0.3}},
+            {"method": "denoising", "options": {"denoiser": "tvd", "weight": 0.3}},
         ],
     }
 }
+TVD_KEYS = {"method", "weight", "max_num_iter", "eps", "omega", "regularization"}
+"""The options of the TVD denoiser shown in the GUI (`kwargs` is hidden)."""
 
 
 def test_schema_of_the_steps_is_an_ordered_list():
@@ -83,14 +85,17 @@ def test_steps_are_shown_in_their_order(qapp):
     entries = result["entries"]
     assert [entry["widget"].title() for entry in entries] == ["Step 1", "Step 2"]
     methods = [_control(entry, "entry.method").currentText() for entry in entries]
-    assert methods == ["resize", "tvd"]
+    assert methods == ["resize", "denoising"]
     scale = _control(entries[0], "entry.options.scale")
     assert isinstance(scale, QLineEdit) and scale.text() == "0.2"
-    # Only the options of the selected method are shown
+    # Only the options of the selected method are shown, and of the selected denoiser
     parent.show()
     groups = entries[0]["group"]["sub_inputs"]
     assert groups["entry.resize_options"]["widget"].isVisible()
-    assert not groups["entry.tvd_options"]["widget"].isVisible()
+    assert not groups["entry.denoising_options"]["widget"].isVisible()
+    groups = entries[1]["group"]["sub_inputs"]
+    assert groups["entry.options.tvd"]["widget"].isVisible()
+    assert not groups["entry.options.volume_average"]["widget"].isVisible()
 
 
 def test_saved_steps_load_with_the_options_of_their_method(qapp):
@@ -99,13 +104,17 @@ def test_saved_steps_load_with_the_options_of_their_method(qapp):
     restoration = _saved(factory, window)
 
     steps = restoration["steps"]
-    assert [step["method"] for step in steps] == ["resize", "tvd"]
+    assert [step["method"] for step in steps] == ["resize", "denoising"]
     assert steps[0]["options"]["scale"] == 0.2
     assert "rev_size" not in steps[0]["options"]  # hidden groups are left out
+    # Only the keys of the chosen denoiser
+    assert set(steps[1]["options"]) == {"denoiser", *TVD_KEYS}
     assert steps[1]["options"]["weight"] == 0.3
     config = RestorationConfig().load(restoration)
-    assert [step.method for step in config.steps] == ["resize", "tvd"]
+    assert [step.method for step in config.steps] == ["resize", "denoising"]
     assert config.steps[0].resize_options.scale == 0.2
+    assert config.steps[1].denoising_options.tvd.weight == 0.3
+    assert config.steps[1].denoising_options.tvd.kwargs == {}
 
 
 def test_moving_a_step_changes_the_saved_order(qapp):
@@ -118,7 +127,7 @@ def test_moving_a_step_changes_the_saved_order(qapp):
         "Step 2",
     ]
     steps = _saved(factory, window)["steps"]
-    assert [step["method"] for step in steps] == ["tvd", "resize"]
+    assert [step["method"] for step in steps] == ["denoising", "resize"]
 
 
 def test_unchecked_step_keeps_its_values(qapp):
@@ -140,37 +149,44 @@ def test_added_and_removed_steps(qapp):
     result["entries"][0]["remove"].click()
 
     steps = _saved(factory, window)["steps"]
-    assert [step["method"] for step in steps] == ["tvd", "volume_average"]
+    assert [step["method"] for step in steps] == ["denoising", "denoising"]
+    # The added step: the default denoiser, the volume average
+    assert steps[1]["options"]["denoiser"] == "volume_average"
 
 
 def test_single_method_form_is_shown_as_one_step_and_saved_as_steps(qapp):
     factory, window, result, _ = _build(
-        {"restoration": {"method": "tvd", "options": {"weight": 0.05}}}
+        {
+            "restoration": {
+                "method": "denoising",
+                "options": {"denoiser": "tvd", "weight": 0.05},
+            }
+        }
     )
 
     assert len(result["entries"]) == 1
     method = _control(result["entries"][0], "entry.method")
-    assert isinstance(method, QComboBox) and method.currentText() == "tvd"
+    assert isinstance(method, QComboBox) and method.currentText() == "denoising"
     restoration = _saved(factory, window)
     assert "method" not in restoration and "options" not in restoration
     assert restoration["steps"][0]["options"]["weight"] == 0.05
 
 
 def test_options_of_the_same_name_are_saved_from_the_shown_method(qapp):
-    """volume_average and tvd both have `weight`, volume_average and inpainting both
-    have `rev_size` (one widget per key in the step); each step saves the widgets of
-    its own method."""
+    """The volume average and TVD both have `weight`, the volume average and
+    inpainting both have `rev_size` (one widget per key in the step); each step saves
+    the widgets of its own method and denoiser, and only those."""
     factory, window, _, _ = _build(
         {
             "restoration": {
                 "steps": [
                     {
-                        "method": "volume_average",
+                        "method": "denoising",
                         "options": {"rev_size": 0.01, "weight": "none"},
                     },
                     {
-                        "method": "tvd",
-                        "options": {"weight": 0.3},
+                        "method": "denoising",
+                        "options": {"denoiser": "tvd", "weight": 0.3},
                     },
                     {
                         "method": "inpainting",
@@ -183,11 +199,16 @@ def test_options_of_the_same_name_are_saved_from_the_shown_method(qapp):
 
     steps = _saved(factory, window)["steps"]
 
-    assert steps[0]["options"]["weight"] == "none"
-    assert steps[0]["options"]["rev_size"] == 0.01
+    assert steps[0]["options"] == {
+        "denoiser": "volume_average",
+        "rev_size": 0.01,
+        "weight": "none",
+    }
+    assert set(steps[1]["options"]) == {"denoiser", *TVD_KEYS}
     assert steps[1]["options"]["weight"] == 0.3
     assert steps[2]["options"]["fill"] == "volume_average"
     assert steps[2]["options"]["rev_size"] == 0.002
+    assert "weight" not in steps[2]["options"] and "denoiser" not in steps[2]["options"]
 
 
 def test_single_method_form_without_method_has_no_steps(qapp):

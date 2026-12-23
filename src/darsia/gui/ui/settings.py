@@ -707,8 +707,8 @@ class SettingsFactory:
                 )
 
         # Wire up depends_on visibility for top-level fields: either a whole nested
-        # group/multi-row widget (e.g., restoration method -> volume_averaging_options
-        # / tvd_options), or a single plain-scalar form row (e.g., protocols
+        # group/multi-row widget (e.g., restoration method -> inpainting_options
+        # / denoising_options), or a single plain-scalar form row (e.g., protocols
         # start_reference -> start_reference_fixed).
         for unqualified_key, (
             row_index,
@@ -2884,13 +2884,24 @@ class SettingsFactory:
         group_displayed_names: dict[str, set[str]] = {}
         active_list_base: dict[str, tuple[set[str], bool]] = {}
         skip_keys: set[str] = set()
-        # Widgets of the option groups shown by `depends_on`. Groups may share keys (same
-        # toml_key and field name, e.g. the `weight` of two restoration methods); only
-        # one widget per key is registered, so the shown group's widgets are saved.
-        shown_group_inputs: dict = {}
-        # Widgets of the groups hidden by `depends_on`: a group nested in a shown group
-        # (its sub-inputs are also the shown group's) stays hidden.
+        # Sub-inputs of the option groups shown by `depends_on`. Groups may share keys
+        # (same toml_key and field name, e.g. the `weight` of two restoration methods);
+        # only one widget per key is registered, so the shown group's widgets are saved.
+        shown_groups: list[dict] = []
+        # Widgets of the groups hidden by `depends_on`. They stay hidden in a shown group
+        # around them, and a group shown by its own driver but nested in a hidden group
+        # is hidden.
         hidden_group_widgets: set[int] = set()
+
+        def group_widgets(group: dict) -> set[int]:
+            """The widgets of a group and of its nested groups (a nested group keeps
+            the widgets of shared keys that the flattened sub-inputs overwrite)."""
+            widgets = set()
+            for sub_widget in group.get("sub_inputs", {}).values():
+                widgets.add(id(sub_widget))
+                if isinstance(sub_widget, dict) and sub_widget.get("is_group_result"):
+                    widgets |= group_widgets(sub_widget)
+            return widgets
 
         for key, value in self.main_window.settings_inputs.items():
             if isinstance(value, dict) and "checkbox" in value:
@@ -2935,7 +2946,7 @@ class SettingsFactory:
                     driver_value = depends_on.get("value")
                     if driver_field_key is not None and driver_value is not None:
                         # Look up the driver field's current value in settings_inputs
-                        # (key is something like "restoration.volume_averaging_options",
+                        # (key is something like "restoration.denoising_options",
                         # driver key is "restoration.method")
                         section = key.rsplit(".", 1)[0]
                         driver_full_key = f"{section}.{driver_field_key}"
@@ -2953,36 +2964,28 @@ class SettingsFactory:
                                     if isinstance(driver_value, (list, set, tuple))
                                     else current_val == driver_value
                                 )
-                                # If not active, skip this group's sub-inputs. Groups
-                                # may share keys (same toml_key and field name); skip
-                                # a key only if its registered widget is this group's.
+                                # If not active, skip this group's sub-inputs (below)
                                 if is_active:
-                                    shown_group_inputs.update(
-                                        value.get("sub_inputs", {})
-                                    )
+                                    shown_groups.append(value.get("sub_inputs", {}))
                                 else:
-                                    hidden_group_widgets.update(
-                                        id(sub_widget)
-                                        for sub_widget in value.get(
-                                            "sub_inputs", {}
-                                        ).values()
-                                    )
-                                    skip_keys.update(
-                                        sub_key
-                                        for sub_key, sub_widget in value.get(
-                                            "sub_inputs", {}
-                                        ).items()
-                                        if self.main_window.settings_inputs.get(sub_key)
-                                        is sub_widget
-                                    )
+                                    hidden_group_widgets |= group_widgets(value)
 
+        # Register the widgets of the shown groups, then skip every key whose registered
+        # widget is hidden. Groups may share keys (same toml_key and field name), so a
+        # key is skipped only if the shown groups do not hold it.
         shown_group_inputs = {
             key: widget
-            for key, widget in shown_group_inputs.items()
+            for sub_inputs in shown_groups
+            for key, widget in sub_inputs.items()
             if id(widget) not in hidden_group_widgets
         }
         self.main_window.settings_inputs.update(shown_group_inputs)
         skip_keys.difference_update(shown_group_inputs)
+        skip_keys.update(
+            key
+            for key, widget in self.main_window.settings_inputs.items()
+            if id(widget) in hidden_group_widgets
+        )
 
         # Second pass: save all regular values (non-group dicts),
         # skipping unchecked group sub-inputs.

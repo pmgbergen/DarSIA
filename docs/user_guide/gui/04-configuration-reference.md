@@ -165,19 +165,35 @@ Optional restoration of the signal: a list of steps, applied in the given order:
 active = false
 
 [[restoration.steps]]
-method = "volume_average"
-options = { rev_size = 0.005 }
+method = "denoising"
+options = { denoiser = "volume_average", rev_size = 0.005 }
 ```
-A step's `method` is `resize` (coarser resolution by area averaging, for all later
-steps and the rest of the analysis), `volume_average`, `tvd` or `inpainting`.
+A step's `method` is one of three categories:
+- `resize`: the grid; a coarser resolution by area averaging, for all later steps and
+  the rest of the analysis;
+- `inpainting`: fills every pixel outside the boolean porosity from the pores around
+  them; the pores keep the measured signal;
+- `denoising`: smooths the signal on every pixel.
 
-`volume_average` takes a `weight`, the pixels that inform the average:
-`boolean_porosity` (default; the pixels of the boolean porosity, equally weighted),
-`image_porosity` (all pixels, weighted by the image porosity) or `none` (a plain
-average). This key was called `mask` before; an old `mask` key is ignored, so the
-default weight applies: rename it to `weight`. A `volume_average` step changes every
-pixel; to change only the pixels outside the boolean porosity, use an `inpainting`
-step.
+The step methods `volume_average` and `tvd` of earlier versions are denoisers now:
+write `method = "denoising"` with `denoiser = "volume_average"` (default) or
+`denoiser = "tvd"` in the options.
+
+`denoising` takes the `denoiser` and its options in one table. `volume_average`
+averages over a REV of `rev_size` meters (default 0.005) and takes a `weight`, the
+pixels that inform the average: `boolean_porosity` (default; the pixels of the boolean
+porosity, equally weighted), `image_porosity` (all pixels, weighted by the image
+porosity) or `none` (a plain average). This key was called `mask` before; an old `mask`
+key is ignored, so the default weight applies: rename it to `weight`. `tvd` is total
+variation denoising: it removes noise and keeps sharp fronts; its `weight` is the TV
+weight (see the workflows configuration reference for its options):
+```toml
+[[restoration.steps]]
+method = "denoising"
+options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
+```
+A denoising step changes every pixel; to change only the pixels outside the boolean
+porosity, use an `inpainting` step.
 
 `inpainting` fills every pixel outside the boolean porosity (grains, pixels of uncertain
 color and the band at label boundaries) from the pores around them; the pores keep the
@@ -207,11 +223,12 @@ method = "inpainting"
 options = { fill = "harmonic" }
 
 [[restoration.steps]]
-method = "volume_average"
-options = { rev_size = 0.005, weight = "none" }
+method = "denoising"
+options = { denoiser = "volume_average", rev_size = 0.005, weight = "none" }
 
 [[restoration.steps]]
-method = "tvd"
+method = "denoising"
+options = { denoiser = "tvd" }
 ```
 
 With `weight = "image_porosity"`, pixels with image porosity 0 do not contribute: those

@@ -22,9 +22,10 @@ new rig setup, run it again. It stores the map in
 
 Each workflow decides whether it uses the map:
 
-* the restoration: ``volume_average`` averages over its boolean form or weighted by it
-  (``weight``, default ``"boolean_porosity"``), an ``inpainting`` step fills the
-  pixels outside the boolean porosity, and the TVD ``weight`` can follow it;
+* the restoration: the ``denoising`` step with the ``volume_average`` denoiser
+  averages over its boolean form or weighted by it (``weight``, default
+  ``"boolean_porosity"``), an ``inpainting`` step fills the pixels outside the
+  boolean porosity, and the ``weight`` of the ``tvd`` denoiser can follow it;
 * the color calibration, ``[calibration.color] mask = "boolean_porosity"``: calibrate on
   the porous pixels only;
 * the legacy illumination correction, ``[corrections.illumination] mask``.

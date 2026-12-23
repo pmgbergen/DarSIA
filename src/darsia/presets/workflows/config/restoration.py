@@ -248,7 +248,59 @@ class InpaintingConfig:
         return self
 
 
-RESTORATION_METHODS = ("resize", "volume_average", "tvd", "inpainting")
+Denoiser = Literal["volume_average", "tvd"]
+"""Denoisers of a denoising step (`darsia.VolumeAveraging`, `darsia.TVD`)."""
+
+
+@dataclass
+class DenoisingConfig:
+    """Denoising: every pixel is smoothed. The options of the chosen denoiser are in the
+    same table as `denoiser`."""
+
+    denoiser: Denoiser = field(
+        default="volume_average",
+        metadata={
+            "name": "Denoiser",
+            "help": (
+                "How the signal is smoothed, on every pixel. 'volume_average': the "
+                "mean over a representative elementary volume (REV) around the pixel, "
+                "weighted; 'tvd': total variation denoising, removes noise and keeps "
+                "sharp fronts."
+            ),
+            "options": list(get_args(Denoiser)),
+        },
+    )
+    volume_average: VolumeAveragingConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Volume average",
+            "in_parent_table": True,
+            "depends_on": {"field": "denoiser", "value": "volume_average"},
+        },
+    )
+    tvd: TVDConfig | None = field(
+        default=None,
+        metadata={
+            "name": "TVD",
+            "in_parent_table": True,
+            "depends_on": {"field": "denoiser", "value": "tvd"},
+        },
+    )
+
+    def load(self, sec: dict) -> "DenoisingConfig":
+        self.denoiser = load_choice(
+            sec, "denoiser", self.denoiser, Denoiser, "denoising"
+        )
+        # The denoiser's options, without `denoiser` (not an extra TVD argument).
+        options = {key: value for key, value in sec.items() if key != "denoiser"}
+        if self.denoiser == "volume_average":
+            self.volume_average = VolumeAveragingConfig().load(options)
+        else:
+            self.tvd = TVDConfig().load(options)
+        return self
+
+
+RESTORATION_METHODS = ("resize", "inpainting", "denoising")
 """Methods of a restoration step."""
 
 
@@ -271,16 +323,16 @@ class RestorationStepConfig:
         },
     )
     """Whether the step is applied (the checkbox of the step in the GUI)."""
-    method: Literal["resize", "volume_average", "tvd", "inpainting"] = field(
-        default="volume_average",
+    method: Literal["resize", "inpainting", "denoising"] = field(
+        default="denoising",
         metadata={
             "name": "Method",
             "help": (
-                "'resize' (change the resolution by area averaging), "
-                "'volume_average' (average over a representative elementary volume), "
-                "'tvd' (total variation denoising) or 'inpainting' (fill every pixel "
-                "outside the boolean porosity of Setup > Image porosity from the pores "
-                "around them; the pores keep the measured signal)."
+                "'resize' (change the resolution by area averaging; all later steps "
+                "work on the new grid), 'inpainting' (fill every pixel outside the "
+                "boolean porosity of Setup > Image porosity from the pores around "
+                "them; the pores keep the measured signal) or 'denoising' (smooth the "
+                "signal on every pixel: volume average or total variation denoising)."
             ),
             "options": list(RESTORATION_METHODS),
         },
@@ -294,28 +346,20 @@ class RestorationStepConfig:
             "depends_on": {"field": "method", "value": "resize"},
         },
     )
-    volume_averaging_options: VolumeAveragingConfig | None = field(
-        default=None,
-        metadata={
-            "name": "Options",
-            "toml_key": "options",
-            "depends_on": {"field": "method", "value": "volume_average"},
-        },
-    )
-    tvd_options: TVDConfig | None = field(
-        default=None,
-        metadata={
-            "name": "Options",
-            "toml_key": "options",
-            "depends_on": {"field": "method", "value": "tvd"},
-        },
-    )
     inpainting_options: InpaintingConfig | None = field(
         default=None,
         metadata={
             "name": "Options",
             "toml_key": "options",
             "depends_on": {"field": "method", "value": "inpainting"},
+        },
+    )
+    denoising_options: DenoisingConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Options",
+            "toml_key": "options",
+            "depends_on": {"field": "method", "value": "denoising"},
         },
     )
 
@@ -365,12 +409,10 @@ class RestorationStepConfig:
             self.resize_options = ResizeConfig().load(
                 options, context=f"{context}.options"
             )
-        elif method == "volume_average":
-            self.volume_averaging_options = VolumeAveragingConfig().load(options)
-        elif method == "tvd":
-            self.tvd_options = TVDConfig().load(options)
-        else:
+        elif method == "inpainting":
             self.inpainting_options = InpaintingConfig().load(options)
+        else:
+            self.denoising_options = DenoisingConfig().load(options)
         return self
 
 

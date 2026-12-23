@@ -6,6 +6,7 @@ import pytest
 
 from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
+    DenoisingConfig,
     InpaintingConfig,
     RestorationConfig,
     TVDConfig,
@@ -27,40 +28,52 @@ def _single_step(cfg: RestorationConfig):
 # ! ---- Single method form (one step) ----
 
 
-def test_restoration_config_volume_average_defaults(tmp_path):
-    cfg_path = _write_toml(tmp_path, '[restoration]\nmethod = "volume_average"\n')
+def test_restoration_config_denoising_defaults(tmp_path):
+    cfg_path = _write_toml(tmp_path, '[restoration]\nmethod = "denoising"\n')
     step = _single_step(RestorationConfig().load(cfg_path))
-    assert step.method == "volume_average"
+    assert step.method == "denoising"
     assert step.active
-    assert isinstance(step.volume_averaging_options, VolumeAveragingConfig)
-    assert step.volume_averaging_options.rev_size == pytest.approx(0.005)  # default
-    assert step.volume_averaging_options.weight == "boolean_porosity"  # default
+    denoising = step.denoising_options
+    assert isinstance(denoising, DenoisingConfig)
+    assert denoising.denoiser == "volume_average"  # default
+    assert isinstance(denoising.volume_average, VolumeAveragingConfig)
+    assert denoising.tvd is None
+    assert denoising.volume_average.rev_size == pytest.approx(0.005)  # default
+    assert denoising.volume_average.weight == "boolean_porosity"  # default
 
 
 def test_restoration_config_volume_average_weight(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[[restoration.steps]]\nmethod = "volume_average"\noptions = { weight = "none" }\n',
+        '[[restoration.steps]]\nmethod = "denoising"\noptions = { weight = "none" }\n',
     )
-    options = _single_step(RestorationConfig().load(cfg_path)).volume_averaging_options
-    assert options.weight == "none"
+    denoising = _single_step(RestorationConfig().load(cfg_path)).denoising_options
+    assert denoising.volume_average.weight == "none"
 
 
 def test_restoration_config_volume_average_custom_rev_size(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[restoration]\nmethod = "volume_average"\n\n[restoration.options]\nrev_size = 0.01\n',
+        '[restoration]\nmethod = "denoising"\n\n'
+        '[restoration.options]\ndenoiser = "volume_average"\nrev_size = 0.01\n',
     )
     step = _single_step(RestorationConfig().load(cfg_path))
-    assert step.method == "volume_average"
-    assert step.volume_averaging_options.rev_size == pytest.approx(0.01)
+    assert step.denoising_options.volume_average.rev_size == pytest.approx(0.01)
+
+
+def _tvd_options(tmp_path, options: str = "") -> TVDConfig:
+    cfg_path = _write_toml(
+        tmp_path,
+        '[restoration]\nmethod = "denoising"\n\n'
+        f'[restoration.options]\ndenoiser = "tvd"\n{options}',
+    )
+    denoising = _single_step(RestorationConfig().load(cfg_path)).denoising_options
+    assert denoising.denoiser == "tvd" and denoising.volume_average is None
+    return denoising.tvd
 
 
 def test_restoration_config_tvd_defaults(tmp_path):
-    cfg_path = _write_toml(tmp_path, '[restoration]\nmethod = "tvd"\n')
-    step = _single_step(RestorationConfig().load(cfg_path))
-    assert step.method == "tvd"
-    options = step.tvd_options
+    options = _tvd_options(tmp_path)
     assert isinstance(options, TVDConfig)
     # Check defaults
     assert options.method == "chambolle"
@@ -69,15 +82,13 @@ def test_restoration_config_tvd_defaults(tmp_path):
     assert options.eps == pytest.approx(2e-4)
     assert options.omega == pytest.approx(1.0)
     assert options.regularization == pytest.approx(1.0)
-    assert options.kwargs == {}
+    assert options.kwargs == {}  # `denoiser` is not an extra TVD argument
 
 
 def test_restoration_config_tvd_custom_options(tmp_path):
-    cfg_path = _write_toml(
+    options = _tvd_options(
         tmp_path,
         (
-            '[restoration]\nmethod = "tvd"\n\n'
-            "[restoration.options]\n"
             'method = "isotropic bregman"\n'
             "weight = 0.05\n"
             "max_num_iter = 100\n"
@@ -86,7 +97,6 @@ def test_restoration_config_tvd_custom_options(tmp_path):
             "regularization = 0.5\n"
         ),
     )
-    options = _single_step(RestorationConfig().load(cfg_path)).tvd_options
     assert options.method == "isotropic bregman"
     assert options.weight == pytest.approx(0.05)
     assert options.max_num_iter == 100
@@ -97,12 +107,16 @@ def test_restoration_config_tvd_custom_options(tmp_path):
 
 @pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])
 def test_restoration_config_tvd_porosity_weight(tmp_path, weight):
+    assert _tvd_options(tmp_path, f'weight = "{weight}"\n').weight == weight
+
+
+def test_restoration_config_rejects_an_unknown_denoiser(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        f'[restoration]\nmethod = "tvd"\n\n[restoration.options]\nweight = "{weight}"\n',
+        '[[restoration.steps]]\nmethod = "denoising"\noptions = { denoiser = "median" }\n',
     )
-    options = _single_step(RestorationConfig().load(cfg_path)).tvd_options
-    assert options.weight == weight
+    with pytest.raises(ValueError, match="denoising denoiser must be one of"):
+        RestorationConfig().load(cfg_path)
 
 
 def test_restoration_config_inpainting_defaults(tmp_path):
@@ -160,9 +174,11 @@ def test_restoration_config_without_method_has_no_steps(tmp_path, content):
     assert cfg.steps == []
 
 
-def test_restoration_config_unsupported_method_raises(tmp_path):
-    cfg_path = _write_toml(tmp_path, '[restoration]\nmethod = "unknown_method"\n')
-    with pytest.raises(NotImplementedError):
+@pytest.mark.parametrize("method", ["unknown_method", "volume_average", "tvd"])
+def test_restoration_config_unsupported_method_raises(tmp_path, method):
+    """`volume_average` and `tvd` are denoisers of `denoising` since D1b.6 step 4."""
+    cfg_path = _write_toml(tmp_path, f'[restoration]\nmethod = "{method}"\n')
+    with pytest.raises(NotImplementedError, match="invalid restoration method"):
         RestorationConfig().load(cfg_path)
 
 
@@ -178,8 +194,8 @@ method = "resize"
 options = { mode = "scale", scale = 0.2 }
 
 [[restoration.steps]]
-method = "tvd"
-options = { weight = 0.3 }
+method = "denoising"
+options = { denoiser = "tvd", weight = 0.3 }
 
 [[restoration.steps]]
 method = "resize"
@@ -189,17 +205,17 @@ options = { mode = "target_shape", target_shape = [10, 20] }
     )
     cfg = RestorationConfig().load(cfg_path)
 
-    assert [step.method for step in cfg.steps] == ["resize", "tvd", "resize"]
+    assert [step.method for step in cfg.steps] == ["resize", "denoising", "resize"]
     assert [step.active for step in cfg.steps] == [True, True, False]
     assert cfg.steps[0].resize_options == ResizeConfig(mode="scale", scale=0.2)
-    assert cfg.steps[1].tvd_options.weight == pytest.approx(0.3)
+    assert cfg.steps[1].denoising_options.tvd.weight == pytest.approx(0.3)
     assert cfg.steps[2].resize_options.target_shape == (10, 20)
 
 
 def test_restoration_config_rejects_steps_and_a_single_method(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[restoration]\nmethod = "tvd"\n\n[[restoration.steps]]\nmethod = "tvd"\n',
+        '[restoration]\nmethod = "denoising"\n\n[[restoration.steps]]\nmethod = "resize"\n',
     )
     with pytest.raises(ValueError, match="not both"):
         RestorationConfig().load(cfg_path)

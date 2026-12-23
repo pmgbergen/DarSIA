@@ -9,6 +9,7 @@ import numpy as np
 
 import darsia
 from darsia.presets.workflows.config.restoration import (
+    DenoisingConfig,
     InpaintingConfig,
     RestorationConfig,
     RestorationStepConfig,
@@ -112,12 +113,12 @@ def _uses_porosity(step: RestorationStepConfig) -> bool:
     """Whether a step weights the signal by the image porosity or fills outside it."""
     if step.method == "inpainting":
         return True
-    if step.method == "volume_average":
-        options = step.volume_averaging_options or VolumeAveragingConfig()
-        return options.weight != "none"
-    if step.method == "tvd":
-        options = step.tvd_options or TVDConfig()
-        return isinstance(options.weight, str)
+    if step.method == "denoising":
+        denoising = step.denoising_options or DenoisingConfig()
+        if denoising.denoiser == "volume_average":
+            volume_average = denoising.volume_average or VolumeAveragingConfig()
+            return volume_average.weight != "none"
+        return isinstance((denoising.tvd or TVDConfig()).weight, str)
     return False
 
 
@@ -161,19 +162,12 @@ def _build_step(
             model = darsia.Resize(shape=resize.target_shape, interpolation="inter_area")
         return model, model(grid)
 
-    if step.method == "volume_average":
-        volume_averaging = step.volume_averaging_options or VolumeAveragingConfig()
-        if volume_averaging.weight == "image_porosity":
-            # Read only by the average, so the stored image porosity is not copied.
-            weight = _required(image_porosity).map_on(grid)
-        elif volume_averaging.weight == "boolean_porosity":
-            weight = _required(image_porosity).boolean_on(grid).astype(float)
-        else:
-            weight = darsia.ones_like(grid, mode="voxels", dtype=float)
-        model = darsia.VolumeAveraging(
-            rev=darsia.REV(size=volume_averaging.rev_size, img=grid), weight=weight
-        )
-        return model, grid
+    if step.method == "denoising":
+        denoising = step.denoising_options or DenoisingConfig()
+        if denoising.denoiser == "volume_average":
+            volume_average = denoising.volume_average or VolumeAveragingConfig()
+            return _volume_average(volume_average, grid, image_porosity), grid
+        return _tvd(denoising.tvd or TVDConfig(), grid, image_porosity), grid
 
     if step.method == "inpainting":
         inpainting = step.inpainting_options or InpaintingConfig()
@@ -197,9 +191,33 @@ def _build_step(
         }
         return fills[inpainting.fill](), grid
 
-    # TVD
-    options = step.tvd_options or TVDConfig()
+    raise NotImplementedError(f"Unknown restoration method {step.method!r}.")
 
+
+def _volume_average(
+    options: VolumeAveragingConfig,
+    grid: darsia.Image,
+    image_porosity: "ImagePorosity | None",
+) -> darsia.VolumeAveraging:
+    """The volume average of a denoising step, on a grid."""
+    if options.weight == "image_porosity":
+        # Read only by the average, so the stored image porosity is not copied.
+        weight = _required(image_porosity).map_on(grid)
+    elif options.weight == "boolean_porosity":
+        weight = _required(image_porosity).boolean_on(grid).astype(float)
+    else:
+        weight = darsia.ones_like(grid, mode="voxels", dtype=float)
+    return darsia.VolumeAveraging(
+        rev=darsia.REV(size=options.rev_size, img=grid), weight=weight
+    )
+
+
+def _tvd(
+    options: TVDConfig,
+    grid: darsia.Image,
+    image_porosity: "ImagePorosity | None",
+) -> darsia.TVD:
+    """The TVD of a denoising step, on a grid."""
     # Resolve porosity-based weight strings to actual arrays, forcing
     # "heterogeneous bregman" as the TVD method in those cases.
     tvd_method = options.method
@@ -221,7 +239,7 @@ def _build_step(
     if isinstance(weight, darsia.Image):
         weight = weight.img
 
-    model = darsia.TVD(
+    return darsia.TVD(
         method=tvd_method,
         weight=weight,
         max_num_iter=options.max_num_iter,
@@ -230,4 +248,3 @@ def _build_step(
         regularization=options.regularization,
         **options.kwargs,
     )
-    return model, grid

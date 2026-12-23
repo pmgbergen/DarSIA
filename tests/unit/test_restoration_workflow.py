@@ -7,6 +7,7 @@ import pytest
 import darsia
 from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
+    DenoisingConfig,
     InpaintingConfig,
     RestorationConfig,
     RestorationStepConfig,
@@ -25,6 +26,21 @@ def _config(*steps: RestorationStepConfig) -> RestorationConfig:
 def _resize(scale: float) -> RestorationStepConfig:
     return RestorationStepConfig(
         method="resize", resize_options=ResizeConfig(scale=scale)
+    )
+
+
+def _averaging(options: VolumeAveragingConfig) -> RestorationStepConfig:
+    """A denoising step with the volume average."""
+    return RestorationStepConfig(
+        method="denoising", denoising_options=DenoisingConfig(volume_average=options)
+    )
+
+
+def _tvd(options: TVDConfig) -> RestorationStepConfig:
+    """A denoising step with TVD."""
+    return RestorationStepConfig(
+        method="denoising",
+        denoising_options=DenoisingConfig(denoiser="tvd", tvd=options),
     )
 
 
@@ -60,11 +76,8 @@ def _build(restoration_config, rig):
 def test_build_restoration_volume_averaging_with_default_rev_size():
     """Regression test: VolumeAveragingConfig default rev_size works with real REV."""
     restoration_config = _config(
-        RestorationStepConfig(
-            method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(),  # default rev_size
-        )
-    )
+        _averaging(VolumeAveragingConfig())
+    )  # default rev_size
 
     # Should not raise TypeError about int not being subscriptable
     restoration = _build(restoration_config, _rig(shape=(10, 10)))
@@ -79,7 +92,7 @@ def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
     image_porosity = np.where(boolean_porosity, 0.8, 0.1)
 
     restoration = _build(
-        RestorationConfig().load({"method": "volume_average"}),
+        RestorationConfig().load({"method": "denoising"}),
         _rig(
             shape=(10, 10),
             image_porosity=image_porosity,
@@ -130,7 +143,7 @@ def test_build_restoration_runs_heterogeneous_tvd(weight):
     image_porosity = np.where(boolean_porosity, 0.8, 0.1)
     options = TVDConfig(weight=weight, regularization=0.1, max_num_iter=5)
     restoration = _build(
-        _config(RestorationStepConfig(method="tvd", tvd_options=options)),
+        _config(_tvd(options)),
         _rig(
             shape=(8, 8),
             image_porosity=image_porosity,
@@ -166,9 +179,7 @@ def test_build_restoration_without_active_steps_is_none(active):
 def test_build_restoration_skips_inactive_steps():
     inactive = _resize(0.5)
     inactive.active = False
-    restoration_config = _config(
-        inactive, RestorationStepConfig(method="tvd", tvd_options=TVDConfig())
-    )
+    restoration_config = _config(inactive, _tvd(TVDConfig()))
 
     restoration = _build(restoration_config, _rig(shape=(8, 8)))
 
@@ -232,7 +243,7 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(
     image_porosity[:, :5] = 0.2  # left half with lower porosity
     restoration_config = _config(
         _resize(0.2),
-        RestorationStepConfig(method="tvd", tvd_options=TVDConfig(weight=weight)),
+        _tvd(TVDConfig(weight=weight)),
     )
 
     _build(
@@ -248,10 +259,7 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(
 
 
 def _volume_average(weight: str = "boolean_porosity") -> RestorationStepConfig:
-    return RestorationStepConfig(
-        method="volume_average",
-        volume_averaging_options=VolumeAveragingConfig(rev_size=0.2, weight=weight),
-    )
+    return _averaging(VolumeAveragingConfig(rev_size=0.2, weight=weight))
 
 
 def _inpainting(**options) -> RestorationStepConfig:
@@ -267,18 +275,13 @@ def _inpainting(**options) -> RestorationStepConfig:
         ([_volume_average(), _resize(0.5)], False),
         ([_resize(0.5), _volume_average("none")], False),
         (
-            [
-                _resize(0.5),
-                RestorationStepConfig(
-                    method="tvd", tvd_options=TVDConfig(weight="image_porosity")
-                ),
-            ],
+            [_resize(0.5), _tvd(TVDConfig(weight="image_porosity"))],
             True,
         ),
         (
             [
                 _resize(0.5),
-                RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
+                _tvd(TVDConfig()),
             ],
             False,
         ),
@@ -306,11 +309,7 @@ def test_build_restoration_warns_on_a_resize_before_the_porosity(caplog, steps, 
 
 def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid():
     restoration_config = _config(
-        _resize(0.5),
-        RestorationStepConfig(
-            method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(rev_size=0.2),
-        ),
+        _resize(0.5), _averaging(VolumeAveragingConfig(rev_size=0.2))
     )
 
     restoration = _build(restoration_config, _rig(shape=(20, 40)))
@@ -370,7 +369,7 @@ def test_build_restoration_chains_a_fill_a_plain_average_and_tvd():
         _config(
             _inpainting(),
             _volume_average("none"),
-            RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
+            _tvd(TVDConfig()),
         ),
         rig,
     )
