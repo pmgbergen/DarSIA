@@ -42,39 +42,13 @@ class RestorationSteps(darsia.CombinedModel):
         """Image on the grid of the restored images."""
 
 
-class RestorationMaskFactory:
-    """Factory for the masks of the restoration steps, on a given grid.
-
-    A mask is True where the step changes the signal; elsewhere the signal is kept.
-
-    """
-
-    def __init__(
-        self,
-        fluidflower: "Rig",
-        grid: darsia.Image,
-        image_porosity: "ImagePorosity | None" = None,
-    ) -> None:
-        self.fluidflower = fluidflower
-        self.grid = grid
-        self.image_porosity = image_porosity
-
-    def _not_boolean_porosity(self) -> np.ndarray:
-        """Every pixel outside the boolean porosity."""
-        boolean_porosity = _required(self.image_porosity).boolean_on(self.grid)
-        return ~boolean_porosity.img.astype(bool)
-
-    def build_mask(self, name: str) -> np.ndarray | None:
-        """Mask of a step, True where the step changes the signal.
-
-        Parameters
-        ----------
-        name : str
-            `"all"` (None: the whole image) or `"not_boolean_porosity"`; checked when
-            the config is loaded (`RestorationMask`).
-
-        """
-        return None if name == "all" else self._not_boolean_porosity()
+def _not_boolean_porosity(
+    image_porosity: "ImagePorosity | None", grid: darsia.Image
+) -> np.ndarray:
+    """Every pixel outside the boolean porosity, on the grid: the pixels an inpainting
+    step fills."""
+    boolean_porosity = _required(image_porosity).boolean_on(grid)
+    return ~boolean_porosity.img.astype(bool)
 
 
 def _required(image_porosity: "ImagePorosity | None") -> "ImagePorosity":
@@ -135,12 +109,12 @@ def build_restoration(
 
 
 def _uses_porosity(step: RestorationStepConfig) -> bool:
-    """Whether a step weights or masks the signal by the image porosity."""
+    """Whether a step weights the signal by the image porosity or fills outside it."""
     if step.method == "inpainting":
         return True
     if step.method == "volume_average":
         options = step.volume_averaging_options or VolumeAveragingConfig()
-        return options.weight != "none" or options.mask != "all"
+        return options.weight != "none"
     if step.method == "tvd":
         options = step.tvd_options or TVDConfig()
         return isinstance(options.weight, str)
@@ -196,21 +170,22 @@ def _build_step(
             weight = _required(image_porosity).boolean_on(grid).astype(float)
         else:
             weight = darsia.ones_like(grid, mode="voxels", dtype=float)
-        mask_factory = RestorationMaskFactory(fluidflower, grid, image_porosity)
         model = darsia.VolumeAveraging(
-            rev=darsia.REV(size=volume_averaging.rev_size, img=grid),
-            weight=weight,
-            mask=mask_factory.build_mask(volume_averaging.mask),
+            rev=darsia.REV(size=volume_averaging.rev_size, img=grid), weight=weight
         )
         return model, grid
 
     if step.method == "inpainting":
         inpainting = step.inpainting_options or InpaintingConfig()
         # The pores are the data: the fill always acts outside the boolean porosity.
-        mask = RestorationMaskFactory(fluidflower, grid, image_porosity).build_mask(
-            "not_boolean_porosity"
-        )
+        mask = _not_boolean_porosity(image_porosity, grid)
         fills = {
+            # The holes-only average: only the pores inform it.
+            "volume_average": lambda: darsia.VolumeAveraging(
+                rev=darsia.REV(size=inpainting.rev_size, img=grid),
+                weight=~mask,
+                mask=mask,
+            ),
             "harmonic": lambda: darsia.HarmonicInpainting(
                 mask, cache_factorization=inpainting.cache_factorization
             ),

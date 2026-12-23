@@ -12,13 +12,12 @@ RestorationWeight = Literal["none", "image_porosity", "boolean_porosity"]
 """Weights of a restoration step, how much each pixel informs it: none (all equally),
 the image porosity, or the boolean porosity."""
 
-RestorationMask = Literal["all", "not_boolean_porosity"]
-"""Masks of a restoration step, the pixels it changes: the whole image, or every pixel
-outside the boolean porosity."""
-
-InpaintingFill = Literal["harmonic", "telea", "navier_stokes", "biharmonic"]
+InpaintingFill = Literal[
+    "harmonic", "telea", "navier_stokes", "biharmonic", "volume_average"
+]
 """Fills of an inpainting step (`darsia.HarmonicInpainting`, `TeleaInpainting`,
-`NavierStokesInpainting`, `BiharmonicInpainting`)."""
+`NavierStokesInpainting`, `BiharmonicInpainting`, and `darsia.VolumeAveraging` over the
+pores)."""
 
 
 @dataclass
@@ -47,21 +46,6 @@ class VolumeAveragingConfig:
             "options": list(get_args(RestorationWeight)),
         },
     )
-    mask: RestorationMask = field(
-        default="all",
-        metadata={
-            "name": "Mask",
-            "help": (
-                "Pixels this step changes; all others keep the measured signal. 'all': "
-                "the whole image. 'not_boolean_porosity': every pixel outside the "
-                "boolean porosity of Setup > Image porosity: grains, pixels of "
-                "uncertain color and the band at label boundaries. With weight "
-                "'boolean_porosity' and mask 'not_boolean_porosity' the step fills "
-                "these pixels from the pores around them."
-            ),
-            "options": list(get_args(RestorationMask)),
-        },
-    )
 
     def load(self, sec: dict) -> "VolumeAveragingConfig":
         self.rev_size = _get_key(
@@ -69,9 +53,6 @@ class VolumeAveragingConfig:
         )
         self.weight = load_choice(
             sec, "weight", self.weight, RestorationWeight, "volume_average"
-        )
-        self.mask = load_choice(
-            sec, "mask", self.mask, RestorationMask, "volume_average"
         )
         return self
 
@@ -208,9 +189,22 @@ class InpaintingConfig:
                 "about 0.4 GB per million pixels of the largest connected region to "
                 "fill. 'telea': fast marching from the edge inward; fast, little "
                 "memory. 'navier_stokes': carries the level lines of the signal into "
-                "the region. 'biharmonic': smoother, but can overshoot; slow."
+                "the region. 'biharmonic': smoother, but can overshoot; slow. "
+                "'volume_average': the mean of the pores in the REV around the pixel "
+                "(the holes-only average); fast, little memory."
             ),
             "options": list(get_args(InpaintingFill)),
+        },
+    )
+    rev_size: float = field(
+        default=0.005,
+        metadata={
+            "name": "REV size",
+            "help": (
+                "Size of the REV in meters ('volume_average'). Where the REV holds no "
+                "pore, it doubles, at most 4 times."
+            ),
+            "depends_on": {"field": "fill", "value": "volume_average"},
         },
     )
     radius: int = field(
@@ -240,6 +234,9 @@ class InpaintingConfig:
 
     def load(self, sec: dict) -> "InpaintingConfig":
         self.fill = load_choice(sec, "fill", self.fill, InpaintingFill, "inpainting")
+        self.rev_size = _get_key(
+            sec, "rev_size", self.rev_size, required=False, type_=float
+        )
         self.radius = _get_key(sec, "radius", self.radius, required=False, type_=int)
         self.cache_factorization = _get_key(
             sec,

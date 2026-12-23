@@ -90,7 +90,7 @@ def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
     np.testing.assert_array_equal(
         restoration.models[0].weight, boolean_porosity.astype(float)
     )
-    assert restoration.models[0].mask is None  # default mask "all"
+    assert restoration.models[0].mask is None  # changes every pixel
 
 
 def _grain_rig(shape=(10, 10)):
@@ -104,22 +104,12 @@ def _grain_rig(shape=(10, 10)):
     return rig, boolean_porosity
 
 
-def test_build_restoration_volume_averaging_on_the_grains_keeps_the_pores():
-    """weight = boolean_porosity, mask = not_boolean_porosity: the holes-only average."""
+def test_build_restoration_inpainting_volume_average_keeps_the_pores():
+    """fill = volume_average: the holes-only average, read from the pores only."""
     rig, pores = _grain_rig()
     signal = np.random.default_rng(3).random(pores.shape)
-    options = VolumeAveragingConfig(
-        rev_size=0.4, weight="boolean_porosity", mask="not_boolean_porosity"
-    )
 
-    restoration = _build(
-        _config(
-            RestorationStepConfig(
-                method="volume_average", volume_averaging_options=options
-            )
-        ),
-        rig,
-    )
+    restoration = _build(_config(_inpainting(fill="volume_average", rev_size=0.4)), rig)
     restored = restoration(signal)
 
     assert np.array_equal(restored[pores], signal[pores])
@@ -257,14 +247,10 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(
     np.testing.assert_allclose(captured["weight"], expected)
 
 
-def _volume_average(
-    weight: str = "boolean_porosity", mask: str = "all"
-) -> RestorationStepConfig:
+def _volume_average(weight: str = "boolean_porosity") -> RestorationStepConfig:
     return RestorationStepConfig(
         method="volume_average",
-        volume_averaging_options=VolumeAveragingConfig(
-            rev_size=0.2, weight=weight, mask=mask
-        ),
+        volume_averaging_options=VolumeAveragingConfig(rev_size=0.2, weight=weight),
     )
 
 
@@ -296,10 +282,6 @@ def _inpainting(**options) -> RestorationStepConfig:
             ],
             False,
         ),
-        (
-            [_resize(0.5), _volume_average("none", mask="not_boolean_porosity")],
-            True,
-        ),
         ([_resize(0.5), _inpainting()], True),
     ],
     ids=[
@@ -308,7 +290,6 @@ def _inpainting(**options) -> RestorationStepConfig:
         "resize, plain average",
         "resize, tvd with porosity",
         "resize, tvd",
-        "resize, plain average on the grains",
         "resize, inpainting",
     ],
 )

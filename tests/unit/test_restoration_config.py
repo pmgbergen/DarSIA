@@ -35,33 +35,15 @@ def test_restoration_config_volume_average_defaults(tmp_path):
     assert isinstance(step.volume_averaging_options, VolumeAveragingConfig)
     assert step.volume_averaging_options.rev_size == pytest.approx(0.005)  # default
     assert step.volume_averaging_options.weight == "boolean_porosity"  # default
-    assert step.volume_averaging_options.mask == "all"  # default
 
 
-def test_restoration_config_volume_average_weight_and_mask(tmp_path):
+def test_restoration_config_volume_average_weight(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[[restoration.steps]]\nmethod = "volume_average"\n'
-        'options = { weight = "none", mask = "not_boolean_porosity" }\n',
+        '[[restoration.steps]]\nmethod = "volume_average"\noptions = { weight = "none" }\n',
     )
     options = _single_step(RestorationConfig().load(cfg_path)).volume_averaging_options
-    assert (options.weight, options.mask) == ("none", "not_boolean_porosity")
-
-
-@pytest.mark.parametrize(
-    "method, mask",
-    [
-        ("volume_average", "pores"),
-        ("volume_average", "image_porosity"),  # the former key of the weight
-    ],
-)
-def test_restoration_config_rejects_an_unknown_mask(tmp_path, method, mask):
-    cfg_path = _write_toml(
-        tmp_path,
-        f'[[restoration.steps]]\nmethod = "{method}"\noptions = {{ mask = "{mask}" }}\n',
-    )
-    with pytest.raises(ValueError, match=rf"{method} mask must be one of"):
-        RestorationConfig().load(cfg_path)
+    assert options.weight == "none"
 
 
 def test_restoration_config_volume_average_custom_rev_size(tmp_path):
@@ -129,11 +111,12 @@ def test_restoration_config_inpainting_defaults(tmp_path):
     assert step.method == "inpainting"
     options = step.inpainting_options
     assert isinstance(options, InpaintingConfig)
-    assert (options.fill, options.radius, options.cache_factorization) == (
-        "harmonic",
-        3,
-        False,
-    )
+    assert (
+        options.fill,
+        options.rev_size,
+        options.radius,
+        options.cache_factorization,
+    ) == ("harmonic", 0.005, 3, False)
 
 
 def test_restoration_config_inpainting_options(tmp_path):
@@ -148,6 +131,16 @@ def test_restoration_config_inpainting_options(tmp_path):
         5,
         True,
     )
+
+
+def test_restoration_config_inpainting_volume_average(tmp_path):
+    cfg_path = _write_toml(
+        tmp_path,
+        '[[restoration.steps]]\nmethod = "inpainting"\n'
+        'options = { fill = "volume_average", rev_size = 0.01 }\n',
+    )
+    options = _single_step(RestorationConfig().load(cfg_path)).inpainting_options
+    assert (options.fill, options.rev_size) == ("volume_average", 0.01)
 
 
 def test_restoration_config_rejects_an_unknown_fill(tmp_path):

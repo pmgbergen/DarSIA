@@ -174,29 +174,26 @@ steps and the rest of the analysis), `volume_average`, `tvd` or `inpainting`.
 `volume_average` takes a `weight`, the pixels that inform the average:
 `boolean_porosity` (default; the pixels of the boolean porosity, equally weighted),
 `image_porosity` (all pixels, weighted by the image porosity) or `none` (a plain
-average). This key was called `mask` before; a config with the old key stops with an
-error and needs `mask` renamed to `weight`.
+average). This key was called `mask` before; an old `mask` key is ignored, so the
+default weight applies: rename it to `weight`. A `volume_average` step changes every
+pixel; to change only the pixels outside the boolean porosity, use an `inpainting`
+step.
 
-`volume_average` takes a `mask`, the pixels the step changes; all others keep the
-measured signal. `all` (default) is the whole image. `not_boolean_porosity` is
-every pixel outside the boolean porosity: grains, pixels of uncertain color and the
-band at label boundaries. So `weight = "boolean_porosity"` with
-`mask = "not_boolean_porosity"` fills these pixels from the pores around them and keeps
-the pores as measured:
+`inpainting` fills every pixel outside the boolean porosity (grains, pixels of uncertain
+color and the band at label boundaries) from the pores around them; the pores keep the
+measured signal. Its `fill` is `harmonic` (default; each filled pixel is the mean of its
+four neighbors, the smoothest fill), `telea` (fast marching from the edge inward; fast),
+`navier_stokes` (carries the level lines of the signal into the region), `biharmonic`
+(smoother, but can overshoot; slow) or `volume_average` (the mean of the pores in the
+REV around the pixel, the holes-only average; `rev_size` in meters, default 0.005; the
+REV doubles where it holds no pore, at most 4 times):
 ```toml
 [[restoration.steps]]
-method = "volume_average"
-options = { rev_size = 0.005, weight = "boolean_porosity", mask = "not_boolean_porosity" }
+method = "inpainting"
+options = { fill = "volume_average", rev_size = 0.005 }
 ```
-The weight says which pixels are read, the mask which pixels are written.
-
-`inpainting` fills every pixel outside the boolean porosity from the pores around them;
-the pores keep the measured signal. Its `fill` is `harmonic` (default; each filled pixel
-is the mean of its four neighbors, the smoothest fill), `telea` (fast marching from the
-edge inward; fast), `navier_stokes` (carries the level lines of the signal into the
-region) or `biharmonic` (smoother, but can overshoot; slow). `telea` and
-`navier_stokes` take a `radius` in pixels (default 3). The harmonic fill needs about
-0.4 GB of RAM per million pixels of the largest connected region to fill.
+`telea` and `navier_stokes` take a `radius` in pixels (default 3). The harmonic fill
+needs about 0.4 GB of RAM per million pixels of the largest connected region to fill.
 `cache_factorization = true` keeps its factorization for the whole run: about 20 times
 faster per image, but about 0.3 GB per million filled pixels stay in memory until the
 run ends.

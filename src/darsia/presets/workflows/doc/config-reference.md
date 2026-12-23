@@ -139,9 +139,8 @@ side = true
   `"none"` not used.
   - restoration: `volume_average` option `weight = "none" | "image_porosity" |
     "boolean_porosity"` (default `"boolean_porosity"`), TVD `weight = "image_porosity"`
-    / `"boolean_porosity"`; a `volume_average` with `mask = "not_boolean_porosity"`
-    changes only the pixels outside the boolean porosity; an `inpainting` step fills
-    the pixels outside the boolean porosity;
+    / `"boolean_porosity"`; an `inpainting` step fills the pixels outside the boolean
+    porosity;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
     pixels of the ROIs): calibrate on the boolean porosity only;
   - `[corrections.illumination] mask = "none" | "boolean_porosity"` (default
@@ -327,9 +326,10 @@ options = { weight = 0.1, method = "chambolle" }
     boundaries do not contribute; set `cutoff` to `tol` to weight only the sure pores
     by their image porosity; `"none"`: plain average, the weight to use after an
     `inpainting` step, since the porosity weights read only the pores; called `mask`
-    before, an old file stops with an error) and `mask`. Where the REV around a pixel
-    holds no weight (a hole larger than the REV), the REV doubles there until it does,
-    at most 4 times (16 REVs); pixels still without weight get 0.
+    before, an old `mask` key is ignored and the default applies). The step changes
+    every pixel. Where the REV around a pixel holds no weight (a hole larger than the
+    REV), the REV doubles there until it does, at most 4 times (16 REVs); pixels still
+    without weight get 0.
   - `"tvd"`: total variation denoising; options `method`, `weight` (a number,
     `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`, `omega`,
     `regularization`.
@@ -337,21 +337,21 @@ options = { weight = 0.1, method = "chambolle" }
     around them; the pores keep the measured signal bit for bit. Options `fill`
     (`"harmonic"`, default: the Laplace equation, each filled pixel the mean of its
     four neighbors, `darsia.HarmonicInpainting`; `"telea"`: fast marching;
-    `"navier_stokes"`; `"biharmonic"`: smoother, may overshoot, slow), `radius` in
-    pixels (`"telea"`, `"navier_stokes"`; default 3) and `cache_factorization`
-    (`"harmonic"`; default false). The harmonic fill needs about 0.4 GB per million
-    pixels of the largest connected region to fill; with `cache_factorization` its
-    factorization stays in memory for the whole run (about 0.3 GB per million filled
-    pixels), and each image only solves (pt: 2 s instead of 41 s).
-- `mask` of a `volume_average` step: the pixels the step changes; all others keep the
-  measured signal bit for bit. `"all"` (default) or `"not_boolean_porosity"` (every
-  pixel outside the boolean porosity: grains, pixels of uncertain color and the band
-  at label boundaries). With `weight = "boolean_porosity"` and
-  `mask = "not_boolean_porosity"` it fills these pixels from the pores around them.
+    `"navier_stokes"`; `"biharmonic"`: smoother, may overshoot, slow;
+    `"volume_average"`: the mean of the pores in the REV around the pixel, the
+    holes-only average, `darsia.VolumeAveraging` with the boolean porosity as weight
+    and its complement as mask), `rev_size` in meters (`"volume_average"`; default
+    0.005), `radius` in pixels (`"telea"`, `"navier_stokes"`; default 3) and
+    `cache_factorization` (`"harmonic"`; default false). The harmonic fill needs about
+    0.4 GB per million pixels of the largest connected region to fill; with
+    `cache_factorization` its factorization stays in memory for the whole run (about
+    0.3 GB per million filled pixels), and each image only solves (pt: 2 s instead of
+    41 s). The pixels filled are grains, pixels of uncertain color and the band at
+    label boundaries.
 - `active` of a step (optional, default true): false skips the step and keeps its
   values.
-- The porosity weights and masks need the setup step "Image porosity" to have run
-  (see the image porosity section).
+- The porosity weights and the inpainting step need the setup step "Image porosity"
+  to have run (see the image porosity section).
 - **Resolution:** after a resize step, all later steps and the rest of the analysis
   (flash, expert knowledge, mass) work on the new grid. The rig data they use
   (porosity, masks, labels of expert knowledge regions, pressure and
@@ -359,7 +359,7 @@ options = { weight = 0.1, method = "chambolle" }
   center of each pixel, fields by area averaging. The REV size of a volume averaging
   step is in meters, so it covers the same area on any grid. A resize averages the
   signal of grains and pores alike, so steps that use the image porosity (a porosity
-  `weight` or `mask`) cannot take the grains out after it; the factory
+  `weight` or an inpainting step) cannot take the grains out after it; the factory
   warns about that order. To keep the grains out, put the resize after these steps.
 - **Single method:** `[restoration] method = "..."` with `[restoration.options]` is
   read as one step (the form before the list of steps). A file uses either the steps
