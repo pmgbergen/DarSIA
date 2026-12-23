@@ -7,6 +7,7 @@ import pytest
 import darsia
 from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
+    InpaintingConfig,
     RestorationConfig,
     RestorationStepConfig,
     TVDConfig,
@@ -267,6 +268,12 @@ def _volume_average(
     )
 
 
+def _inpainting(**options) -> RestorationStepConfig:
+    return RestorationStepConfig(
+        method="inpainting", inpainting_options=InpaintingConfig(**options)
+    )
+
+
 @pytest.mark.parametrize(
     "steps, warned",
     [
@@ -293,6 +300,7 @@ def _volume_average(
             [_resize(0.5), _volume_average("none", mask="not_boolean_porosity")],
             True,
         ),
+        ([_resize(0.5), _inpainting()], True),
     ],
     ids=[
         "resize, average",
@@ -301,6 +309,7 @@ def _volume_average(
         "resize, tvd with porosity",
         "resize, tvd",
         "resize, plain average on the grains",
+        "resize, inpainting",
     ],
 )
 def test_build_restoration_warns_on_a_resize_before_the_porosity(caplog, steps, warned):
@@ -329,3 +338,72 @@ def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid(
     assert averaging.weight.shape == (10, 20)
     # 0.2 m are 2 pixels of 0.1 m on the coarse grid (not 4 of the rig grid)
     assert averaging.rev_size == 2
+
+
+# ! ---- Inpainting ----
+
+
+@pytest.mark.parametrize(
+    "fill, inpainting",
+    [
+        ("harmonic", darsia.HarmonicInpainting),
+        ("telea", darsia.TeleaInpainting),
+        ("navier_stokes", darsia.NavierStokesInpainting),
+        ("biharmonic", darsia.BiharmonicInpainting),
+    ],
+)
+def test_build_restoration_inpainting_fills_outside_the_boolean_porosity(
+    fill, inpainting
+):
+    """The fill acts on every pixel outside the boolean porosity; the pores are kept."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(4).random(pores.shape)
+
+    restored = _build(_config(_inpainting(fill=fill)), rig)(signal)
+
+    assert np.array_equal(restored[pores], signal[pores])
+    np.testing.assert_array_equal(restored, inpainting(~pores)(signal))
+
+
+def test_build_restoration_inpainting_passes_its_options():
+    rig, _ = _grain_rig()
+
+    harmonic = _build(_config(_inpainting(cache_factorization=True)), rig).models[0]
+    telea = _build(_config(_inpainting(fill="telea", radius=5)), rig).models[0]
+
+    assert harmonic._factorizations is not None
+    assert telea.radius == 5
+
+
+def test_build_restoration_inpainting_after_a_resize_uses_the_coarse_grid():
+    restoration = _build(_config(_resize(0.5), _inpainting()), _rig(shape=(20, 40)))
+
+    assert restoration.models[1].mask.shape == (10, 20)
+
+
+def test_build_restoration_chains_a_fill_a_plain_average_and_tvd():
+    """The chain of the docs equals the three classes chained by hand."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(5).random(pores.shape)
+    restoration = _build(
+        _config(
+            _inpainting(),
+            _volume_average("none"),
+            RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
+        ),
+        rig,
+    )
+
+    filled = darsia.HarmonicInpainting(~pores)(signal)
+    averaged = darsia.VolumeAveraging(
+        rev=darsia.REV(size=0.2, img=rig.baseline), weight=np.ones(pores.shape)
+    )(filled)
+    expected = darsia.TVD(
+        method="chambolle",
+        weight=0.1,
+        max_num_iter=200,
+        eps=2e-4,
+        omega=1.0,
+        regularization=1.0,
+    )(averaged)
+    np.testing.assert_array_equal(restoration(signal), expected)

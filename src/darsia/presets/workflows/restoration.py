@@ -9,6 +9,7 @@ import numpy as np
 
 import darsia
 from darsia.presets.workflows.config.restoration import (
+    InpaintingConfig,
     RestorationConfig,
     RestorationStepConfig,
     TVDConfig,
@@ -135,6 +136,8 @@ def build_restoration(
 
 def _uses_porosity(step: RestorationStepConfig) -> bool:
     """Whether a step weights or masks the signal by the image porosity."""
+    if step.method == "inpainting":
+        return True
     if step.method == "volume_average":
         options = step.volume_averaging_options or VolumeAveragingConfig()
         return options.weight != "none" or options.mask != "all"
@@ -200,6 +203,24 @@ def _build_step(
             mask=mask_factory.build_mask(volume_averaging.mask),
         )
         return model, grid
+
+    if step.method == "inpainting":
+        inpainting = step.inpainting_options or InpaintingConfig()
+        # The pores are the data: the fill always acts outside the boolean porosity.
+        mask = RestorationMaskFactory(fluidflower, grid, image_porosity).build_mask(
+            "not_boolean_porosity"
+        )
+        fills = {
+            "harmonic": lambda: darsia.HarmonicInpainting(
+                mask, cache_factorization=inpainting.cache_factorization
+            ),
+            "telea": lambda: darsia.TeleaInpainting(mask, radius=inpainting.radius),
+            "navier_stokes": lambda: darsia.NavierStokesInpainting(
+                mask, radius=inpainting.radius
+            ),
+            "biharmonic": lambda: darsia.BiharmonicInpainting(mask),
+        }
+        return fills[inpainting.fill](), grid
 
     # TVD
     options = step.tvd_options or TVDConfig()

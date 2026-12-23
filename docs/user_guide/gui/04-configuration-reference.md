@@ -169,7 +169,7 @@ method = "volume_average"
 options = { rev_size = 0.005 }
 ```
 A step's `method` is `resize` (coarser resolution by area averaging, for all later
-steps and the rest of the analysis), `volume_average` or `tvd`.
+steps and the rest of the analysis), `volume_average`, `tvd` or `inpainting`.
 
 `volume_average` takes a `weight`, the pixels that inform the average:
 `boolean_porosity` (default; the pixels of the boolean porosity, equally weighted),
@@ -189,6 +189,33 @@ method = "volume_average"
 options = { rev_size = 0.005, weight = "boolean_porosity", mask = "not_boolean_porosity" }
 ```
 The weight says which pixels are read, the mask which pixels are written.
+
+`inpainting` fills every pixel outside the boolean porosity from the pores around them;
+the pores keep the measured signal. Its `fill` is `harmonic` (default; each filled pixel
+is the mean of its four neighbors, the smoothest fill), `telea` (fast marching from the
+edge inward; fast), `navier_stokes` (carries the level lines of the signal into the
+region) or `biharmonic` (smoother, but can overshoot; slow). `telea` and
+`navier_stokes` take a `radius` in pixels (default 3). The harmonic fill needs about
+0.4 GB of RAM per million pixels of the largest connected region to fill.
+`cache_factorization = true` keeps its factorization for the whole run: about 20 times
+faster per image, but about 0.3 GB per million filled pixels stay in memory until the
+run ends.
+
+After a fill the signal is a pore concentration everywhere, so a later average should
+read all pixels (`weight = "none"`); a porosity weight reads only the pores again, and
+the fill would be lost:
+```toml
+[[restoration.steps]]
+method = "inpainting"
+options = { fill = "harmonic" }
+
+[[restoration.steps]]
+method = "volume_average"
+options = { rev_size = 0.005, weight = "none" }
+
+[[restoration.steps]]
+method = "tvd"
+```
 
 With `weight = "image_porosity"`, pixels with image porosity 0 do not contribute: those
 below `[image_porosity] cutoff` and the band at label boundaries

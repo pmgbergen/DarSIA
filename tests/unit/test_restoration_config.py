@@ -6,6 +6,7 @@ import pytest
 
 from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
+    InpaintingConfig,
     RestorationConfig,
     TVDConfig,
     VolumeAveragingConfig,
@@ -120,6 +121,42 @@ def test_restoration_config_tvd_porosity_weight(tmp_path, weight):
     )
     options = _single_step(RestorationConfig().load(cfg_path)).tvd_options
     assert options.weight == weight
+
+
+def test_restoration_config_inpainting_defaults(tmp_path):
+    cfg_path = _write_toml(tmp_path, '[[restoration.steps]]\nmethod = "inpainting"\n')
+    step = _single_step(RestorationConfig().load(cfg_path))
+    assert step.method == "inpainting"
+    options = step.inpainting_options
+    assert isinstance(options, InpaintingConfig)
+    assert (options.fill, options.radius, options.cache_factorization) == (
+        "harmonic",
+        3,
+        False,
+    )
+
+
+def test_restoration_config_inpainting_options(tmp_path):
+    cfg_path = _write_toml(
+        tmp_path,
+        '[[restoration.steps]]\nmethod = "inpainting"\n'
+        'options = { fill = "telea", radius = 5, cache_factorization = true }\n',
+    )
+    options = _single_step(RestorationConfig().load(cfg_path)).inpainting_options
+    assert (options.fill, options.radius, options.cache_factorization) == (
+        "telea",
+        5,
+        True,
+    )
+
+
+def test_restoration_config_rejects_an_unknown_fill(tmp_path):
+    cfg_path = _write_toml(
+        tmp_path,
+        '[[restoration.steps]]\nmethod = "inpainting"\noptions = { fill = "median" }\n',
+    )
+    with pytest.raises(ValueError, match="inpainting fill must be one of"):
+        RestorationConfig().load(cfg_path)
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,8 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[rig]`: geometry metadata (`dim`, `width`, `height`, optional `path`).
 - `[corrections]`: type/resize/drift/curvature/color/relative_color/illumination settings
   (illumination: see "Illumination corrections").
-- `[restoration]`: restoration steps (resize, volume averaging, TVD) in free order.
+- `[restoration]`: restoration steps (resize, volume averaging, TVD, inpainting) in free
+  order.
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
 - `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
@@ -139,7 +140,8 @@ side = true
   - restoration: `volume_average` option `weight = "none" | "image_porosity" |
     "boolean_porosity"` (default `"boolean_porosity"`), TVD `weight = "image_porosity"`
     / `"boolean_porosity"`; a `volume_average` with `mask = "not_boolean_porosity"`
-    changes only the pixels outside the boolean porosity;
+    changes only the pixels outside the boolean porosity; an `inpainting` step fills
+    the pixels outside the boolean porosity;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
     pixels of the ROIs): calibrate on the boolean porosity only;
   - `[corrections.illumination] mask = "none" | "boolean_porosity"` (default
@@ -323,13 +325,24 @@ options = { weight = 0.1, method = "chambolle" }
     `"image_porosity"`: weighted by the stored image porosity, see the image porosity
     section, so pixels below `[image_porosity] cutoff` and the band at label
     boundaries do not contribute; set `cutoff` to `tol` to weight only the sure pores
-    by their image porosity; `"none"`: plain average; called `mask` before, an old file stops with an
-    error) and `mask`. Where the REV around a pixel holds no weight (a hole larger than
-    the REV), the REV doubles there until it does, at most 4 times (16 REVs); pixels
-    still without weight get 0.
+    by their image porosity; `"none"`: plain average, the weight to use after an
+    `inpainting` step, since the porosity weights read only the pores; called `mask`
+    before, an old file stops with an error) and `mask`. Where the REV around a pixel
+    holds no weight (a hole larger than the REV), the REV doubles there until it does,
+    at most 4 times (16 REVs); pixels still without weight get 0.
   - `"tvd"`: total variation denoising; options `method`, `weight` (a number,
     `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`, `omega`,
     `regularization`.
+  - `"inpainting"`: fills every pixel outside the boolean porosity from the pores
+    around them; the pores keep the measured signal bit for bit. Options `fill`
+    (`"harmonic"`, default: the Laplace equation, each filled pixel the mean of its
+    four neighbors, `darsia.HarmonicInpainting`; `"telea"`: fast marching;
+    `"navier_stokes"`; `"biharmonic"`: smoother, may overshoot, slow), `radius` in
+    pixels (`"telea"`, `"navier_stokes"`; default 3) and `cache_factorization`
+    (`"harmonic"`; default false). The harmonic fill needs about 0.4 GB per million
+    pixels of the largest connected region to fill; with `cache_factorization` its
+    factorization stays in memory for the whole run (about 0.3 GB per million filled
+    pixels), and each image only solves (pt: 2 s instead of 41 s).
 - `mask` of a `volume_average` step: the pixels the step changes; all others keep the
   measured signal bit for bit. `"all"` (default) or `"not_boolean_porosity"` (every
   pixel outside the boolean porosity: grains, pixels of uncertain color and the band

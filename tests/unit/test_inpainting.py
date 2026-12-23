@@ -108,16 +108,16 @@ def test_harmonic_fills_a_linear_ramp_exactly():
     np.testing.assert_allclose(filled, ramp, rtol=0, atol=1e-12)
 
 
-@pytest.mark.parametrize("keep_factors", [False, True])
+@pytest.mark.parametrize("cache_factorization", [False, True])
 @pytest.mark.parametrize("batch_size", [1, 30])
-def test_harmonic_batches_give_the_fill_of_one_solve(batch_size, keep_factors):
+def test_harmonic_batches_give_the_fill_of_one_solve(batch_size, cache_factorization):
     """Connected holes do not interact: a batch per hole (size 1) or a few holes per
-    batch, factorized per call or kept, give the fill of one batch of all holes."""
+    batch, factorized per call or cached, give the fill of one batch of all holes."""
     holes = _holes()
     one = darsia.HarmonicInpainting(holes, batch_size=holes.sum())(SIGNAL)
 
     inpainting = darsia.HarmonicInpainting(
-        holes, batch_size=batch_size, keep_factors=keep_factors
+        holes, batch_size=batch_size, cache_factorization=cache_factorization
     )
 
     assert len(inpainting._batches) > 1

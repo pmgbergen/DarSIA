@@ -16,6 +16,10 @@ RestorationMask = Literal["all", "not_boolean_porosity"]
 """Masks of a restoration step, the pixels it changes: the whole image, or every pixel
 outside the boolean porosity."""
 
+InpaintingFill = Literal["harmonic", "telea", "navier_stokes", "biharmonic"]
+"""Fills of an inpainting step (`darsia.HarmonicInpainting`, `TeleaInpainting`,
+`NavierStokesInpainting`, `BiharmonicInpainting`)."""
+
 
 @dataclass
 class VolumeAveragingConfig:
@@ -36,7 +40,9 @@ class VolumeAveragingConfig:
                 "pore pixels inform the pore concentration); 'image_porosity': all "
                 "pixels, weighted by the image porosity (pixels with porosity 0 do not "
                 "contribute: those below [image_porosity] cutoff and the band at label "
-                "boundaries); 'none': all pixels, equally weighted (plain average)."
+                "boundaries); 'none': all pixels, equally weighted (plain average). "
+                "After an inpainting step use 'none': the porosity weights read only "
+                "the pores, so the filled pixels would not inform the average."
             ),
             "options": list(get_args(RestorationWeight)),
         },
@@ -186,7 +192,66 @@ class TVDConfig:
         return self
 
 
-RESTORATION_METHODS = ("resize", "volume_average", "tvd")
+@dataclass
+class InpaintingConfig:
+    """Inpainting: every pixel outside the boolean porosity is filled from the pores
+    around it; the pores keep the measured signal."""
+
+    fill: InpaintingFill = field(
+        default="harmonic",
+        metadata={
+            "name": "Fill",
+            "help": (
+                "How the pixels outside the boolean porosity are filled from the pores "
+                "around them. 'harmonic': each filled pixel is the mean of its four "
+                "neighbors; the smoothest fill, no values beyond those around; memory "
+                "about 0.4 GB per million pixels of the largest connected region to "
+                "fill. 'telea': fast marching from the edge inward; fast, little "
+                "memory. 'navier_stokes': carries the level lines of the signal into "
+                "the region. 'biharmonic': smoother, but can overshoot; slow."
+            ),
+            "options": list(get_args(InpaintingFill)),
+        },
+    )
+    radius: int = field(
+        default=3,
+        metadata={
+            "name": "Radius",
+            "help": (
+                "Neighborhood of a filled pixel, in pixels ('telea', 'navier_stokes')."
+            ),
+            "depends_on": {"field": "fill", "value": ["telea", "navier_stokes"]},
+        },
+    )
+    cache_factorization: bool = field(
+        default=False,
+        metadata={
+            "name": "Cache factorization",
+            "help": (
+                "Keep the factorization of the harmonic fill in memory for the whole "
+                "run: faster per image (pt, 25 million filled pixels: 2 s instead of "
+                "41 s), but it holds about 0.3 GB of RAM per million filled pixels "
+                "until the run ends. Off: it is computed for each image and freed "
+                "after it."
+            ),
+            "depends_on": {"field": "fill", "value": "harmonic"},
+        },
+    )
+
+    def load(self, sec: dict) -> "InpaintingConfig":
+        self.fill = load_choice(sec, "fill", self.fill, InpaintingFill, "inpainting")
+        self.radius = _get_key(sec, "radius", self.radius, required=False, type_=int)
+        self.cache_factorization = _get_key(
+            sec,
+            "cache_factorization",
+            self.cache_factorization,
+            required=False,
+            type_=bool,
+        )
+        return self
+
+
+RESTORATION_METHODS = ("resize", "volume_average", "tvd", "inpainting")
 """Methods of a restoration step."""
 
 
@@ -209,14 +274,16 @@ class RestorationStepConfig:
         },
     )
     """Whether the step is applied (the checkbox of the step in the GUI)."""
-    method: Literal["resize", "volume_average", "tvd"] = field(
+    method: Literal["resize", "volume_average", "tvd", "inpainting"] = field(
         default="volume_average",
         metadata={
             "name": "Method",
             "help": (
                 "'resize' (change the resolution by area averaging), "
-                "'volume_average' (average over a representative elementary volume) "
-                "or 'tvd' (total variation denoising)."
+                "'volume_average' (average over a representative elementary volume), "
+                "'tvd' (total variation denoising) or 'inpainting' (fill every pixel "
+                "outside the boolean porosity of Setup > Image porosity from the pores "
+                "around them; the pores keep the measured signal)."
             ),
             "options": list(RESTORATION_METHODS),
         },
@@ -244,6 +311,14 @@ class RestorationStepConfig:
             "name": "Options",
             "toml_key": "options",
             "depends_on": {"field": "method", "value": "tvd"},
+        },
+    )
+    inpainting_options: InpaintingConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Options",
+            "toml_key": "options",
+            "depends_on": {"field": "method", "value": "inpainting"},
         },
     )
 
@@ -295,8 +370,10 @@ class RestorationStepConfig:
             )
         elif method == "volume_average":
             self.volume_averaging_options = VolumeAveragingConfig().load(options)
-        else:
+        elif method == "tvd":
             self.tvd_options = TVDConfig().load(options)
+        else:
+            self.inpainting_options = InpaintingConfig().load(options)
         return self
 
 
