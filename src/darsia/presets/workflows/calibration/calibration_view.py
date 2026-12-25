@@ -132,7 +132,7 @@ class MassSeries:
     """Integrated mass over time per region: lines and points per component.
 
     Components: total (detected for a tracer), gas, aqueous (gas phase only), and the
-    injected mass from the protocol (line only).
+    injected mass from the protocol (line only, with an injection protocol).
 
     Parameters
     ----------
@@ -150,6 +150,7 @@ class MassSeries:
     def __init__(self, ax, state: "CalibrationState", has_gas: bool, units) -> None:
         self.state = state
         self.has_gas = has_gas
+        self.has_injection = state.experiment.injection_protocol is not None
         self.lines: dict[str, dict] = {}
         """Line per region and component."""
         self.points: dict[str, dict] = {}
@@ -178,7 +179,7 @@ class MassSeries:
             roi_label = roi if roi else "entire_frame"
             times, series = self._data(roi, units)
             self.lines[roi] = {}
-            for component in components + ["injected"]:
+            for component in components + (["injected"] if self.has_injection else []):
                 style = dict(line_styles[component])
                 style["label"] = f"{style['label']} ({roi_label})"
                 [self.lines[roi][component]] = ax.plot(
@@ -195,10 +196,9 @@ class MassSeries:
         """Times and values of all components of a region in display units."""
         state = self.state
         mass_unit, convert_quantity, _, time_unit = units
-        series = {
-            "total": state.integrated_mass[roi],
-            "injected": state.expected_mass[roi],
-        }
+        series = {"total": state.integrated_mass[roi]}
+        if self.has_injection:
+            series["injected"] = state.expected_mass[roi]
         if self.has_gas:
             series["gas"] = state.integrated_mass_g[roi]
             series["aqueous"] = state.integrated_mass_aq[roi]
@@ -796,20 +796,21 @@ class CalibrationView:
 
         The quantity compared with the injection protocol is the mass (CO2), or the
         volume (tracer; the mass series then hold volumes in m3). Units are fixed, or
-        chosen to keep the displayed numbers readable.
+        chosen to keep the displayed numbers readable: for the injected maximum, or the
+        detected one if nothing is injected (no injection protocol).
 
         """
         analysis, state = self.analysis, self.state
-        max_expected = state.max_expected_mass()
+        max_amount = state.max_expected_mass() or state.max_detected_mass()
         if analysis.has_gas:
             unit = analysis.mass_unit
             if unit == "auto":
-                unit = choose_mass_unit(max_expected)
+                unit = choose_mass_unit(max_amount)
             convert_quantity, quantity_label = convert_mass, mass_label
         else:
             unit = analysis.volume_unit
             if unit == "auto":
-                unit = choose_volume_unit(max_expected)
+                unit = choose_volume_unit(max_amount)
             convert_quantity, quantity_label = convert_volume, volume_label
         time_unit = analysis.time_unit
         if time_unit == "auto":
