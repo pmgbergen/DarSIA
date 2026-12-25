@@ -7,8 +7,8 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[rig]`: geometry metadata (`dim`, `width`, `height`, optional `path`).
 - `[corrections]`: type/resize/drift/curvature/color/relative_color/illumination settings
   (illumination: see "Illumination corrections").
-- `[restoration]`: restoration steps (resize, inpainting, denoising: volume averaging or
-  TVD) in free order.
+- `[restoration]`: restoration steps (resize, inpainting, denoising: volume averaging,
+  TVD or median) in free order.
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
 - `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
@@ -140,8 +140,9 @@ side = true
   - restoration: the `denoising` step with `denoiser = "volume_average"`, option
     `weight = "none" | "image_porosity" | "boolean_porosity"` (default
     `"boolean_porosity"`), with `denoiser = "tvd"`, option `weight = "image_porosity"`
-    / `"boolean_porosity"`; an `inpainting` step fills the pixels outside the boolean
-    porosity;
+    / `"boolean_porosity"`, with `denoiser = "median"`, option
+    `weight = "none" | "boolean_porosity"` (default `"boolean_porosity"`); an
+    `inpainting` step fills the pixels outside the boolean porosity;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
     pixels of the ROIs): calibrate on the boolean porosity only;
   - `[corrections.illumination] mask = "none" | "boolean_porosity"` (default
@@ -337,6 +338,19 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
     - `"tvd"`: total variation denoising; options `method`, `weight` (the TV weight: a
       number, `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`,
       `omega`, `regularization`.
+    - `"median"`: the median over a square REV window (`darsia.Median`); options
+      `rev_size` in meters (default 0.005), `weight` (the pixels that enter the
+      median: `"boolean_porosity"`, default, so grains do not shift it; `"none"`: all
+      pixels, the plain median, which gives a grain value where grains fill half of
+      the window; use `"none"` after an `inpainting` step) and `bits` (8, default, 10
+      or 12: the signal is rounded to `2**bits` steps of its range before the median;
+      fewer steps are faster where the median lies high in the range, in a plume about
+      five times at 8 against 12 bit, on background about the same). Robust against
+      grains and outliers and keeps fronts, but does not keep the mean exactly. The REV
+      doubles where it holds no pixel of the weight, as for the volume average. Much
+      slower than the volume average, since the time grows with the window: on pt
+      (35 Mpx, the stored image porosity) about 3 minutes per photo, mostly in the
+      grown windows.
   - `"inpainting"`: fills every pixel outside the boolean porosity from the pores
     around them; the pores keep the measured signal bit for bit. Options `fill`
     (`"harmonic"`, default: the Laplace equation, each filled pixel the mean of its

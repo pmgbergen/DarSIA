@@ -248,8 +248,69 @@ class InpaintingConfig:
         return self
 
 
-Denoiser = Literal["volume_average", "tvd"]
-"""Denoisers of a denoising step (`darsia.VolumeAveraging`, `darsia.TVD`)."""
+MedianWeight = Literal["none", "boolean_porosity"]
+"""Pixels that enter the median: all, or those of the boolean porosity (the median takes
+a boolean weight only)."""
+
+MedianBits = Literal[8, 10, 12]
+"""Resolutions of the median (`darsia.restoration.median.BITS`)."""
+
+
+@dataclass
+class MedianConfig:
+    """The median over a REV (`darsia.Median`)."""
+
+    rev_size: float = field(
+        default=0.005,
+        metadata={
+            "name": "REV size",
+            "help": (
+                "Size of the representative elementary volume (REV) in meters: the "
+                "median is taken over a square window of this size. Where the window "
+                "holds no pixel of the weight, it doubles, at most 4 times."
+            ),
+        },
+    )
+    weight: MedianWeight = field(
+        default="boolean_porosity",
+        metadata={
+            "name": "Weight",
+            "help": (
+                "Pixels that enter the median: 'boolean_porosity': the pixels of the "
+                "boolean porosity of Setup > Image porosity, so grains do not shift it; "
+                "'none': all pixels (plain median; where grains fill half of the window "
+                "or more, it gives a grain value). After an inpainting step use 'none'."
+            ),
+            "options": list(get_args(MedianWeight)),
+        },
+    )
+    bits: int = field(
+        default=8,
+        metadata={
+            "name": "Bits",
+            "help": (
+                "Steps the signal is rounded to before the median, 2**bits over its "
+                "range: 8 (256 steps), 10 or 12 (finer). Fewer steps are faster where "
+                "the median lies high in the range (in a plume, 8 bit is about five "
+                "times as fast as 12 bit); on background about the same. On the pt "
+                "tracer, 8 and 12 bit gave the same mass (to 1e-5)."
+            ),
+            "options": list(get_args(MedianBits)),
+        },
+    )
+
+    def load(self, sec: dict) -> "MedianConfig":
+        self.rev_size = _get_key(
+            sec, "rev_size", self.rev_size, required=False, type_=float
+        )
+        self.weight = load_choice(sec, "weight", self.weight, MedianWeight, "median")
+        self.bits = load_choice(sec, "bits", self.bits, MedianBits, "median")
+        return self
+
+
+Denoiser = Literal["volume_average", "tvd", "median"]
+"""Denoisers of a denoising step (`darsia.VolumeAveraging`, `darsia.TVD`,
+`darsia.Median`)."""
 
 
 @dataclass
@@ -265,7 +326,10 @@ class DenoisingConfig:
                 "How the signal is smoothed, on every pixel. 'volume_average': the "
                 "mean over a representative elementary volume (REV) around the pixel, "
                 "weighted; 'tvd': total variation denoising, removes noise and keeps "
-                "sharp fronts."
+                "sharp fronts; 'median': the median over the REV, of the pores by "
+                "default; robust against grains and outliers, keeps fronts, but much "
+                "slower than the average (pt, 35 Mpx photos: about 3 minutes per photo "
+                "where many windows hold no pore and grow)."
             ),
             "options": list(get_args(Denoiser)),
         },
@@ -286,6 +350,14 @@ class DenoisingConfig:
             "depends_on": {"field": "denoiser", "value": "tvd"},
         },
     )
+    median: MedianConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Median",
+            "in_parent_table": True,
+            "depends_on": {"field": "denoiser", "value": "median"},
+        },
+    )
 
     def load(self, sec: dict) -> "DenoisingConfig":
         self.denoiser = load_choice(
@@ -295,6 +367,8 @@ class DenoisingConfig:
         options = {key: value for key, value in sec.items() if key != "denoiser"}
         if self.denoiser == "volume_average":
             self.volume_average = VolumeAveragingConfig().load(options)
+        elif self.denoiser == "median":
+            self.median = MedianConfig().load(options)
         else:
             self.tvd = TVDConfig().load(options)
         return self
@@ -332,7 +406,8 @@ class RestorationStepConfig:
                 "work on the new grid), 'inpainting' (fill every pixel outside the "
                 "boolean porosity of Setup > Image porosity from the pores around "
                 "them; the pores keep the measured signal) or 'denoising' (smooth the "
-                "signal on every pixel: volume average or total variation denoising)."
+                "signal on every pixel: volume average, total variation denoising or "
+                "median)."
             ),
             "options": list(RESTORATION_METHODS),
         },

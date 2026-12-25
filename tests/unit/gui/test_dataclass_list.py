@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QLineEdit, Q
 from darsia.gui.ui.schema.dataclass_introspection import get_section_fields
 from darsia.gui.ui.settings import SettingsFactory, unwrap_composite_widget
 from darsia.presets.workflows.config.restoration import (
+    MedianConfig,
     RestorationConfig,
     TVDConfig,
     VolumeAveragingConfig,
@@ -277,6 +278,58 @@ def test_values_typed_in_a_session_survive_flipping_the_denoiser(qapp):
 
     assert average.currentText() == "image_porosity" and tvd.text() == "0.5"
     assert _saved(factory, window)["steps"][0]["options"]["weight"] == "image_porosity"
+
+
+def test_a_median_step_saves_its_own_options(qapp):
+    """The median shares `weight` and `rev_size` with the volume average; its `bits` is
+    a dropdown, saved as a number."""
+    factory, window, result, _ = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "denoising",
+                        "options": {"denoiser": "median", "weight": "none", "bits": 12},
+                    }
+                ]
+            }
+        }
+    )
+    (entry,) = result["entries"]
+    bits = _group_control(entry, "entry.options.median", "entry.options.bits")
+    assert isinstance(bits, QComboBox) and bits.currentText() == "12"
+
+    bits.setCurrentText("10")
+    options = _saved(factory, window)["steps"][0]["options"]
+
+    assert options["denoiser"] == "median" and options["weight"] == "none"
+    assert options["bits"] == 10
+    assert set(options) <= {"denoiser", "rev_size", "weight", "bits"}
+
+
+def test_a_denoiser_switched_to_the_median_starts_from_its_defaults(qapp):
+    factory, window, result, _ = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "denoising",
+                        "options": {"weight": "none", "rev_size": 0.01},
+                    }
+                ]
+            }
+        }
+    )
+    (entry,) = result["entries"]
+    _control(entry, "entry.options.denoiser").setCurrentText("median")
+
+    options = _saved(factory, window)["steps"][0]["options"]
+
+    defaults = MedianConfig()
+    assert options["denoiser"] == "median"
+    assert options.get("weight", defaults.weight) == defaults.weight
+    assert options.get("rev_size", defaults.rev_size) == defaults.rev_size
+    assert options.get("bits", defaults.bits) == defaults.bits
 
 
 def test_single_method_form_without_method_has_no_steps(qapp):

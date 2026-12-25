@@ -192,14 +192,28 @@ weight (see the workflows configuration reference for its options):
 method = "denoising"
 options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
 ```
+`median` takes the median over a REV of `rev_size` meters (default 0.005), of the
+pixels its `weight` selects: `boolean_porosity` (default; the pixels of the boolean
+porosity, so grains do not shift it) or `none` (all pixels; a plain median gives a grain
+value where grains fill half of the window). It is robust against grains and outliers
+and keeps fronts, but does not keep the mean exactly, and it is much slower than the
+volume average (on pt photos, 35 Mpx, about 3 minutes per photo where many windows hold
+no pore and grow). `bits` (8, default, 10 or 12) is the number of steps the signal is
+rounded to before the median, `2**bits` over its range; fewer steps are faster where
+the median lies high in the range (in a plume about five times at 8 against 12 bit):
+```toml
+[[restoration.steps]]
+method = "denoising"
+options = { denoiser = "median", rev_size = 0.005, bits = 8 }
+```
 A denoising step changes every pixel; to change only the pixels outside the boolean
 porosity, use an `inpainting` step.
 
 The options of a step's method and denoiser share one table, so a file holds the options
 of the chosen ones only. In the GUI, a method or denoiser that was not chosen in the file
 shows its defaults, not the stored values of the same name (the volume average's
-`weight` is not a TV weight); values you type are kept while you switch back and forth,
-and a save writes those of the chosen one.
+`weight` is not a TV weight, nor the median's); values you type are kept while you
+switch back and forth, and a save writes those of the chosen one.
 
 `inpainting` fills every pixel outside the boolean porosity (grains, pixels of uncertain
 color and the band at label boundaries) from the pores around them; the pores keep the
