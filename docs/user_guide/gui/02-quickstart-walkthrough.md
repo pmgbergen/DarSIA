@@ -47,6 +47,7 @@ use_cache = false
 [protocols]
 imaging_mode = "exif"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
+experiment_start = "injection start"  # or "first image", "baseline", "image", "date"
 pressure_temperature_mode = "constant"  # or "Load from CSV" with pressure_temperature = "<file>.csv"
 pressure_bar = 1.013
 temperature_celsius = 20.0
@@ -56,6 +57,9 @@ temperature_celsius = 20.0
 ```
 
 ![Setup → Protocols surfaces the Data section: folders, format, baseline image, results folder](images/placeholder.png)
+
+After changing `experiment_start` once the protocols exist, select Preprocessing →
+*Start of the experiment* to store the start again; it overwrites no protocol file.
 
 Other Setup steps not screenshotted here but present in `sample_config.toml`:
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import datetime, timedelta
@@ -13,11 +14,16 @@ from natsort import natsorted, ns
 
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
+from darsia.presets.workflows.config.protocols import _parse_experiment_start_date
 from darsia.presets.workflows.config.sections import (
     list_required_sections,
     required_sections,
 )
-from darsia.presets.workflows.results_folder import PRESSURE_TEMPERATURE, protocol_csv
+from darsia.presets.workflows.results_folder import (
+    PRESSURE_TEMPERATURE,
+    experiment_json,
+    protocol_csv,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -310,19 +316,192 @@ def _write_empty_injection_template(path: Path) -> None:
     _write_csv(df, path)
 
 
+def _injection_start(config: FluidFlowerConfig) -> datetime:
+    """The earliest start of the injection protocol (`darsia.InjectionProtocol.start`).
+
+    Raises
+    ------
+    ValueError
+        If no injection protocol is configured, or it has no injections.
+    """
+    injection = config.protocols.injection
+    path = _protocol_path(injection, "injection")
+    other_rule = "or choose another rule in [protocols].experiment_start"
+    if path is None or not path.exists():
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but no "
+            "injection protocol is configured or found ([protocols].injection): "
+            f"configure one, {other_rule}."
+        )
+    start = darsia.InjectionProtocol(injection).start
+    if start is None:
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but the "
+            f"injection protocol {path} has no injections: fill it in, {other_rule}."
+        )
+    return start
+
+
+def _imaging_protocols(config: FluidFlowerConfig) -> list[darsia.ImagingProtocol]:
+    """The imaging protocols of all folders.
+
+    Raises
+    ------
+    FileNotFoundError
+        If an imaging protocol does not exist yet.
+    """
+    values = list((config.protocols.imaging or {}).values())
+    files = [_protocol_path(value, "imaging") for value in values]
+    missing = [str(file) for file in files if file is not None and not file.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "The start of the experiment is read from the imaging protocols, but "
+            f"they do not exist yet ({', '.join(missing)}): run the protocol setup "
+            "(user_interface_preprocessing --protocol)."
+        )
+    return [darsia.ImagingProtocol(value) for value in values]
+
+
+def _date_in_imaging_protocols(
+    protocols: list[darsia.ImagingProtocol], image: Path, key: str
+) -> datetime:
+    """Date of an image in the first imaging protocol that lists it.
+
+    Raises
+    ------
+    ValueError
+        If no imaging protocol lists the image.
+    """
+    for protocol in protocols:
+        try:
+            return pd.Timestamp(protocol.get_datetime(Path(image))).to_pydatetime()
+        except ValueError:
+            continue
+    raise ValueError(
+        f"The start of the experiment is the date of {key} {image}, but no imaging "
+        "protocol lists it."
+    )
+
+
+def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
+    """Start of the experiment by the rule [protocols].experiment_start, and the rule.
+
+    The rules are: the earliest start of the injection protocol ("injection start");
+    the earliest date in the imaging protocols ("first image"); the date of the
+    baseline or of [protocols].experiment_start_image in the imaging protocols
+    ("baseline", "image"); [protocols].experiment_start_date ("date"). Dates of
+    images come from the imaging protocols, which the protocol setup writes.
+
+    Raises
+    ------
+    ValueError
+        If the rule finds no start.
+    FileNotFoundError
+        If the rule reads imaging protocols that do not exist yet.
+    """
+    rule = config.protocols.experiment_start
+    if rule == "injection start":
+        return _injection_start(config), rule
+    if rule == "date":
+        date = config.protocols.experiment_start_date
+        return _parse_experiment_start_date(date), rule
+    protocols = _imaging_protocols(config)
+    if rule == "first image":
+        starts = [start for start in (p.start for p in protocols) if start is not None]
+        if not starts:
+            raise ValueError(
+                "The start of the experiment is the first image, but the imaging "
+                "protocols list no images."
+            )
+        return min(starts), rule
+    if rule == "baseline":
+        baseline = config.data.baseline
+        return _date_in_imaging_protocols(protocols, baseline, "the baseline"), rule
+    if rule == "image":
+        image = config.protocols.experiment_start_image
+        return _date_in_imaging_protocols(protocols, image, "the image"), rule
+    raise ValueError(f"Unknown rule for the start of the experiment: {rule!r}.")
+
+
+def _store_experiment_start(
+    config: FluidFlowerConfig, start: datetime, defined_by: str
+) -> None:
+    """Store the start of the experiment (`experiment_json`), from which relative
+    times count. Always rewritten, like the stored protocols."""
+    path = experiment_json(config.data.results)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"start": start.isoformat(), "defined_by": defined_by}, indent=2),
+        encoding="utf-8",
+    )
+    logger.info(
+        "Start of the experiment: %s (%s); relative times count from it. Saved to %s",
+        start,
+        defined_by,
+        path,
+    )
+
+
+@required_sections("data", "protocols")
+def setup_experiment_start(path: Path | list[Path]) -> datetime:
+    """Store the start of the experiment.
+
+    The start follows the rule [protocols].experiment_start, worked out from the
+    protocols that the protocol setup generated or the user gave, and is stored in
+    `experiment_json`; relative times count from it. The step only reads the
+    protocol files and rewrites a product of the setup, so it needs no --force.
+    `setup_imaging_protocol` runs it at its end; it also runs on its own
+    (user_interface_preprocessing --experiment-start).
+
+    Parameters
+    ----------
+    path : Path | list[Path]
+        Path(s) to the config file(s).
+
+    Returns
+    -------
+    datetime
+        The start of the experiment.
+
+    Raises
+    ------
+    ValueError
+        If the rule finds no start.
+    FileNotFoundError
+        If the rule reads imaging protocols that do not exist yet.
+    """
+    logger.info("\033[92mStoring the start of the experiment...\033[0m")
+
+    config = FluidFlowerConfig(path, require_data=False, require_results=False)
+    config.check(*list_required_sections(setup_experiment_start))
+    assert config.data is not None
+    assert config.protocols is not None
+
+    start, defined_by = _experiment_start(config)
+    _store_experiment_start(config, start, defined_by)
+    return start
+
+
 def _store_pressure_temperature_protocol(
     config: FluidFlowerConfig, start: datetime
 ) -> None:
     """Store the pressure-temperature protocol the analyses use (`protocol_csv`).
 
     In mode 'constant' it is a single row of the values in [protocols], dated at the
-    start of the images; in mode 'Load from CSV' the checked content of the user's
-    file. Always rewritten: the stored protocol is a product of the setup, not input.
+    start of the experiment; in mode 'Load from CSV' the checked content of the
+    user's file. Always rewritten: the stored protocol is a product of the setup, not
+    input.
+
+    Raises
+    ------
+    ValueError
+        If the mode is unknown.
     """
     assert config.data is not None
     assert config.protocols is not None
     protocols = config.protocols
-    if protocols.pressure_temperature_mode == "constant":
+    mode = protocols.pressure_temperature_mode
+    if mode == "constant":
         df = pd.DataFrame(
             {
                 "datetime": [start],
@@ -334,9 +513,11 @@ def _store_pressure_temperature_protocol(
                 ],
             }
         )
-    else:
+    elif mode == "Load from CSV":
         assert protocols.pressure_temperature is not None
         df = darsia.PressureTemperatureProtocol(protocols.pressure_temperature).df
+    else:
+        raise ValueError(f"Unknown pressure-temperature mode: {mode!r}.")
     path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
     _write_csv(df, path)
     logger.info("Saved pressure-temperature protocol to %s", path)
@@ -349,12 +530,15 @@ def setup_imaging_protocol(
     force: bool = False,
     show: bool = False,
 ) -> None:
-    """Generate imaging and injection protocol CSV templates, and store the
-    pressure-temperature protocol the analyses use.
+    """Generate imaging and injection protocol CSV templates, and store the start of
+    the experiment and the pressure-temperature protocol the analyses use.
 
-    The pressure-temperature protocol is stored in `<results>/setup/protocols`
-    (`protocol_csv`), from the values in [protocols] (mode 'constant') or from the
-    user's file (mode 'Load from CSV'), which is input only.
+    Both are stored in `<results>/setup/protocols`. The start is stored by
+    `setup_experiment_start`, which also runs on its own
+    (user_interface_preprocessing --experiment-start) to store it again without
+    regenerating the templates. The pressure-temperature protocol (`protocol_csv`)
+    comes from the values in [protocols] (mode 'constant') or from the user's file
+    (mode 'Load from CSV'), which is input only.
     """
     logger.info("\033[92mSetting up protocol CSV templates...\033[0m")
     del show
@@ -479,4 +663,5 @@ def setup_imaging_protocol(
             logger.info(
                 "Saved empty injection protocol CSV template to %s", injection_path
             )
-    _store_pressure_temperature_protocol(config, overall_start)
+    start = setup_experiment_start(path)
+    _store_pressure_temperature_protocol(config, start)

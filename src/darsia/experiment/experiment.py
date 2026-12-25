@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from abc import ABC, abstractmethod
 from bisect import bisect_left
 from datetime import datetime, timedelta
@@ -11,7 +13,13 @@ from typing import Optional
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.time_data import TimeWindow
-from darsia.presets.workflows.results_folder import PRESSURE_TEMPERATURE, protocol_csv
+from darsia.presets.workflows.results_folder import (
+    PRESSURE_TEMPERATURE,
+    experiment_json,
+    protocol_csv,
+)
+
+logger = logging.getLogger(__name__)
 
 
 # TODO rm.
@@ -40,12 +48,33 @@ class Experiment(ABC):
 
 
 class ProtocolledExperiment:
-    """An experiment described by its imaging, injection and PT protocol files."""
+    """An experiment described by its start and its imaging, injection and PT
+    protocol files.
+
+    Relative times count from the start: the selection of images by time
+    (`[[data_interval]]`) and the time of the images read.
+
+    Parameters
+    ----------
+    data : list[Path]
+        Pool of data paths.
+    imaging_protocol : Path | tuple[Path, str] | dict
+        Imaging protocol, or one per folder.
+    start : datetime
+        Start of the experiment, as stored by the protocol setup (`experiment_json`).
+    injection_protocol : Path | tuple[Path, str], optional
+        Injection protocol.
+    pressure_temperature_protocol : Path | tuple[Path, str], optional
+        Pressure-temperature protocol as stored by the protocol setup.
+    blacklist_protocol : Path | tuple[Path, str] | dict, optional
+        Images to leave out, or one list per folder.
+    """
 
     def __init__(
         self,
         data: list[Path],
         imaging_protocol: Path | tuple[Path, str] | dict[Path, Path | tuple[Path, str]],
+        start: datetime,
         injection_protocol: Optional[Path | tuple[Path, str]] = None,
         pressure_temperature_protocol: Optional[Path | tuple[Path, str]] = None,
         blacklist_protocol: Optional[
@@ -90,9 +119,8 @@ class ProtocolledExperiment:
         )
         """Pressure and temperature protocol."""
 
-        # Reference date
-        self.experiment_start = self.injection_protocol.df["start"].min()
-        """Start of the experiment."""
+        self.experiment_start = start
+        """Start of the experiment; relative times count from it."""
         self._path_protocol_cache: dict[Path, darsia.ImagingProtocol] = {}
         self._parent_protocol_cache: dict[Path, darsia.ImagingProtocol] = {}
         self._available_timeline_cache: dict[
@@ -117,17 +145,25 @@ class ProtocolledExperiment:
             raise ValueError(
                 "Multiple [data].folders require [protocols].imaging to be a per-folder table."
             )
-        # The pressure-temperature protocol as stored by the protocol setup, not the
-        # inputs in [protocols]
+        # The start and the pressure-temperature protocol as stored by the protocol
+        # setup, not the inputs in [protocols]
+        start_file = experiment_json(config.data.results)
         pressure_temperature = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
-        if not pressure_temperature.exists():
-            raise FileNotFoundError(
-                f"No pressure-temperature protocol at {pressure_temperature}: run the "
-                "protocol setup (user_interface_preprocessing --protocol)."
-            )
+        for stored in (start_file, pressure_temperature):
+            if not stored.exists():
+                raise FileNotFoundError(
+                    f"No {stored.name} at {stored.parent}: run the protocol setup "
+                    "(user_interface_preprocessing --protocol)."
+                )
+        stored_start = json.loads(start_file.read_text(encoding="utf-8"))
+        start = datetime.fromisoformat(stored_start["start"])
+        logger.info(
+            "Start of the experiment: %s (%s).", start, stored_start["defined_by"]
+        )
         return cls(
             data=config.data.data,
             imaging_protocol=config.protocols.imaging,
+            start=start,
             injection_protocol=config.protocols.injection,
             pressure_temperature_protocol=pressure_temperature,
             blacklist_protocol=config.protocols.blacklist,

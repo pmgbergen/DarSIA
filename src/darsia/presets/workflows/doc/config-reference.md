@@ -12,7 +12,7 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
 - `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
-- `[protocols]`: imaging, injection, blacklist, pressure_temperature inputs and imaging setup mode.
+- `[protocols]`: imaging, injection, blacklist, pressure_temperature inputs, imaging setup mode, and the rule for the start of the experiment.
 - `[color]`: centralized color embedding registry (`[color.path.*]`, `[color.range.*]`, `[color.channel.*]`).
 - `[calibration]`: calibration entrypoints (`[calibration.color]`, `[calibration.mass]`).
 - `[analysis]`: analysis data and feature-specific subsections.
@@ -54,6 +54,28 @@ folders = ["/data/run_a", "/data/run_b"]
 "/data/run_a" = "/protocols/imaging_a.csv"
 "/data/run_b" = ["/protocols/imaging_b.xlsx", "Sheet1"]
 ```
+
+### Start of the experiment
+Relative times count from the start of the experiment. Optional keys under
+`[protocols]` choose what defines it:
+
+```toml
+[protocols]
+experiment_start = "injection start" # default
+# experiment_start = "first image"   # earliest image in the imaging protocols
+# experiment_start = "baseline"      # date of [data].baseline in the imaging protocols
+# experiment_start = "image"         # with experiment_start_image = "<image>"
+# experiment_start = "date"          # with experiment_start_date = "2026-01-01 12:00:00"
+```
+
+The dates of images come from the imaging protocols; `experiment_start_date` has no
+time zone. The protocol setup stores the start and its rule in
+`<results>/setup/protocols/experiment.json`, and stops if the rule finds no start.
+Once the protocol setup has run, `user_interface_preprocessing --experiment-start`
+stores the start again after changing the rule or its inputs, without regenerating
+the protocols.
+`start_reference` is not the start of the experiment: it anchors the timestamps of
+interval-mode imaging.
 
 ## Utils section
 Optional keys for utility workflows:

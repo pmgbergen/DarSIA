@@ -1,8 +1,8 @@
 """Protocol configuration for the setup.
 
 DarSIA reads three protocols — imaging, injection and pressure/temperature — and
-each one owns its own fields, defaults and parsing here. :class:`ProtocolsConfig`
-gathers all three.
+the rule for the start of the experiment; each one owns its own fields, defaults and
+parsing here. :class:`ProtocolsConfig` gathers all four.
 
 They are *mixed in* rather than nested, which keeps the TOML flat under a single
 ``[protocols]`` table. Nesting would collide with ``[protocols.imaging]``, which is
@@ -14,6 +14,7 @@ layout.
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from .utils import _get_section_from_toml, _normalize_mode
@@ -22,6 +23,13 @@ logger = logging.getLogger(__name__)
 
 _SUPPORTED_IMAGING_MODES = {"exif", "ctime", "interval", "Load from CSV"}
 _SUPPORTED_START_REFERENCES = {"first_image", "baseline", "fixed", "image"}
+_SUPPORTED_EXPERIMENT_STARTS = {
+    "injection start",
+    "first image",
+    "baseline",
+    "image",
+    "date",
+}
 _SUPPORTED_PRESSURE_TEMPERATURE_MODES = {"constant", "Load from CSV"}
 _SUPPORTED_INJECTION_MODES = {"constant", "Load from CSV"}
 _SUPPORTED_INJECTION_RATE_UNITS = {
@@ -54,8 +62,10 @@ def _parse_protocol_value(
 class ImagingProtocolConfig:
     """Which image was taken when: the imaging protocol and how to build it.
 
-    Also owns the start reference, since that is a statement about the imaging
-    timeline — the injection and pressure/temperature templates are anchored to it.
+    Also owns the imaging anchor (`start_reference`), since that is a statement about
+    the imaging timeline: interval-mode timestamps are anchored to it. The start of
+    the experiment is chosen separately
+    (:class:`ExperimentStartConfig`).
     """
 
     imaging: dict[Path, Path | tuple[Path, str]] | None = field(
@@ -130,40 +140,41 @@ class ImagingProtocolConfig:
     start_reference: str = field(
         default="first_image",
         metadata={
-            "name": "Start reference",
+            "name": "Imaging anchor",
             "help": (
-                "What counts as time zero when anchoring interval-mode imaging "
-                "and the injection/pressure-temperature templates: the first "
+                "What anchors the timestamps of interval-mode imaging: the first "
                 "image in each folder, the configured baseline image, a fixed "
-                "datetime, or a specific reference image."
+                "datetime, or a specific reference image. Not the start of the "
+                "experiment (time zero), which has its own setting."
             ),
             "options": ["first_image", "baseline", "fixed", "image"],
             "group": "Image registry",
         },
     )
-    """What counts as time zero: 'first_image', 'baseline', 'fixed', or 'image'."""
+    """What anchors interval-mode imaging: 'first_image', 'baseline', 'fixed', or
+    'image'."""
     start_reference_fixed: str | None = field(
         default=None,
         metadata={
-            "name": "Fixed start time",
-            "help": "ISO-8601 datetime to use as time zero (start_reference='fixed').",
+            "name": "Fixed anchor time",
+            "help": "ISO-8601 datetime to use as the anchor (start_reference='fixed').",
             "placeholder": "e.g., 2023-10-31 11:08:28",
             "depends_on": {"field": "start_reference", "value": "fixed"},
             "group": "Image registry",
         },
     )
-    """ISO-8601 datetime string used as time zero when start_reference='fixed'."""
+    """ISO-8601 datetime string used as the anchor when start_reference='fixed'."""
     start_reference_image: Path | None = field(
         default=None,
         metadata={
-            "name": "Reference image",
-            "help": "Image file to use as time zero (start_reference='image').",
+            "name": "Anchor image",
+            "help": "Image file to use as the anchor (start_reference='image').",
             "widget": "file",
             "depends_on": {"field": "start_reference", "value": "image"},
             "group": "Image registry",
         },
     )
-    """Reference image used as time zero when start_reference='image'."""
+    """Reference image used as the anchor when start_reference='image'."""
 
     def load_imaging(self, sec: dict) -> None:
         """Read the imaging keys from a flat [protocols] section."""
@@ -364,6 +375,118 @@ class InjectionProtocolConfig:
         )
 
 
+def _parse_experiment_start_date(value: str | None) -> datetime:
+    """The date of [protocols].experiment_start_date, without a time zone.
+
+    Raises
+    ------
+    ValueError
+        If the date is missing, cannot be read, or has a time zone (the dates of
+        images have none).
+    """
+    example = "e.g. '2026-01-01 12:00:00'"
+    if value is None:
+        raise ValueError(
+            "[protocols].experiment_start = 'date' requires "
+            f"[protocols].experiment_start_date, {example}."
+        )
+    try:
+        date = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(
+            f"[protocols].experiment_start_date {value!r} is not a date: use {example}."
+        ) from error
+    if date.tzinfo is not None:
+        raise ValueError(
+            f"[protocols].experiment_start_date {value!r} has a time zone: give the "
+            f"local date without one, like the dates of the images, {example}."
+        )
+    return date
+
+
+@dataclass
+class ExperimentStartConfig:
+    """When time zero is: the start of the experiment, from which relative times
+    count. The protocol setup stores it in `<results>/setup/protocols/experiment.json`.
+    """
+
+    experiment_start: str = field(
+        default="injection start",
+        metadata={
+            "name": "Time zero",
+            "help": (
+                "What defines the start of the experiment, from which relative times "
+                "count ([[data_interval]] and the time of the results): the earliest "
+                "start in the injection protocol, the first image in the imaging "
+                "protocols, the baseline image or a chosen image (their dates in the "
+                "imaging protocols), or a date given here. The protocol setup stores "
+                "it in <results>/setup/protocols/experiment.json; after changing "
+                "this, store it again (Preprocessing → Start of the experiment, or the "
+                "wizard's last step)."
+            ),
+            "options": ["injection start", "first image", "baseline", "image", "date"],
+            "group": "Experiment start",
+        },
+    )
+    """Rule for the start of the experiment: 'injection start', 'first image',
+    'baseline', 'image' or 'date'."""
+    experiment_start_image: Path | None = field(
+        default=None,
+        metadata={
+            "name": "Image at time zero",
+            "help": (
+                "Image whose date in the imaging protocols is the start of the "
+                "experiment (experiment_start='image')."
+            ),
+            "widget": "file",
+            "depends_on": {"field": "experiment_start", "value": "image"},
+            "group": "Experiment start",
+        },
+    )
+    """Image whose date is the start, when experiment_start='image'."""
+    experiment_start_date: str | None = field(
+        default=None,
+        metadata={
+            "name": "Date at time zero",
+            "help": (
+                "Date and time of the start of the experiment, without a time zone "
+                "(experiment_start='date')."
+            ),
+            "placeholder": "e.g., 2026-01-01 12:00:00",
+            "depends_on": {"field": "experiment_start", "value": "date"},
+            "group": "Experiment start",
+        },
+    )
+    """ISO date of the start, when experiment_start='date'."""
+
+    def load_experiment_start(self, sec: dict) -> None:
+        """Read the keys of the start of the experiment from a flat [protocols]
+        section, and check those the chosen rule needs."""
+        self.experiment_start = _normalize_mode(
+            sec.get("experiment_start", "injection start"),
+            _SUPPORTED_EXPERIMENT_STARTS,
+            key="[protocols].experiment_start",
+        )
+
+        image = sec.get("experiment_start_image")
+        self.experiment_start_image = (
+            Path(image) if image and str(image).strip() else None
+        )
+        if self.experiment_start == "image" and self.experiment_start_image is None:
+            raise ValueError(
+                "[protocols].experiment_start = 'image' requires "
+                "[protocols].experiment_start_image."
+            )
+
+        # A TOML date without quotes is read as a datetime; keep the text form
+        date = sec.get("experiment_start_date")
+        self.experiment_start_date = (
+            str(date).strip() if date and str(date).strip() else None
+        )
+        if self.experiment_start == "date":
+            _parse_experiment_start_date(self.experiment_start_date)
+
+
 @dataclass
 class PressureTemperatureProtocolConfig:
     """The pressure and temperature conditions over the run."""
@@ -484,13 +607,16 @@ class ProtocolsConfig(
     PressureTemperatureProtocolConfig,
     InjectionProtocolConfig,
     ImagingProtocolConfig,
+    ExperimentStartConfig,
 ):
-    """All three protocols for a run, read from one flat [protocols] section."""
+    """All three protocols for a run and the start of the experiment, read from one
+    flat [protocols] section."""
 
     def load(self, path: Path) -> "ProtocolsConfig":
         sec = _get_section_from_toml(path, "protocols")
         self.load_imaging(sec)
         self.load_injection(sec)
+        self.load_experiment_start(sec)
         self.load_pressure_temperature(sec)
         return self
 
