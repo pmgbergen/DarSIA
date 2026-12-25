@@ -174,7 +174,13 @@ class ImagePorosityConfig:
         default=0.3,
         metadata={
             "name": "Cutoff",
-            "help": "Image porosity values below this become 0.",
+            "help": (
+                "Image porosity values below this become 0. Only the restoration reads "
+                "the continuous values: with its weight 'image_porosity', pixels below "
+                "the cutoff do not inform the average. Set it to the boolean threshold "
+                "to weight only the sure pores by their image porosity. Applied in the "
+                "setup: a change needs Setup > Image porosity to run again."
+            ),
         },
     )
     """Values below this become 0."""

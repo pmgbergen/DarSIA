@@ -8,12 +8,16 @@ from typing import Literal, Union, get_args
 from .resize import ResizeConfig
 from .utils import _get_key, _get_section_from_toml, load_choice
 
-VolumeAveragingMask = Literal["none", "image_porosity", "boolean_porosity"]
-"""Weighting masks: none, the image porosity, or the boolean porosity."""
+RestorationWeight = Literal["none", "image_porosity", "boolean_porosity"]
+"""Weights of a restoration step, how much each pixel informs it: none (all equally),
+the image porosity, or the boolean porosity."""
 
-RestorationIgnoreMask = Literal["image_porosity", "boolean_porosity"]
-"""Ignore masks of the restoration (`[restoration] ignore`): pixels with image porosity
-0, or outside the boolean porosity."""
+InpaintingFill = Literal[
+    "harmonic", "telea", "navier_stokes", "biharmonic", "volume_average"
+]
+"""Fills of an inpainting step (`darsia.HarmonicInpainting`, `TeleaInpainting`,
+`NavierStokesInpainting`, `BiharmonicInpainting`, and `darsia.VolumeAveraging` over the
+pores)."""
 
 
 @dataclass
@@ -25,18 +29,21 @@ class VolumeAveragingConfig:
             "help": "Size of the representative elementary volume (REV) in meters.",
         },
     )
-    mask: VolumeAveragingMask = field(
+    weight: RestorationWeight = field(
         default="boolean_porosity",
         metadata={
-            "name": "Mask",
+            "name": "Weight",
             "help": (
-                "'boolean_porosity': average over the pixels of the boolean porosity of "
-                "Setup > Image porosity, equally weighted (only sure pore pixels inform "
-                "the pore concentration); 'image_porosity': average weighted by the "
-                "image porosity (pixels with porosity 0, e.g. the boundary band, do not "
-                "contribute); 'none': plain average."
+                "Pixels that inform the average: 'boolean_porosity': the pixels of the "
+                "boolean porosity of Setup > Image porosity, equally weighted (only sure "
+                "pore pixels inform the pore concentration); 'image_porosity': all "
+                "pixels, weighted by the image porosity (pixels with porosity 0 do not "
+                "contribute: those below [image_porosity] cutoff and the band at label "
+                "boundaries); 'none': all pixels, equally weighted (plain average). "
+                "After an inpainting step use 'none': the porosity weights read only "
+                "the pores, so the filled pixels would not inform the average."
             ),
-            "options": list(get_args(VolumeAveragingMask)),
+            "options": list(get_args(RestorationWeight)),
         },
     )
 
@@ -44,8 +51,8 @@ class VolumeAveragingConfig:
         self.rev_size = _get_key(
             sec, "rev_size", self.rev_size, required=False, type_=float
         )
-        self.mask = load_choice(
-            sec, "mask", self.mask, VolumeAveragingMask, "volume_average"
+        self.weight = load_choice(
+            sec, "weight", self.weight, RestorationWeight, "volume_average"
         )
         return self
 
@@ -166,7 +173,134 @@ class TVDConfig:
         return self
 
 
-RESTORATION_METHODS = ("resize", "volume_average", "tvd")
+@dataclass
+class InpaintingConfig:
+    """Inpainting: every pixel outside the boolean porosity is filled from the pores
+    around it; the pores keep the measured signal."""
+
+    fill: InpaintingFill = field(
+        default="harmonic",
+        metadata={
+            "name": "Fill",
+            "help": (
+                "How the pixels outside the boolean porosity are filled from the pores "
+                "around them. 'harmonic': each filled pixel is the mean of its four "
+                "neighbors; the smoothest fill, no values beyond those around; memory "
+                "about 0.4 GB per million pixels of the largest connected region to "
+                "fill. 'telea': fast marching from the edge inward; fast, little "
+                "memory. 'navier_stokes': carries the level lines of the signal into "
+                "the region. 'biharmonic': smoother, but can overshoot; slow. "
+                "'volume_average': the mean of the pores in the REV around the pixel "
+                "(the holes-only average); fast, little memory."
+            ),
+            "options": list(get_args(InpaintingFill)),
+        },
+    )
+    rev_size: float = field(
+        default=0.005,
+        metadata={
+            "name": "REV size",
+            "help": (
+                "Size of the REV in meters ('volume_average'). Where the REV holds no "
+                "pore, it doubles, at most 4 times."
+            ),
+            "depends_on": {"field": "fill", "value": "volume_average"},
+        },
+    )
+    radius: int = field(
+        default=3,
+        metadata={
+            "name": "Radius",
+            "help": (
+                "Neighborhood of a filled pixel, in pixels ('telea', 'navier_stokes')."
+            ),
+            "depends_on": {"field": "fill", "value": ["telea", "navier_stokes"]},
+        },
+    )
+    cache_factorization: bool = field(
+        default=False,
+        metadata={
+            "name": "Cache factorization",
+            "help": (
+                "Keep the factorization of the harmonic fill in memory for the whole "
+                "run: faster per image (pt, 25 million filled pixels: 2 s instead of "
+                "41 s), but it holds about 0.3 GB of RAM per million filled pixels "
+                "until the run ends. Off: it is computed for each image and freed "
+                "after it."
+            ),
+            "depends_on": {"field": "fill", "value": "harmonic"},
+        },
+    )
+
+    def load(self, sec: dict) -> "InpaintingConfig":
+        self.fill = load_choice(sec, "fill", self.fill, InpaintingFill, "inpainting")
+        self.rev_size = _get_key(
+            sec, "rev_size", self.rev_size, required=False, type_=float
+        )
+        self.radius = _get_key(sec, "radius", self.radius, required=False, type_=int)
+        self.cache_factorization = _get_key(
+            sec,
+            "cache_factorization",
+            self.cache_factorization,
+            required=False,
+            type_=bool,
+        )
+        return self
+
+
+Denoiser = Literal["volume_average", "tvd"]
+"""Denoisers of a denoising step (`darsia.VolumeAveraging`, `darsia.TVD`)."""
+
+
+@dataclass
+class DenoisingConfig:
+    """Denoising: every pixel is smoothed. The options of the chosen denoiser are in the
+    same table as `denoiser`."""
+
+    denoiser: Denoiser = field(
+        default="volume_average",
+        metadata={
+            "name": "Denoiser",
+            "help": (
+                "How the signal is smoothed, on every pixel. 'volume_average': the "
+                "mean over a representative elementary volume (REV) around the pixel, "
+                "weighted; 'tvd': total variation denoising, removes noise and keeps "
+                "sharp fronts."
+            ),
+            "options": list(get_args(Denoiser)),
+        },
+    )
+    volume_average: VolumeAveragingConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Volume average",
+            "in_parent_table": True,
+            "depends_on": {"field": "denoiser", "value": "volume_average"},
+        },
+    )
+    tvd: TVDConfig | None = field(
+        default=None,
+        metadata={
+            "name": "TVD",
+            "in_parent_table": True,
+            "depends_on": {"field": "denoiser", "value": "tvd"},
+        },
+    )
+
+    def load(self, sec: dict) -> "DenoisingConfig":
+        self.denoiser = load_choice(
+            sec, "denoiser", self.denoiser, Denoiser, "denoising"
+        )
+        # The denoiser's options, without `denoiser` (not an extra TVD argument).
+        options = {key: value for key, value in sec.items() if key != "denoiser"}
+        if self.denoiser == "volume_average":
+            self.volume_average = VolumeAveragingConfig().load(options)
+        else:
+            self.tvd = TVDConfig().load(options)
+        return self
+
+
+RESTORATION_METHODS = ("resize", "inpainting", "denoising")
 """Methods of a restoration step."""
 
 
@@ -189,14 +323,16 @@ class RestorationStepConfig:
         },
     )
     """Whether the step is applied (the checkbox of the step in the GUI)."""
-    method: Literal["resize", "volume_average", "tvd"] = field(
-        default="volume_average",
+    method: Literal["resize", "inpainting", "denoising"] = field(
+        default="denoising",
         metadata={
             "name": "Method",
             "help": (
-                "'resize' (change the resolution by area averaging), "
-                "'volume_average' (average over a representative elementary volume) "
-                "or 'tvd' (total variation denoising)."
+                "'resize' (change the resolution by area averaging; all later steps "
+                "work on the new grid), 'inpainting' (fill every pixel outside the "
+                "boolean porosity of Setup > Image porosity from the pores around "
+                "them; the pores keep the measured signal) or 'denoising' (smooth the "
+                "signal on every pixel: volume average or total variation denoising)."
             ),
             "options": list(RESTORATION_METHODS),
         },
@@ -210,20 +346,20 @@ class RestorationStepConfig:
             "depends_on": {"field": "method", "value": "resize"},
         },
     )
-    volume_averaging_options: VolumeAveragingConfig | None = field(
+    inpainting_options: InpaintingConfig | None = field(
         default=None,
         metadata={
             "name": "Options",
             "toml_key": "options",
-            "depends_on": {"field": "method", "value": "volume_average"},
+            "depends_on": {"field": "method", "value": "inpainting"},
         },
     )
-    tvd_options: TVDConfig | None = field(
+    denoising_options: DenoisingConfig | None = field(
         default=None,
         metadata={
             "name": "Options",
             "toml_key": "options",
-            "depends_on": {"field": "method", "value": "tvd"},
+            "depends_on": {"field": "method", "value": "denoising"},
         },
     )
 
@@ -273,10 +409,10 @@ class RestorationStepConfig:
             self.resize_options = ResizeConfig().load(
                 options, context=f"{context}.options"
             )
-        elif method == "volume_average":
-            self.volume_averaging_options = VolumeAveragingConfig().load(options)
+        elif method == "inpainting":
+            self.inpainting_options = InpaintingConfig().load(options)
         else:
-            self.tvd_options = TVDConfig().load(options)
+            self.denoising_options = DenoisingConfig().load(options)
         return self
 
 
@@ -317,19 +453,6 @@ class RestorationConfig:
         },
     )
     """Restoration steps, in the order of application."""
-    ignore: list[str] = field(
-        default_factory=list,
-        metadata={
-            "name": "Ignore regions",
-            "help": (
-                "Regions excluded from all averaging and denoising steps: "
-                "'image_porosity' (image porosity 0: grains and the band at label "
-                "boundaries; only the band with [image_porosity] method 'none'), "
-                "'boolean_porosity' (image porosity at most its boolean threshold)."
-            ),
-            "placeholder": "e.g., boolean_porosity",
-        },
-    )
 
     def load(self, path: Path | dict) -> "RestorationConfig":
         if isinstance(path, dict):
@@ -339,17 +462,6 @@ class RestorationConfig:
 
         # Check if restoration is active.
         self.active = bool(sec.get("active", self.active))
-
-        # Allow to mask out certain regions from restoration.
-        self.ignore = _get_key(sec, "ignore", default=[], required=False, type_=list)
-        if not all(isinstance(entry, str) for entry in self.ignore):
-            raise ValueError("restoration.ignore must be a list of strings.")
-        allowed = get_args(RestorationIgnoreMask)
-        unknown = [entry for entry in self.ignore if entry not in allowed]
-        if unknown:
-            raise ValueError(
-                f"[restoration] ignore: unknown {unknown}; allowed: {list(allowed)}."
-            )
 
         # Steps, or a single method (read as one step)
         if "steps" in sec:

@@ -197,7 +197,7 @@ class HarmonicInpainting(Inpainting):
         self,
         mask: Union[darsia.Image, np.ndarray],
         batch_size: int = 1_000_000,
-        keep_factors: bool = False,
+        cache_factorization: bool = False,
     ) -> None:
         """
         Parameters
@@ -206,7 +206,7 @@ class HarmonicInpainting(Inpainting):
             Boolean, two-dimensional; the holes.
         batch_size : int
             Holes per factorization; connected holes are never split.
-        keep_factors : bool
+        cache_factorization : bool
             Keep the factorizations of the setup: each call only solves, but all
             factorizations stay in memory. Otherwise each call factorizes again, one
             batch at a time.
@@ -239,9 +239,9 @@ class HarmonicInpainting(Inpainting):
             np.split(holes, np.flatnonzero(np.diff(batches)) + 1) if holes.size else []
         )
         """Flat indices of the holes of each batch, ascending."""
-        self._factors = (
+        self._factorizations = (
             [self._factorize(holes) for holes in self._batches]
-            if keep_factors
+            if cache_factorization
             else None
         )
         """The factorization and the boundary of each batch, if kept."""
@@ -298,8 +298,8 @@ class HarmonicInpainting(Inpainting):
         for number, holes in enumerate(self._batches):
             solver, boundary = (
                 self._factorize(holes)
-                if self._factors is None
-                else self._factors[number]
+                if self._factorizations is None
+                else self._factorizations[number]
             )
             # The data next to the holes, summed per hole, are the right-hand side.
             rhs = np.zeros(holes.size)

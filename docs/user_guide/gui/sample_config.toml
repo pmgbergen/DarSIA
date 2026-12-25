@@ -100,7 +100,7 @@ active = ["curvature", "drift", "patchwise_illumination", "resize", "type"]
 active = false
 
 [[restoration.steps]]
-method = "volume_average"
+method = "denoising"
 
 [labeling]
 colored_image = "/path/to/experiment/segmented_reference.png"

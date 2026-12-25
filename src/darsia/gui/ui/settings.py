@@ -266,6 +266,44 @@ def _check_label_text(combo, text):
     _set_field_error(combo, message)
 
 
+def _depends_on_selects(required_value, current_text) -> bool:
+    """Whether a driver's current text selects a field of a value-based `depends_on`
+    (the required value, or one of a list of values)."""
+    if isinstance(required_value, (list, set, tuple)):
+        return current_text in required_value
+    return current_text == required_value
+
+
+def _field_keys(setting) -> list[str]:
+    """Storage keys of the fields of a group setting, those of nested groups included."""
+    keys = []
+    for field_setting in setting.get("fields", []):
+        if field_setting.get("type") == "group":
+            keys += _field_keys(field_setting)
+        else:
+            keys.append(field_setting["key"])
+    return keys
+
+
+def _without_values(config: dict, keys: list[str]) -> dict:
+    """A copy of a config without the values at the given dotted keys.
+
+    Only the dicts along the keys are copied; the config itself is not changed.
+    """
+    result = dict(config)
+    for key in keys:
+        *path, leaf = key.split(".")
+        current = result
+        for part in path:
+            if not isinstance(current.get(part), dict):
+                break
+            current[part] = dict(current[part])
+            current = current[part]
+        else:
+            current.pop(leaf, None)
+    return result
+
+
 class SettingsFactory:
     """Factory for creating settings input widgets and managing settings."""
 
@@ -707,8 +745,8 @@ class SettingsFactory:
                 )
 
         # Wire up depends_on visibility for top-level fields: either a whole nested
-        # group/multi-row widget (e.g., restoration method -> volume_averaging_options
-        # / tvd_options), or a single plain-scalar form row (e.g., protocols
+        # group/multi-row widget (e.g., restoration method -> inpainting_options
+        # / denoising_options), or a single plain-scalar form row (e.g., protocols
         # start_reference -> start_reference_fixed).
         for unqualified_key, (
             row_index,
@@ -2581,6 +2619,26 @@ class SettingsFactory:
 
         return button
 
+    @staticmethod
+    def _hidden_by_driver(sub_setting, shared_tables, field_row_map) -> bool:
+        """Whether an option group of a shared table starts hidden: its value-based
+        `depends_on` driver is already built and does not select it."""
+        depends_on = sub_setting.get("depends_on") or {}
+        if (
+            sub_setting.get("type") != "group"
+            or sub_setting.get("storage_key") not in shared_tables
+            or depends_on.get("value") is None
+            or depends_on.get("field") not in field_row_map
+        ):
+            return False
+        driver_widget = field_row_map[depends_on["field"]][1]
+        if not isinstance(driver_widget, QWidget):
+            return False
+        driver_combo = driver_widget.property("value_widget")
+        if driver_combo is None:
+            return False
+        return not _depends_on_selects(depends_on["value"], driver_combo.currentText())
+
     def create_group_input(self, setting_dict):
         """Create a group box for an Optional[dataclass] field.
 
@@ -2666,6 +2724,19 @@ class SettingsFactory:
             load_button_wrapper_widget.setLayout(load_button_wrapper)
             group_form.addRow(load_button_wrapper_widget)
 
+        # Tables shared by several option groups (e.g. the step options, the denoisers):
+        # their stored values belong to the group the driver selects
+        storage_keys = [
+            sub_setting.get("storage_key")
+            for sub_setting in setting_dict["fields"]
+            if sub_setting.get("type") == "group"
+        ]
+        shared_tables = {
+            key
+            for key in storage_keys
+            if key is not None and storage_keys.count(key) > 1
+        }
+
         for sub_setting in setting_dict["fields"]:
             sub_setting_type = sub_setting.get("type")
             own_name = sub_setting.get("name", sub_setting["key"].rsplit(".", 1)[-1])
@@ -2714,8 +2785,20 @@ class SettingsFactory:
                 continue
 
             # Handle nested groups (e.g., curvature correction stages)
-            # These return (None, result_dict) and must be added as spanning rows
-            label_text, field_widget = self.create_setting_edit(sub_setting)
+            # These return (None, result_dict) and must be added as spanning rows.
+            # A group of a shared table hidden by its driver starts from its defaults:
+            # the stored values there are those of the selected group.
+            if self._hidden_by_driver(sub_setting, shared_tables, field_row_map):
+                config_dict = self.main_window.config_dict
+                self.main_window.config_dict = _without_values(
+                    config_dict, _field_keys(sub_setting)
+                )
+                try:
+                    label_text, field_widget = self.create_setting_edit(sub_setting)
+                finally:
+                    self.main_window.config_dict = config_dict
+            else:
+                label_text, field_widget = self.create_setting_edit(sub_setting)
             if (
                 label_text is None
                 and isinstance(field_widget, dict)
@@ -2813,11 +2896,7 @@ class SettingsFactory:
                             is_visible = selected_type == required_type
                         else:
                             # Value-based check (original behavior)
-                            is_visible = (
-                                current_text in required_val
-                                if isinstance(required_val, (list, set, tuple))
-                                else current_text == required_val
-                            )
+                            is_visible = _depends_on_selects(required_val, current_text)
                         widget.setVisible(is_visible)
 
                     return handler
@@ -2830,11 +2909,7 @@ class SettingsFactory:
                 # Scalar widget: use setRowVisible
                 def make_scalar_visibility_handler(row_idx, required_val):
                     def handler(current_text):
-                        is_visible = (
-                            current_text in required_val
-                            if isinstance(required_val, (list, set, tuple))
-                            else current_text == required_val
-                        )
+                        is_visible = _depends_on_selects(required_val, current_text)
                         group_form.setRowVisible(row_idx, is_visible)
 
                     return handler
@@ -2884,6 +2959,24 @@ class SettingsFactory:
         group_displayed_names: dict[str, set[str]] = {}
         active_list_base: dict[str, tuple[set[str], bool]] = {}
         skip_keys: set[str] = set()
+        # Sub-inputs of the option groups shown by `depends_on`. Groups may share keys
+        # (same toml_key and field name, e.g. the `weight` of two restoration methods);
+        # only one widget per key is registered, so the shown group's widgets are saved.
+        shown_groups: list[dict] = []
+        # Widgets of the groups hidden by `depends_on`. They stay hidden in a shown group
+        # around them, and a group shown by its own driver but nested in a hidden group
+        # is hidden.
+        hidden_group_widgets: set[int] = set()
+
+        def group_widgets(group: dict) -> set[int]:
+            """The widgets of a group and of its nested groups (a nested group keeps
+            the widgets of shared keys that the flattened sub-inputs overwrite)."""
+            widgets = set()
+            for sub_widget in group.get("sub_inputs", {}).values():
+                widgets.add(id(sub_widget))
+                if isinstance(sub_widget, dict) and sub_widget.get("is_group_result"):
+                    widgets |= group_widgets(sub_widget)
+            return widgets
 
         for key, value in self.main_window.settings_inputs.items():
             if isinstance(value, dict) and "checkbox" in value:
@@ -2928,7 +3021,7 @@ class SettingsFactory:
                     driver_value = depends_on.get("value")
                     if driver_field_key is not None and driver_value is not None:
                         # Look up the driver field's current value in settings_inputs
-                        # (key is something like "restoration.volume_averaging_options",
+                        # (key is something like "restoration.denoising_options",
                         # driver key is "restoration.method")
                         section = key.rsplit(".", 1)[0]
                         driver_full_key = f"{section}.{driver_field_key}"
@@ -2946,18 +3039,28 @@ class SettingsFactory:
                                     if isinstance(driver_value, (list, set, tuple))
                                     else current_val == driver_value
                                 )
-                                # If not active, skip this group's sub-inputs. Groups
-                                # may share keys (same toml_key and field name); skip
-                                # a key only if its registered widget is this group's.
-                                if not is_active:
-                                    skip_keys.update(
-                                        sub_key
-                                        for sub_key, sub_widget in value.get(
-                                            "sub_inputs", {}
-                                        ).items()
-                                        if self.main_window.settings_inputs.get(sub_key)
-                                        is sub_widget
-                                    )
+                                # If not active, skip this group's sub-inputs (below)
+                                if is_active:
+                                    shown_groups.append(value.get("sub_inputs", {}))
+                                else:
+                                    hidden_group_widgets |= group_widgets(value)
+
+        # Register the widgets of the shown groups, then skip every key whose registered
+        # widget is hidden. Groups may share keys (same toml_key and field name), so a
+        # key is skipped only if the shown groups do not hold it.
+        shown_group_inputs = {
+            key: widget
+            for sub_inputs in shown_groups
+            for key, widget in sub_inputs.items()
+            if id(widget) not in hidden_group_widgets
+        }
+        self.main_window.settings_inputs.update(shown_group_inputs)
+        skip_keys.difference_update(shown_group_inputs)
+        skip_keys.update(
+            key
+            for key, widget in self.main_window.settings_inputs.items()
+            if id(widget) in hidden_group_widgets
+        )
 
         # Second pass: save all regular values (non-group dicts),
         # skipping unchecked group sub-inputs.

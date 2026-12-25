@@ -5,7 +5,7 @@ grains (0) and mixed pixels (0.5). Each pixel shows the pore concentration times
 image porosity (linear mixing). The REV is one period, so every window inside the field
 holds the same pixels and the averages are known exactly:
 
-* no weight (``mask = "none"``): the plain mean, diluted by the grains;
+* no weight (``weight = "none"``): the plain mean, diluted by the grains;
 * the image porosity as weight: the pore value times sum(phi^2) / sum(phi);
 * the boolean porosity as weight: the pore value;
 * a window without weight: the REV doubles there until it holds weight; 0 where it

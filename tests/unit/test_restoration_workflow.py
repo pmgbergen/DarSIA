@@ -7,6 +7,8 @@ import pytest
 import darsia
 from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
+    DenoisingConfig,
+    InpaintingConfig,
     RestorationConfig,
     RestorationStepConfig,
     TVDConfig,
@@ -17,13 +19,28 @@ from darsia.presets.workflows.restoration import RestorationSteps, build_restora
 META = {"space_dim": 2, "dimensions": [1.0, 2.0]}
 
 
-def _config(*steps: RestorationStepConfig, ignore=None) -> RestorationConfig:
-    return RestorationConfig(steps=list(steps), ignore=ignore or [])
+def _config(*steps: RestorationStepConfig) -> RestorationConfig:
+    return RestorationConfig(steps=list(steps))
 
 
 def _resize(scale: float) -> RestorationStepConfig:
     return RestorationStepConfig(
         method="resize", resize_options=ResizeConfig(scale=scale)
+    )
+
+
+def _averaging(options: VolumeAveragingConfig) -> RestorationStepConfig:
+    """A denoising step with the volume average."""
+    return RestorationStepConfig(
+        method="denoising", denoising_options=DenoisingConfig(volume_average=options)
+    )
+
+
+def _tvd(options: TVDConfig) -> RestorationStepConfig:
+    """A denoising step with TVD."""
+    return RestorationStepConfig(
+        method="denoising",
+        denoising_options=DenoisingConfig(denoiser="tvd", tvd=options),
     )
 
 
@@ -56,93 +73,11 @@ def _build(restoration_config, rig):
     return build_restoration(restoration_config, rig, _Porosity(rig))
 
 
-def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averaging(
-    monkeypatch,
-):
-    captured = {}
-
-    class _FakeVolumeAveraging:
-        def __init__(self, rev, weight):
-            captured["weight"] = weight
-
-        def __call__(self, img):
-            return img
-
-    monkeypatch.setattr(
-        "darsia.presets.workflows.restoration.darsia.VolumeAveraging",
-        _FakeVolumeAveraging,
-    )
-    monkeypatch.setattr(
-        "darsia.presets.workflows.restoration.darsia.REV",
-        lambda size, img: SimpleNamespace(size=size, img=img),
-    )
-
-    restoration_config = _config(
-        RestorationStepConfig(
-            method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(
-                rev_size=0.005, mask="image_porosity"
-            ),
-        ),
-        ignore=["boolean_porosity"],
-    )
-    fluidflower = _rig(
-        image_porosity=[[0.2, 0.4], [0.6, 0.8]],
-        boolean_porosity=[[True, False], [True, True]],
-    )
-
-    _build(restoration_config, fluidflower)
-
-    np.testing.assert_allclose(
-        captured["weight"].img,
-        np.array([[0.2, 0.0], [0.6, 0.8]], dtype=float),
-    )
-
-
-def test_build_restoration_applies_boolean_porosity_ignore_mask_to_tvd_weight(
-    monkeypatch,
-):
-    captured = {}
-
-    class _FakeTVD:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-        def __call__(self, img):
-            return img
-
-    monkeypatch.setattr("darsia.presets.workflows.restoration.darsia.TVD", _FakeTVD)
-
-    restoration_config = _config(
-        RestorationStepConfig(
-            method="tvd", tvd_options=TVDConfig(method="chambolle", weight=2.0)
-        ),
-        ignore=["boolean_porosity"],
-    )
-    fluidflower = _rig(boolean_porosity=[[True, False], [False, True]])
-
-    _build(restoration_config, fluidflower)
-
-    np.testing.assert_allclose(
-        captured["weight"],
-        np.array([[2.0, 0.0], [0.0, 2.0]], dtype=float),
-    )
-    assert captured["method"] == "heterogeneous bregman"
-
-
-def test_unknown_ignore_mask_raises_at_load():
-    with pytest.raises(ValueError, match=r"ignore: unknown \['unknown-mask'\]"):
-        RestorationConfig().load({"method": "tvd", "ignore": ["unknown-mask"]})
-
-
 def test_build_restoration_volume_averaging_with_default_rev_size():
     """Regression test: VolumeAveragingConfig default rev_size works with real REV."""
     restoration_config = _config(
-        RestorationStepConfig(
-            method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(),  # default rev_size
-        )
-    )
+        _averaging(VolumeAveragingConfig())
+    )  # default rev_size
 
     # Should not raise TypeError about int not being subscriptable
     restoration = _build(restoration_config, _rig(shape=(10, 10)))
@@ -157,7 +92,7 @@ def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
     image_porosity = np.where(boolean_porosity, 0.8, 0.1)
 
     restoration = _build(
-        RestorationConfig().load({"method": "volume_average"}),
+        RestorationConfig().load({"method": "denoising"}),
         _rig(
             shape=(10, 10),
             image_porosity=image_porosity,
@@ -168,14 +103,39 @@ def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
     np.testing.assert_array_equal(
         restoration.models[0].weight, boolean_porosity.astype(float)
     )
+    assert restoration.models[0].mask is None  # changes every pixel
 
 
-@pytest.mark.parametrize(
-    "weight, ignore",
-    [("image_porosity", []), ("boolean_porosity", []), (0.1, ["boolean_porosity"])],
-    ids=["image porosity", "boolean porosity", "ignore mask"],
-)
-def test_build_restoration_runs_heterogeneous_tvd(weight, ignore):
+def _grain_rig(shape=(10, 10)):
+    """Rig with a block of grains (outside the boolean porosity), and the porosity."""
+    boolean_porosity = np.ones(shape, dtype=bool)
+    boolean_porosity[3:5, 2:7] = False
+    image_porosity = np.where(boolean_porosity, 0.8, 0.1)
+    rig = _rig(
+        shape=shape, image_porosity=image_porosity, boolean_porosity=boolean_porosity
+    )
+    return rig, boolean_porosity
+
+
+def test_build_restoration_inpainting_volume_average_keeps_the_pores():
+    """fill = volume_average: the holes-only average, read from the pores only."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(3).random(pores.shape)
+
+    restoration = _build(_config(_inpainting(fill="volume_average", rev_size=0.4)), rig)
+    restored = restoration(signal)
+
+    assert np.array_equal(restored[pores], signal[pores])
+    expected = darsia.VolumeAveraging(
+        rev=darsia.REV(size=0.4, img=rig.baseline),
+        weight=pores.astype(float),
+        mask=~pores,
+    )(signal)
+    np.testing.assert_array_equal(restored, expected)
+
+
+@pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])
+def test_build_restoration_runs_heterogeneous_tvd(weight):
     """Regression test: the routes to 'heterogeneous bregman' run the real TVD with the
     configured regularization (it also reached the solver as an unknown keyword)."""
     boolean_porosity = np.ones((8, 8), dtype=bool)
@@ -183,9 +143,7 @@ def test_build_restoration_runs_heterogeneous_tvd(weight, ignore):
     image_porosity = np.where(boolean_porosity, 0.8, 0.1)
     options = TVDConfig(weight=weight, regularization=0.1, max_num_iter=5)
     restoration = _build(
-        _config(
-            RestorationStepConfig(method="tvd", tvd_options=options), ignore=ignore
-        ),
+        _config(_tvd(options)),
         _rig(
             shape=(8, 8),
             image_porosity=image_porosity,
@@ -221,9 +179,7 @@ def test_build_restoration_without_active_steps_is_none(active):
 def test_build_restoration_skips_inactive_steps():
     inactive = _resize(0.5)
     inactive.active = False
-    restoration_config = _config(
-        inactive, RestorationStepConfig(method="tvd", tvd_options=TVDConfig())
-    )
+    restoration_config = _config(inactive, _tvd(TVDConfig()))
 
     restoration = _build(restoration_config, _rig(shape=(8, 8)))
 
@@ -258,8 +214,19 @@ def test_build_restoration_averages_by_area_like_the_legacy_restoration():
     assert np.array_equal(restoration(signal), legacy)
 
 
-def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch):
-    """Porosity and ignore masks of later steps are on the grid of their input."""
+@pytest.mark.parametrize(
+    "weight, expected",
+    [
+        # Porosity averaged onto the 2 x 2 grid
+        ("image_porosity", [[0.2, 0.4], [0.2, 0.4]]),
+        # Boolean porosity without the upper half (center sampled)
+        ("boolean_porosity", [[0.0, 0.0], [1.0, 1.0]]),
+    ],
+)
+def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(
+    monkeypatch, weight, expected
+):
+    """The porosity of later steps is on the grid of their input."""
     captured = {}
 
     class _FakeTVD:
@@ -276,10 +243,7 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
     image_porosity[:, :5] = 0.2  # left half with lower porosity
     restoration_config = _config(
         _resize(0.2),
-        RestorationStepConfig(
-            method="tvd", tvd_options=TVDConfig(weight="image_porosity")
-        ),
-        ignore=["boolean_porosity"],
+        _tvd(TVDConfig(weight=weight)),
     )
 
     _build(
@@ -291,60 +255,53 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
         ),
     )
 
-    # Porosity averaged onto the 2 x 2 grid, the ignored upper half (center sampled)
-    np.testing.assert_allclose(captured["weight"], [[0.0, 0.0], [0.2, 0.4]])
+    np.testing.assert_allclose(captured["weight"], expected)
 
 
-def _volume_average(mask: str = "boolean_porosity") -> RestorationStepConfig:
+def _volume_average(weight: str = "boolean_porosity") -> RestorationStepConfig:
+    return _averaging(VolumeAveragingConfig(rev_size=0.2, weight=weight))
+
+
+def _inpainting(**options) -> RestorationStepConfig:
     return RestorationStepConfig(
-        method="volume_average",
-        volume_averaging_options=VolumeAveragingConfig(rev_size=0.2, mask=mask),
+        method="inpainting", inpainting_options=InpaintingConfig(**options)
     )
 
 
 @pytest.mark.parametrize(
-    "steps, ignore, warned",
+    "steps, warned",
     [
-        ([_resize(0.5), _volume_average()], [], True),
-        ([_volume_average(), _resize(0.5)], [], False),
-        ([_resize(0.5), _volume_average("none")], [], False),
-        ([_resize(0.5), _volume_average("none")], ["boolean_porosity"], True),
+        ([_resize(0.5), _volume_average()], True),
+        ([_volume_average(), _resize(0.5)], False),
+        ([_resize(0.5), _volume_average("none")], False),
         (
-            [
-                _resize(0.5),
-                RestorationStepConfig(
-                    method="tvd", tvd_options=TVDConfig(weight="image_porosity")
-                ),
-            ],
-            [],
+            [_resize(0.5), _tvd(TVDConfig(weight="image_porosity"))],
             True,
         ),
         (
             [
                 _resize(0.5),
-                RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
+                _tvd(TVDConfig()),
             ],
-            [],
             False,
         ),
+        ([_resize(0.5), _inpainting()], True),
     ],
     ids=[
         "resize, average",
         "average, resize",
         "resize, plain average",
-        "resize, plain average, ignore",
         "resize, tvd with porosity",
         "resize, tvd",
+        "resize, inpainting",
     ],
 )
-def test_build_restoration_warns_on_a_resize_before_the_porosity(
-    caplog, steps, ignore, warned
-):
+def test_build_restoration_warns_on_a_resize_before_the_porosity(caplog, steps, warned):
     """A resize averages grains into the signal; later porosity weights cannot undo it."""
     with caplog.at_level(
         logging.WARNING, logger="darsia.presets.workflows.restoration"
     ):
-        _build(_config(*steps, ignore=ignore), _rig(shape=(20, 40)))
+        _build(_config(*steps), _rig(shape=(20, 40)))
 
     messages = [record.getMessage() for record in caplog.records]
     assert any("resize step comes before" in message for message in messages) == warned
@@ -352,11 +309,7 @@ def test_build_restoration_warns_on_a_resize_before_the_porosity(
 
 def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid():
     restoration_config = _config(
-        _resize(0.5),
-        RestorationStepConfig(
-            method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(rev_size=0.2),
-        ),
+        _resize(0.5), _averaging(VolumeAveragingConfig(rev_size=0.2))
     )
 
     restoration = _build(restoration_config, _rig(shape=(20, 40)))
@@ -365,3 +318,72 @@ def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid(
     assert averaging.weight.shape == (10, 20)
     # 0.2 m are 2 pixels of 0.1 m on the coarse grid (not 4 of the rig grid)
     assert averaging.rev_size == 2
+
+
+# ! ---- Inpainting ----
+
+
+@pytest.mark.parametrize(
+    "fill, inpainting",
+    [
+        ("harmonic", darsia.HarmonicInpainting),
+        ("telea", darsia.TeleaInpainting),
+        ("navier_stokes", darsia.NavierStokesInpainting),
+        ("biharmonic", darsia.BiharmonicInpainting),
+    ],
+)
+def test_build_restoration_inpainting_fills_outside_the_boolean_porosity(
+    fill, inpainting
+):
+    """The fill acts on every pixel outside the boolean porosity; the pores are kept."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(4).random(pores.shape)
+
+    restored = _build(_config(_inpainting(fill=fill)), rig)(signal)
+
+    assert np.array_equal(restored[pores], signal[pores])
+    np.testing.assert_array_equal(restored, inpainting(~pores)(signal))
+
+
+def test_build_restoration_inpainting_passes_its_options():
+    rig, _ = _grain_rig()
+
+    harmonic = _build(_config(_inpainting(cache_factorization=True)), rig).models[0]
+    telea = _build(_config(_inpainting(fill="telea", radius=5)), rig).models[0]
+
+    assert harmonic._factorizations is not None
+    assert telea.radius == 5
+
+
+def test_build_restoration_inpainting_after_a_resize_uses_the_coarse_grid():
+    restoration = _build(_config(_resize(0.5), _inpainting()), _rig(shape=(20, 40)))
+
+    assert restoration.models[1].mask.shape == (10, 20)
+
+
+def test_build_restoration_chains_a_fill_a_plain_average_and_tvd():
+    """The chain of the docs equals the three classes chained by hand."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(5).random(pores.shape)
+    restoration = _build(
+        _config(
+            _inpainting(),
+            _volume_average("none"),
+            _tvd(TVDConfig()),
+        ),
+        rig,
+    )
+
+    filled = darsia.HarmonicInpainting(~pores)(signal)
+    averaged = darsia.VolumeAveraging(
+        rev=darsia.REV(size=0.2, img=rig.baseline), weight=np.ones(pores.shape)
+    )(filled)
+    expected = darsia.TVD(
+        method="chambolle",
+        weight=0.1,
+        max_num_iter=200,
+        eps=2e-4,
+        omega=1.0,
+        regularization=1.0,
+    )(averaged)
+    np.testing.assert_array_equal(restoration(signal), expected)

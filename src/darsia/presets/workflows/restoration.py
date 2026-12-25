@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 import darsia
 from darsia.presets.workflows.config.restoration import (
+    DenoisingConfig,
+    InpaintingConfig,
     RestorationConfig,
-    RestorationIgnoreMask,
     RestorationStepConfig,
     TVDConfig,
     VolumeAveragingConfig,
@@ -42,46 +43,13 @@ class RestorationSteps(darsia.CombinedModel):
         """Image on the grid of the restored images."""
 
 
-class RestorationMaskFactory:
-    """Factory for predefined restoration ignore masks, on a given grid."""
-
-    def __init__(
-        self,
-        fluidflower: "Rig",
-        grid: darsia.Image,
-        image_porosity: "ImagePorosity | None" = None,
-    ) -> None:
-        self.fluidflower = fluidflower
-        self.grid = grid
-        self.image_porosity = image_porosity
-        self._ignore_mask_builders = {
-            "image_porosity": self._image_porosity_ignore_mask,
-            "boolean_porosity": self._boolean_porosity_ignore_mask,
-        }
-        assert set(self._ignore_mask_builders) == set(get_args(RestorationIgnoreMask))
-
-    def _image_porosity_ignore_mask(self) -> np.ndarray:
-        return _required(self.image_porosity).map_on(self.grid).img <= 0
-
-    def _boolean_porosity_ignore_mask(self) -> np.ndarray:
-        boolean_porosity = _required(self.image_porosity).boolean_on(self.grid)
-        return ~boolean_porosity.img.astype(bool)
-
-    def build_ignore_mask(self, mask_names: list[str]) -> np.ndarray | None:
-        if len(mask_names) == 0:
-            return None
-
-        ignore_mask: np.ndarray | None = None
-        for name in mask_names:
-            # Names are checked when the config is loaded (`RestorationIgnoreMask`).
-            current_ignore_mask = self._ignore_mask_builders[name]()
-            ignore_mask = (
-                current_ignore_mask
-                if ignore_mask is None
-                else np.logical_or(ignore_mask, current_ignore_mask)
-            )
-
-        return ignore_mask
+def _not_boolean_porosity(
+    image_porosity: "ImagePorosity | None", grid: darsia.Image
+) -> np.ndarray:
+    """Every pixel outside the boolean porosity, on the grid: the pixels an inpainting
+    step fills."""
+    boolean_porosity = _required(image_porosity).boolean_on(grid)
+    return ~boolean_porosity.img.astype(bool)
 
 
 def _required(image_porosity: "ImagePorosity | None") -> "ImagePorosity":
@@ -101,7 +69,7 @@ def build_restoration(
     """Build the restoration from configuration.
 
     The steps are built in order. A resize step changes the grid; the rig data of
-    later steps (porosity, ignore masks, REV size in pixels) is taken on the new grid.
+    later steps (porosity, masks, REV size in pixels) is taken on the new grid.
 
     Parameters
     ----------
@@ -112,7 +80,7 @@ def build_restoration(
         The loaded rig instance (provides the baseline and inner labels).
     image_porosity : ImagePorosity, optional
         Stored image porosity (`processing.image_porosity.load_image_porosity`),
-        read only if a step or ignore mask uses it.
+        read only if a step uses it.
 
     Returns
     -------
@@ -131,32 +99,30 @@ def build_restoration(
     steps = [step for step in restoration_config.steps if step.active]
     if len(steps) == 0:
         return None
-    _warn_on_resize_before_porosity(steps, restoration_config.ignore)
+    _warn_on_resize_before_porosity(steps)
 
     grid = fluidflower.baseline
     models = []
     for step in steps:
-        model, grid = _build_step(
-            step, restoration_config.ignore, fluidflower, grid, image_porosity
-        )
+        model, grid = _build_step(step, fluidflower, grid, image_porosity)
         models.append(model)
     return RestorationSteps(models, grid)
 
 
-def _uses_porosity(step: RestorationStepConfig, ignore: list[str]) -> bool:
-    """Whether a step weights or masks the signal by the image porosity."""
-    if step.method == "volume_average":
-        options = step.volume_averaging_options or VolumeAveragingConfig()
-        return options.mask != "none" or len(ignore) > 0
-    if step.method == "tvd":
-        options = step.tvd_options or TVDConfig()
-        return isinstance(options.weight, str) or len(ignore) > 0
+def _uses_porosity(step: RestorationStepConfig) -> bool:
+    """Whether a step weights the signal by the image porosity or fills outside it."""
+    if step.method == "inpainting":
+        return True
+    if step.method == "denoising":
+        denoising = step.denoising_options or DenoisingConfig()
+        if denoising.denoiser == "volume_average":
+            volume_average = denoising.volume_average or VolumeAveragingConfig()
+            return volume_average.weight != "none"
+        return isinstance((denoising.tvd or TVDConfig()).weight, str)
     return False
 
 
-def _warn_on_resize_before_porosity(
-    steps: list[RestorationStepConfig], ignore: list[str]
-) -> None:
+def _warn_on_resize_before_porosity(steps: list[RestorationStepConfig]) -> None:
     """Warn if a resize step comes before a step that uses the image porosity.
 
     The resize averages the signal by area, grains and pores alike; the porosity of a
@@ -167,7 +133,7 @@ def _warn_on_resize_before_porosity(
     if "resize" not in methods:
         return
     later = steps[methods.index("resize") + 1 :]
-    weighted = [step.method for step in later if _uses_porosity(step, ignore)]
+    weighted = [step.method for step in later if _uses_porosity(step)]
     if weighted:
         logger.warning(
             f"[restoration]: a resize step comes before steps that use the image "
@@ -179,7 +145,6 @@ def _warn_on_resize_before_porosity(
 
 def _build_step(
     step: RestorationStepConfig,
-    ignore: list[str],
     fluidflower: "Rig",
     grid: darsia.Image,
     image_porosity: "ImagePorosity | None" = None,
@@ -197,30 +162,62 @@ def _build_step(
             model = darsia.Resize(shape=resize.target_shape, interpolation="inter_area")
         return model, model(grid)
 
-    mask_factory = RestorationMaskFactory(fluidflower, grid, image_porosity)
-    ignore_mask = mask_factory.build_ignore_mask(ignore)
-    active_mask = None if ignore_mask is None else (~ignore_mask).astype(float)
+    if step.method == "denoising":
+        denoising = step.denoising_options or DenoisingConfig()
+        if denoising.denoiser == "volume_average":
+            volume_average = denoising.volume_average or VolumeAveragingConfig()
+            return _volume_average(volume_average, grid, image_porosity), grid
+        return _tvd(denoising.tvd or TVDConfig(), grid, image_porosity), grid
 
-    if step.method == "volume_average":
-        volume_averaging = step.volume_averaging_options or VolumeAveragingConfig()
-        if volume_averaging.mask == "image_porosity":
-            # Work on a copy as the stored image porosity is shared.
-            weight = _required(image_porosity).map_on(grid).copy()
-        elif volume_averaging.mask == "boolean_porosity":
-            weight = _required(image_porosity).boolean_on(grid).astype(float)
-        else:
-            weight = darsia.ones_like(grid, mode="voxels", dtype=float)
-        if active_mask is not None:
-            weight.img *= active_mask
-        model = darsia.VolumeAveraging(
-            rev=darsia.REV(size=volume_averaging.rev_size, img=grid),
-            weight=weight,
-        )
-        return model, grid
+    if step.method == "inpainting":
+        inpainting = step.inpainting_options or InpaintingConfig()
+        # The pores are the data: the fill always acts outside the boolean porosity.
+        mask = _not_boolean_porosity(image_porosity, grid)
+        fills = {
+            # The holes-only average: only the pores inform it.
+            "volume_average": lambda: darsia.VolumeAveraging(
+                rev=darsia.REV(size=inpainting.rev_size, img=grid),
+                weight=~mask,
+                mask=mask,
+            ),
+            "harmonic": lambda: darsia.HarmonicInpainting(
+                mask, cache_factorization=inpainting.cache_factorization
+            ),
+            "telea": lambda: darsia.TeleaInpainting(mask, radius=inpainting.radius),
+            "navier_stokes": lambda: darsia.NavierStokesInpainting(
+                mask, radius=inpainting.radius
+            ),
+            "biharmonic": lambda: darsia.BiharmonicInpainting(mask),
+        }
+        return fills[inpainting.fill](), grid
 
-    # TVD
-    options = step.tvd_options or TVDConfig()
+    raise NotImplementedError(f"Unknown restoration method {step.method!r}.")
 
+
+def _volume_average(
+    options: VolumeAveragingConfig,
+    grid: darsia.Image,
+    image_porosity: "ImagePorosity | None",
+) -> darsia.VolumeAveraging:
+    """The volume average of a denoising step, on a grid."""
+    if options.weight == "image_porosity":
+        # Read only by the average, so the stored image porosity is not copied.
+        weight = _required(image_porosity).map_on(grid)
+    elif options.weight == "boolean_porosity":
+        weight = _required(image_porosity).boolean_on(grid).astype(float)
+    else:
+        weight = darsia.ones_like(grid, mode="voxels", dtype=float)
+    return darsia.VolumeAveraging(
+        rev=darsia.REV(size=options.rev_size, img=grid), weight=weight
+    )
+
+
+def _tvd(
+    options: TVDConfig,
+    grid: darsia.Image,
+    image_porosity: "ImagePorosity | None",
+) -> darsia.TVD:
+    """The TVD of a denoising step, on a grid."""
     # Resolve porosity-based weight strings to actual arrays, forcing
     # "heterogeneous bregman" as the TVD method in those cases.
     tvd_method = options.method
@@ -242,11 +239,7 @@ def _build_step(
     if isinstance(weight, darsia.Image):
         weight = weight.img
 
-    if active_mask is not None:
-        weight = np.multiply(weight, active_mask)
-        tvd_method = "heterogeneous bregman"
-
-    model = darsia.TVD(
+    return darsia.TVD(
         method=tvd_method,
         weight=weight,
         max_num_iter=options.max_num_iter,
@@ -255,4 +248,3 @@ def _build_step(
         regularization=options.regularization,
         **options.kwargs,
     )
-    return model, grid
