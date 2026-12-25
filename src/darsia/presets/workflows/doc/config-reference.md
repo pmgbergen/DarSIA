@@ -64,7 +64,7 @@ Relative times count from the start of the experiment. Optional keys under
 experiment_start = "baseline"        # default: date of [data].baseline in the imaging protocols
 # experiment_start = "first image"   # earliest image in the imaging protocols
 # experiment_start = "image"         # with experiment_start_image = "<image>"
-# experiment_start = "injection start" # earliest injection start; needs an injection protocol
+# experiment_start = "injection start" # earliest injection start; needs injection_mode = "Load from CSV"
 # experiment_start = "date"          # with experiment_start_date = "2026-01-01 12:00:00"
 ```
 

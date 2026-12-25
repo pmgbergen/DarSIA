@@ -14,6 +14,7 @@ import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.time_data import TimeWindow
 from darsia.presets.workflows.results_folder import (
+    INJECTION,
     PRESSURE_TEMPERATURE,
     experiment_json,
     protocol_csv,
@@ -149,11 +150,18 @@ class ProtocolledExperiment:
             raise ValueError(
                 "Multiple [data].folders require [protocols].imaging to be a per-folder table."
             )
-        # The start and the pressure-temperature protocol as stored by the protocol
-        # setup, not the inputs in [protocols]
+        # The start and the protocols as stored by the protocol setup, not the inputs
+        # in [protocols]
         start_file = experiment_json(config.data.results)
         pressure_temperature = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
-        for stored in (start_file, pressure_temperature):
+        injection = (
+            None
+            if config.protocols.injection_mode == "none"
+            else protocol_csv(config.data.results, INJECTION)
+        )
+        for stored in (start_file, pressure_temperature, injection):
+            if stored is None:
+                continue
             if not stored.exists():
                 raise FileNotFoundError(
                     f"No {stored.name} at {stored.parent}: run the protocol setup "
@@ -168,7 +176,7 @@ class ProtocolledExperiment:
             data=config.data.data,
             imaging_protocol=config.protocols.imaging,
             start=start,
-            injection_protocol=config.protocols.injection_protocol(),
+            injection_protocol=injection,
             pressure_temperature_protocol=pressure_temperature,
             blacklist_protocol=config.protocols.blacklist,
         )

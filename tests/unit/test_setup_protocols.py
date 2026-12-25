@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -10,6 +11,7 @@ import pytest
 from PIL import Image
 
 from darsia.presets.workflows.config.protocols import ProtocolsConfig
+from darsia.presets.workflows.results_folder import INJECTION, protocol_csv
 from darsia.presets.workflows.setup.setup_protocols import (
     preview_protocol_setup_conflicts,
     setup_imaging_protocol,
@@ -35,7 +37,6 @@ results = "{(tmp_path / "results").as_posix()}"
 
 [protocols]
 injection_mode = "constant"
-injection = "{(tmp_path / "protocols" / "injection_protocol.csv").as_posix()}"
 pressure_temperature = "{(tmp_path / "protocols" / "pressure_temperature_protocol.csv").as_posix()}"
 imaging_mode = "ctime"
 
@@ -57,14 +58,14 @@ def test_setup_imaging_protocol_generates_the_csv_templates(tmp_path: Path) -> N
     setup_imaging_protocol(config_path, force=False)
 
     imaging_path = tmp_path / "protocols" / "imaging_protocol.csv"
-    injection_path = tmp_path / "protocols" / "injection_protocol.csv"
+    injection_path = protocol_csv(tmp_path / "results", INJECTION)
     pressure_path = tmp_path / "protocols" / "pressure_temperature_protocol.csv"
     assert imaging_path.exists()
+    # A constant injection, pressure and temperature are stored with the results,
+    # not at the path of a file of the user
     assert injection_path.exists()
-    # A constant pressure and temperature is stored with the results, not at the
-    # path of the user's file
     assert not pressure_path.exists()
-    assert (tmp_path / "results" / "setup" / "protocols").is_dir()
+    assert list((tmp_path / "protocols").iterdir()) == [imaging_path]
 
     imaging_df = pd.read_csv(imaging_path)
     assert set(imaging_df.columns) == {"path", "datetime"}
@@ -80,6 +81,13 @@ def test_setup_imaging_protocol_generates_the_csv_templates(tmp_path: Path) -> N
         "rate_kg/s",
     }
     assert injection_df["rate_kg/s"].iloc[0] == 0.0
+    # From time zero (the baseline, the default) to the last image
+    assert pd.to_datetime(injection_df["start"]).tolist() == [
+        datetime.fromtimestamp(now)
+    ]
+    assert pd.to_datetime(injection_df["end"]).tolist() == [
+        datetime.fromtimestamp(now + 60)
+    ]
 
 
 def test_setup_imaging_protocol_requires_force_for_existing_files(
@@ -109,8 +117,17 @@ def test_preview_protocol_setup_conflicts_lists_existing_targets(
     setup_imaging_protocol(config_path, force=False)
     conflicts = preview_protocol_setup_conflicts(config_path)
 
-    assert len(conflicts) == 2
+    # Only the generated imaging protocol: the stored protocols are always rewritten
+    assert conflicts == [tmp_path / "protocols" / "imaging_protocol.csv"]
     assert all(path.exists() for path in conflicts)
+
+
+def _with_injection_file(config: str, tmp_path: Path, mode: str | None) -> str:
+    """The config with an injection file, in the given mode (None: no mode)."""
+    keys = f'injection = "{(tmp_path / "injection_protocol.csv").as_posix()}"\n'
+    if mode is not None:
+        keys = f'injection_mode = "{mode}"\n' + keys
+    return config.replace('injection_mode = "constant"\n', keys)
 
 
 def test_injection_file_without_a_mode_is_refused(tmp_path: Path) -> None:
@@ -118,25 +135,38 @@ def test_injection_file_without_a_mode_is_refused(tmp_path: Path) -> None:
     be silently left out, so it is refused."""
     config_path = tmp_path / "config.toml"
     _write_config(
-        config_path,
-        _base_config(tmp_path).replace('injection_mode = "constant"\n', ""),
+        config_path, _with_injection_file(_base_config(tmp_path), tmp_path, None)
     )
-    with pytest.raises(ValueError, match="is set, but injection_mode = 'none'"):
+    with pytest.raises(ValueError, match="injection is set, but injection_mode is not"):
         preview_protocol_setup_conflicts(config_path)
 
 
-def test_injection_mode_without_a_file_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["none", "constant"])
+def test_injection_file_with_another_mode_is_ignored(tmp_path: Path, mode: str) -> None:
+    """The GUI keeps the file of a hidden field: only 'Load from CSV' reads it, and
+    the setup never writes it."""
+    _create_image(tmp_path / "images" / "img_0001.JPG", 1_700_000_000)
+    _create_image(tmp_path / "images" / "img_0002.JPG", 1_700_000_060)
+    config_path = tmp_path / "config.toml"
+    _write_config(
+        config_path, _with_injection_file(_base_config(tmp_path), tmp_path, mode)
+    )
+
+    assert ProtocolsConfig().load(config_path).injection_protocol() is None
+    setup_imaging_protocol(config_path)
+    assert not (tmp_path / "injection_protocol.csv").exists()
+    stored = protocol_csv(tmp_path / "results", INJECTION)
+    assert stored.exists() == (mode == "constant")
+
+
+def test_injection_from_csv_without_a_file_is_refused(tmp_path: Path) -> None:
     config_path = tmp_path / "config.toml"
     _write_config(
         config_path,
-        "\n".join(
-            line
-            for line in _base_config(tmp_path).splitlines()
-            if not line.startswith("injection =")
-        ),
+        _base_config(tmp_path).replace('"constant"', '"Load from CSV"'),
     )
-    with pytest.raises(ValueError, match="injection_mode = 'none'"):
-        preview_protocol_setup_conflicts(config_path)
+    with pytest.raises(ValueError, match="'Load from CSV' needs .*injection"):
+        setup_imaging_protocol(config_path)
 
 
 def test_protocol_config_defaults_to_exif_mode(tmp_path: Path) -> None:
@@ -194,7 +224,6 @@ results = "{(tmp_path / "results").as_posix()}"
 
 [protocols]
 injection_mode = "constant"
-injection = "{(tmp_path / "protocols" / "injection_protocol.csv").as_posix()}"
 pressure_temperature = "{(tmp_path / "protocols" / "pressure_temperature_protocol.csv").as_posix()}"
 imaging_mode = "ctime"
 
