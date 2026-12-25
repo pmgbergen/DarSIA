@@ -334,6 +334,11 @@ from .restoration.binaryinpaint import (
     BinaryRemoveSmallObjects as BinaryRemoveSmallObjects,
 )
 from .restoration.h1_regularization import H1_regularization as H1_regularization
+from .restoration.inpainting import BiharmonicInpainting as BiharmonicInpainting
+from .restoration.inpainting import HarmonicInpainting as HarmonicInpainting
+from .restoration.inpainting import Inpainting as Inpainting
+from .restoration.inpainting import NavierStokesInpainting as NavierStokesInpainting
+from .restoration.inpainting import TeleaInpainting as TeleaInpainting
 from .restoration.median import Median as Median
 from .restoration.resize import SINGLE_CALL_CHANNELS as SINGLE_CALL_CHANNELS
 from .restoration.resize import Resize as Resize
