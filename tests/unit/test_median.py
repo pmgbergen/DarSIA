@@ -1,7 +1,8 @@
 """Median over the REV of the pixels a boolean weight selects (e.g. the pores).
 
 Grains in the window do not shift the median of the pores; without a weight it is the
-plain median. The signal stays a float signal, resolved to 12 bit of its range.
+plain median. The signal stays a float signal, resolved to 2**bits levels of its range
+(8 bit by default).
 """
 
 import numpy as np
@@ -19,7 +20,8 @@ PORES = RNG.random(SHAPE) < 0.3
 """Scattered pores, fewer than half of the pixels."""
 SIGNAL = np.where(PORES, 0.8 + 0.01 * RNG.standard_normal(SHAPE), 0.0)
 """The pores hold about 0.8, the grains 0."""
-RESOLUTION = (SIGNAL.max() - SIGNAL.min()) / 4095
+RESOLUTION = (SIGNAL.max() - SIGNAL.min()) / 255
+"""Resolution of the median at the default 8 bit."""
 
 
 def test_is_a_restoration():
@@ -36,14 +38,15 @@ def test_grains_in_the_window_do_not_shift_the_median_of_the_pores():
     assert np.median(plain) == 0
 
 
-def test_without_weight_it_is_the_plain_median():
+@pytest.mark.parametrize("bits", [8, 10, 12])
+def test_without_weight_it_is_the_plain_median_within_the_resolution(bits):
     signal = RNG.random(SHAPE)
     inner = (slice(REV.size, -REV.size),) * 2
 
-    median = darsia.Median(REV)(signal)
+    median = darsia.Median(REV, bits=bits)(signal)
 
     expected = scipy.ndimage.median_filter(signal, size=REV.size)
-    resolution = (signal.max() - signal.min()) / 4095
+    resolution = (signal.max() - signal.min()) / (2**bits - 1)
     assert np.max(np.abs(median - expected)[inner]) <= resolution
 
 
@@ -65,7 +68,7 @@ def test_windows_without_pores_grow_the_rest_gets_zero():
     result = median(signal)
 
     assert [size for size, _ in median.growth] == [10, 20]
-    assert result[8, 8] == pytest.approx(0.5, abs=9.5 / 4095)
+    assert result[8, 8] == pytest.approx(0.5, abs=(9.0 - 0.5) / 255)
     assert result[-1, -1] == 0
     assert np.all(result[median.zero_indices] == 0)
 
@@ -80,6 +83,11 @@ def test_outside_the_mask_the_signal_is_kept():
 def test_the_weight_must_be_boolean():
     with pytest.raises(ValueError, match="boolean"):
         darsia.Median(REV, weight=PORES.astype(float))
+
+
+def test_bits_must_be_8_10_or_12():
+    with pytest.raises(ValueError, match="bits"):
+        darsia.Median(REV, bits=16)
 
 
 def test_image_in_image_out():
