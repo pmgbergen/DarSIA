@@ -14,8 +14,8 @@ from darsia.restoration.restoration import Restoration
 
 logger = logging.getLogger(__name__)
 
-LEVELS = 4096
-"""Levels of the median (12 bit): the range of each channel is mapped to them."""
+BITS = (8, 10, 12)
+"""Resolutions of the median: the range of each channel is mapped to 2**bits levels."""
 
 
 class Median(Restoration):
@@ -30,9 +30,11 @@ class Median(Restoration):
     it doubles there until it does, at most `max_doublings` times; pixels still without
     one get 0. With a mask, only the pixels of the mask get the median.
 
-    The median is taken by :func:`skimage.filters.rank.median` on 12-bit levels: the
-    range of each channel is mapped to 4096 levels, so values are resolved to
-    ``(max - min) / 4095``.
+    The median is taken by :func:`skimage.filters.rank.median` on integer levels: the
+    range of each channel is mapped to ``2**bits`` levels, so values are resolved to
+    ``(max - min) / (2**bits - 1)``. skimage counts through the levels to find each
+    median, so fewer bits are faster: where the median lies high in the range, 8 bit is
+    about four times as fast as 12 bit.
 
     """
 
@@ -42,6 +44,7 @@ class Median(Restoration):
         weight: Optional[Union[darsia.Image, np.ndarray]] = None,
         mask: Optional[Union[darsia.Image, np.ndarray]] = None,
         max_doublings: int = 4,
+        bits: int = 8,
     ) -> None:
         """Set up the median.
 
@@ -56,14 +59,21 @@ class Median(Restoration):
         max_doublings : int
             How often the window may double where it holds no selected pixel; 0 keeps
             the REV everywhere (such pixels get 0).
+        bits : int
+            Resolution of the median, one of `BITS`: the range of each channel is
+            mapped to ``2**bits`` levels.
 
         Raises
         ------
         ValueError
-            If the weight is not boolean.
+            If the weight is not boolean, or `bits` is not one of `BITS`.
 
         """
         super().__init__(weight=weight, mask=mask)
+        if bits not in BITS:
+            raise ValueError(f"Median: bits must be one of {BITS}, not {bits}.")
+        self.bits = bits
+        """Resolution of the median: ``2**bits`` levels over the range of a channel."""
         if self.weight is not None:
             self.weight = np.asarray(self.weight)
             if self.weight.dtype != bool:
@@ -152,8 +162,10 @@ class Median(Restoration):
         if high <= low:
             result = arr.astype(dtype, copy=True)
         else:
-            scale = (LEVELS - 1) / (high - low)
-            levels = np.rint((arr - low) * scale).astype(np.uint16)
+            scale = (2**self.bits - 1) / (high - low)
+            levels = np.rint((arr - low) * scale).astype(
+                np.uint8 if self.bits == 8 else np.uint16
+            )
             medians = self._rank_median(levels, self.weight, self.size)
             # The grown windows, on the bounding box of their pixels only.
             for size, indices in self.growth:
@@ -177,7 +189,7 @@ class Median(Restoration):
     ) -> np.ndarray:
         """Median of the levels over square windows, of the pixels the weight selects."""
         with warnings.catch_warnings():
-            # 12-bit levels are slower than 8 bit; skimage warns about it.
+            # More than 8 bit is slower; skimage warns about it.
             warnings.filterwarnings("ignore", message="Bad rank filter performance")
             return skimage.filters.rank.median(
                 levels, np.ones((size, size), dtype=bool), mask=weight
