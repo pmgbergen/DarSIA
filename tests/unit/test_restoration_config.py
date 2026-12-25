@@ -1,6 +1,7 @@
 """Unit tests for RestorationConfig parsing: steps, and the single method form."""
 
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
@@ -8,10 +9,13 @@ from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
     DenoisingConfig,
     InpaintingConfig,
+    MedianBits,
+    MedianConfig,
     RestorationConfig,
     TVDConfig,
     VolumeAveragingConfig,
 )
+from darsia.restoration.median import BITS
 
 
 def _write_toml(tmp_path: Path, content: str) -> Path:
@@ -110,10 +114,55 @@ def test_restoration_config_tvd_porosity_weight(tmp_path, weight):
     assert _tvd_options(tmp_path, f'weight = "{weight}"\n').weight == weight
 
 
+def _median_options(tmp_path, options: str = "") -> MedianConfig:
+    cfg_path = _write_toml(
+        tmp_path,
+        '[restoration]\nmethod = "denoising"\n\n'
+        f'[restoration.options]\ndenoiser = "median"\n{options}',
+    )
+    denoising = _single_step(RestorationConfig().load(cfg_path)).denoising_options
+    assert denoising.denoiser == "median"
+    assert denoising.volume_average is None and denoising.tvd is None
+    return denoising.median
+
+
+def test_restoration_config_median_defaults(tmp_path):
+    options = _median_options(tmp_path)
+    assert isinstance(options, MedianConfig)
+    assert options.rev_size == pytest.approx(0.005)
+    assert options.weight == "boolean_porosity"
+    assert options.bits == 8
+
+
+def test_restoration_config_median_custom_options(tmp_path):
+    options = _median_options(tmp_path, 'rev_size = 0.01\nweight = "none"\nbits = 12\n')
+    assert options.rev_size == pytest.approx(0.01)
+    assert options.weight == "none"
+    assert options.bits == 12
+
+
+@pytest.mark.parametrize(
+    "option, message",
+    [
+        ('weight = "image_porosity"', "median weight must be one of"),
+        ("bits = 16", "median bits must be one of"),
+    ],
+    ids=["image porosity weight", "16 bit"],
+)
+def test_restoration_config_median_rejects(tmp_path, option, message):
+    """The median takes a boolean weight only, and 8, 10 or 12 bit."""
+    with pytest.raises(ValueError, match=message):
+        _median_options(tmp_path, f"{option}\n")
+
+
+def test_restoration_config_median_bits_are_those_of_darsia():
+    assert get_args(MedianBits) == BITS
+
+
 def test_restoration_config_rejects_an_unknown_denoiser(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[[restoration.steps]]\nmethod = "denoising"\noptions = { denoiser = "median" }\n',
+        '[[restoration.steps]]\nmethod = "denoising"\noptions = { denoiser = "gauss" }\n',
     )
     with pytest.raises(ValueError, match="denoising denoiser must be one of"):
         RestorationConfig().load(cfg_path)

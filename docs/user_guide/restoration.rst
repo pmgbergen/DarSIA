@@ -17,7 +17,8 @@ Denoising
 * :class:`Median` -- median over the REV of the pixels a boolean weight selects
   (e.g. the pores of the boolean porosity, so grains do not shift it); without a
   weight the plain median. Float in and out, resolved to 8, 10 or 12 bit of the signal
-  range (``bits``, default 8; fewer bits are faster).
+  range (``bits``, default 8; fewer bits are faster). In a workflow: a ``denoising``
+  step of ``[restoration]`` with ``denoiser = "median"``.
 
 .. code-block:: python
 

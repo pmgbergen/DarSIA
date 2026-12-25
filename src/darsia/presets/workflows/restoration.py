@@ -11,6 +11,7 @@ import darsia
 from darsia.presets.workflows.config.restoration import (
     DenoisingConfig,
     InpaintingConfig,
+    MedianConfig,
     RestorationConfig,
     RestorationStepConfig,
     TVDConfig,
@@ -118,6 +119,8 @@ def _uses_porosity(step: RestorationStepConfig) -> bool:
         if denoising.denoiser == "volume_average":
             volume_average = denoising.volume_average or VolumeAveragingConfig()
             return volume_average.weight != "none"
+        if denoising.denoiser == "median":
+            return (denoising.median or MedianConfig()).weight != "none"
         return isinstance((denoising.tvd or TVDConfig()).weight, str)
     return False
 
@@ -167,6 +170,9 @@ def _build_step(
         if denoising.denoiser == "volume_average":
             volume_average = denoising.volume_average or VolumeAveragingConfig()
             return _volume_average(volume_average, grid, image_porosity), grid
+        if denoising.denoiser == "median":
+            median = denoising.median or MedianConfig()
+            return _median(median, grid, image_porosity), grid
         return _tvd(denoising.tvd or TVDConfig(), grid, image_porosity), grid
 
     if step.method == "inpainting":
@@ -209,6 +215,22 @@ def _volume_average(
         weight = darsia.ones_like(grid, mode="voxels", dtype=float)
     return darsia.VolumeAveraging(
         rev=darsia.REV(size=options.rev_size, img=grid), weight=weight
+    )
+
+
+def _median(
+    options: MedianConfig,
+    grid: darsia.Image,
+    image_porosity: "ImagePorosity | None",
+) -> darsia.Median:
+    """The median of a denoising step, on a grid."""
+    weight = None
+    if options.weight == "boolean_porosity":
+        weight = _required(image_porosity).boolean_on(grid).img.astype(bool)
+    return darsia.Median(
+        rev=darsia.REV(size=options.rev_size, img=grid),
+        weight=weight,
+        bits=options.bits,
     )
 
 

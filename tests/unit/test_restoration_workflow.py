@@ -9,6 +9,7 @@ from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
     DenoisingConfig,
     InpaintingConfig,
+    MedianConfig,
     RestorationConfig,
     RestorationStepConfig,
     TVDConfig,
@@ -41,6 +42,19 @@ def _tvd(options: TVDConfig) -> RestorationStepConfig:
     return RestorationStepConfig(
         method="denoising",
         denoising_options=DenoisingConfig(denoiser="tvd", tvd=options),
+    )
+
+
+def _median(
+    weight: str = "boolean_porosity", bits: int = 8, rev_size: float = 0.2
+) -> RestorationStepConfig:
+    """A denoising step with the median."""
+    return RestorationStepConfig(
+        method="denoising",
+        denoising_options=DenoisingConfig(
+            denoiser="median",
+            median=MedianConfig(rev_size=rev_size, weight=weight, bits=bits),
+        ),
     )
 
 
@@ -132,6 +146,32 @@ def test_build_restoration_inpainting_volume_average_keeps_the_pores():
         mask=~pores,
     )(signal)
     np.testing.assert_array_equal(restored, expected)
+
+
+def test_build_restoration_median_over_the_boolean_porosity():
+    """By default only the pixels of the boolean porosity enter the median; `bits` is
+    passed on."""
+    rig, pores = _grain_rig()
+    signal = np.random.default_rng(4).random(pores.shape)
+
+    restoration = _build(_config(_median(rev_size=0.4, bits=10)), rig)
+
+    median = restoration.models[0]
+    assert isinstance(median, darsia.Median)
+    np.testing.assert_array_equal(median.weight, pores)
+    assert median.bits == 10 and median.mask is None
+    expected = darsia.Median(
+        darsia.REV(size=0.4, img=rig.baseline), weight=pores, bits=10
+    )(signal)
+    np.testing.assert_array_equal(restoration(signal), expected)
+
+
+def test_build_restoration_plain_median():
+    rig, _ = _grain_rig()
+
+    median = _build(_config(_median(weight="none")), rig).models[0]
+
+    assert median.weight is None and median.bits == 8
 
 
 @pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])
@@ -286,6 +326,8 @@ def _inpainting(**options) -> RestorationStepConfig:
             False,
         ),
         ([_resize(0.5), _inpainting()], True),
+        ([_resize(0.5), _median()], True),
+        ([_resize(0.5), _median(weight="none")], False),
     ],
     ids=[
         "resize, average",
@@ -294,6 +336,8 @@ def _inpainting(**options) -> RestorationStepConfig:
         "resize, tvd with porosity",
         "resize, tvd",
         "resize, inpainting",
+        "resize, median",
+        "resize, plain median",
     ],
 )
 def test_build_restoration_warns_on_a_resize_before_the_porosity(caplog, steps, warned):
