@@ -195,6 +195,12 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
 A denoising step changes every pixel; to change only the pixels outside the boolean
 porosity, use an `inpainting` step.
 
+The options of a step's method and denoiser share one table, so a file holds the options
+of the chosen ones only. In the GUI, a method or denoiser that was not chosen in the file
+shows its defaults, not the stored values of the same name (the volume average's
+`weight` is not a TV weight); values you type are kept while you switch back and forth,
+and a save writes those of the chosen one.
+
 `inpainting` fills every pixel outside the boolean porosity (grains, pixels of uncertain
 color and the band at label boundaries) from the pores around them; the pores keep the
 measured signal. Its `fill` is `harmonic` (default; each filled pixel is the mean of its

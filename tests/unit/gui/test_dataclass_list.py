@@ -13,7 +13,11 @@ from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QLineEdit, Q
 
 from darsia.gui.ui.schema.dataclass_introspection import get_section_fields
 from darsia.gui.ui.settings import SettingsFactory, unwrap_composite_widget
-from darsia.presets.workflows.config.restoration import RestorationConfig
+from darsia.presets.workflows.config.restoration import (
+    RestorationConfig,
+    TVDConfig,
+    VolumeAveragingConfig,
+)
 
 
 @pytest.fixture
@@ -59,6 +63,14 @@ def _saved(factory, window) -> dict:
 
 def _control(entry, key):
     return unwrap_composite_widget(entry["group"]["sub_inputs"][key])
+
+
+def _group_control(entry, group, key):
+    """The control of a field of an option group (groups that share a table share
+    their keys, so `_control` finds the field of one group only)."""
+    return unwrap_composite_widget(
+        entry["group"]["sub_inputs"][group]["sub_inputs"][key]
+    )
 
 
 CONFIG = {
@@ -211,6 +223,62 @@ def test_options_of_the_same_name_are_saved_from_the_shown_method(qapp):
     assert "weight" not in steps[2]["options"] and "denoiser" not in steps[2]["options"]
 
 
+def test_a_switched_denoiser_or_method_starts_from_its_defaults(qapp):
+    """The stored options belong to the stored denoiser and method: a denoiser or
+    method chosen in the GUI shows its defaults, not the values of the same name."""
+    factory, window, result, _ = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {"method": "denoising", "options": {"weight": "none"}},
+                    {"method": "denoising", "options": {"weight": "boolean_porosity"}},
+                    {
+                        "method": "denoising",
+                        "options": {"denoiser": "tvd", "weight": 0.3},
+                    },
+                    {"method": "inpainting", "options": {"rev_size": 0.002}},
+                ]
+            }
+        }
+    )
+    entries = result["entries"]
+    for entry in entries[:2]:
+        _control(entry, "entry.options.denoiser").setCurrentText("tvd")
+    _control(entries[2], "entry.options.denoiser").setCurrentText("volume_average")
+    _control(entries[3], "entry.method").setCurrentText("denoising")
+
+    steps = _saved(factory, window)["steps"]
+
+    assert steps[0]["options"]["weight"] == TVDConfig().weight
+    assert steps[1]["options"]["weight"] == TVDConfig().weight
+    assert steps[2]["options"]["weight"] == VolumeAveragingConfig().weight
+    assert steps[3]["options"] == {
+        "denoiser": "volume_average",
+        "rev_size": VolumeAveragingConfig().rev_size,
+        "weight": VolumeAveragingConfig().weight,
+    }
+
+
+def test_values_typed_in_a_session_survive_flipping_the_denoiser(qapp):
+    factory, window, result, _ = _build(
+        {"restoration": {"steps": [{"method": "denoising"}]}}
+    )
+    (entry,) = result["entries"]
+    denoiser = _control(entry, "entry.options.denoiser")
+    average = _group_control(
+        entry, "entry.options.volume_average", "entry.options.weight"
+    )
+    tvd = _group_control(entry, "entry.options.tvd", "entry.options.weight")
+
+    average.setCurrentText("image_porosity")
+    denoiser.setCurrentText("tvd")
+    tvd.setText("0.5")
+    denoiser.setCurrentText("volume_average")
+
+    assert average.currentText() == "image_porosity" and tvd.text() == "0.5"
+    assert _saved(factory, window)["steps"][0]["options"]["weight"] == "image_porosity"
+
+
 def test_single_method_form_without_method_has_no_steps(qapp):
     factory, window, result, _ = _build({"restoration": {"method": "none"}})
 
@@ -338,3 +406,22 @@ def test_only_the_shown_group_in_the_parent_table_is_saved(qapp):
     steps = window.config_dict["toy"]["steps"]
     assert steps[0]["options"] == {"kind": "average", "size": 2.0, "weight": "none"}
     assert steps[1]["options"] == {"kind": "smooth", "weight": 0.3, "iterations": 5}
+
+
+def test_a_hidden_group_of_the_parent_table_starts_from_its_defaults(qapp):
+    """The stored `weight` belongs to the shown group; the hidden group shows its own
+    default, and a switch saves it."""
+    factory, window, result, _ = _build_toy(TOY)
+    average, smooth = result["entries"]
+    assert (
+        _group_control(average, "entry.options.smooth", "entry.options.weight").text()
+        == "0.1"
+    )
+
+    _control(average, "entry.options.kind").setCurrentText("smooth")
+    _control(smooth, "entry.options.kind").setCurrentText("average")
+    factory._sync_settings_inputs_to_config_dict()
+
+    steps = window.config_dict["toy"]["steps"]
+    assert steps[0]["options"] == {"kind": "smooth", "weight": 0.1, "iterations": 10}
+    assert steps[1]["options"] == {"kind": "average", "size": 1.0, "weight": "pores"}

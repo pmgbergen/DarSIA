@@ -335,6 +335,7 @@ def _build_fields(dataclass_type: type, key_prefix: str) -> list[dict[str, Any]]
 
             setting_dict = {
                 "key": own_key,
+                "storage_key": storage_key,
                 "type": "group",
                 "name": field.metadata.get("name", None),
                 "help": field.metadata.get("help", None),
