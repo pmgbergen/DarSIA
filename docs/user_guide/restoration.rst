@@ -14,7 +14,9 @@ Denoising
   interfaces (plume edges) while removing speckle. :func:`split_bregman_tvd`
   and the ``"heterogeneous bregman"`` method allow a spatially varying weight.
 * :func:`H1_regularization` -- smoother, cheaper H1 (Tikhonov) regularization.
-* :class:`Median` -- median filtering.
+* :class:`Median` -- median over the REV of the pixels a boolean weight selects
+  (e.g. the pores of the boolean porosity, so grains do not shift it); without a
+  weight the plain median. Float in and out, resolved to 12 bit of the signal range.
 
 .. code-block:: python
 
