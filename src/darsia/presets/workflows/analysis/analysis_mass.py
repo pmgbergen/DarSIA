@@ -25,6 +25,7 @@ from darsia.presets.workflows.analysis.progress import (
 from darsia.presets.workflows.analysis.scalar_products import (
     analysis_scalar_products,
     check_rescaling_possible,
+    requires_rescaled_modes,
     rescale_basis,
 )
 from darsia.presets.workflows.analysis.streaming import publish_stream_images
@@ -133,9 +134,6 @@ def analysis_mass_from_context(
             "Mass rescaling requires 'fluid_model' on color_to_mass_analysis."
         )
     fluid_model = color_to_mass_analysis.fluid_model
-    check_rescaling_possible(
-        fluid_model, experiment.injection_protocol, "Mass analysis"
-    )
 
     # Resolve ROI registry keys to actual ROI configs
     resolved_roi = config.roi_registry.resolve_rois(config.analysis.mass.roi)
@@ -162,6 +160,17 @@ def analysis_mass_from_context(
             if mode in SUPPORTED_ANALYSIS_MASS_EXPORT_MODES
         ]
     )
+
+    # Without an injection protocol, only the detected amounts: no exact amounts, and
+    # no rescaled products (they match the detected amount to the injected one)
+    has_injection = experiment.injection_protocol is not None
+    if has_injection or requires_rescaled_modes(
+        {mode.removeprefix("extensive_") for mode in export_modes}
+    ):
+        check_rescaling_possible(
+            fluid_model, experiment.injection_protocol, "Mass analysis"
+        )
+
     output_folders = {
         mode: field_map_folder(config.data.results, mode)
         for mode in SUPPORTED_ANALYSIS_MASS_EXPORT_MODES
@@ -245,12 +254,26 @@ def analysis_mass_from_context(
     detected_cols_aq = [
         f"{roi_config.name}_detected_mass_aq" for roi_config in resolved_roi.values()
     ]
-    exact_cols = [
-        f"{roi_config.name}_exact_mass" for roi_config in resolved_roi.values()
-    ]
-    volume_cols = (
-        ["detected_volume_total_m3", "exact_volume_total_m3"]
+    # The exact amounts and the rescaling come from the injection protocol
+    exact_total_cols = (
+        ["exact_mass_total", "detected_mass_total_rescaled", "mass_scaling_factor"]
+        if has_injection
+        else []
+    )
+    exact_cols = (
+        [f"{roi_config.name}_exact_mass" for roi_config in resolved_roi.values()]
+        if has_injection
+        else []
+    )
+    exact_volume_cols = (
+        ["exact_volume_total_m3"]
         + [f"{roi_config.name}_exact_volume_m3" for roi_config in resolved_roi.values()]
+        if has_injection
+        else []
+    )
+    volume_cols = (
+        ["detected_volume_total_m3"]
+        + exact_volume_cols
         + [
             f"{roi_config.name}_detected_volume_m3"
             for roi_config in resolved_roi.values()
@@ -259,15 +282,8 @@ def analysis_mass_from_context(
         else []
     )
     columns = (
-        [
-            "time",
-            "datetime",
-            "image_stem",
-            "detected_mass_total",
-            "exact_mass_total",
-            "detected_mass_total_rescaled",
-            "mass_scaling_factor",
-        ]
+        ["time", "datetime", "image_stem", "detected_mass_total"]
+        + exact_total_cols
         + exact_cols
         + detected_cols
         + detected_cols_g
@@ -307,12 +323,12 @@ def analysis_mass_from_context(
 
         products, rescaled = analysis_scalar_products(
             mass_analysis_result=mass_analysis_result,
-            requested_modes={
-                "rescaled_mass",
-                "rescaled_saturation_g",
-                "rescaled_concentration_aq",
-            }
-            | rescaled_phase_modes,
+            requested_modes=(
+                {"rescaled_mass", "rescaled_saturation_g", "rescaled_concentration_aq"}
+                | rescaled_phase_modes
+                if has_injection
+                else set()
+            ),
             geometry=fluidflower.geometry,
             injection_protocol=experiment.injection_protocol,
             fluid_model=fluid_model,
@@ -322,25 +338,27 @@ def analysis_mass_from_context(
         mass = products["mass_total"]
         mass_aq = products["mass_aq"]
         concentration_aq = products["concentration_aq"]
-        assert rescaled is not None
-        rescaled_mass = products["rescaled_mass"]
-        rescaled_concentration_aq = products["rescaled_concentration_aq"]
 
         # Store data to disk
         export_images: dict[str, darsia.Image] = {
             "mass": mass,
-            "rescaled_mass": rescaled_mass,
             "concentration_aq": concentration_aq,
-            "rescaled_concentration_aq": rescaled_concentration_aq,
             "mass_aq": mass_aq,
         }
         if has_gas:
             mass_g = products["mass_g"]
             saturation_g = products["saturation_g"]
-            rescaled_saturation_g = products["rescaled_saturation_g"]
             export_images["saturation_g"] = saturation_g
-            export_images["rescaled_saturation_g"] = rescaled_saturation_g
             export_images["mass_g"] = mass_g
+        if has_injection:
+            assert rescaled is not None
+            rescaled_mass = products["rescaled_mass"]
+            rescaled_concentration_aq = products["rescaled_concentration_aq"]
+            export_images["rescaled_mass"] = rescaled_mass
+            export_images["rescaled_concentration_aq"] = rescaled_concentration_aq
+            if has_gas:
+                rescaled_saturation_g = products["rescaled_saturation_g"]
+                export_images["rescaled_saturation_g"] = rescaled_saturation_g
         for mode in rescaled_phase_modes:
             if mode in products:
                 export_images[mode] = products[mode]
@@ -360,34 +378,45 @@ def analysis_mass_from_context(
 
         # Prepare row data for DataFrame
         row_data = {"time": image_time, "datetime": img.date, "image_stem": path.stem}
-        row_data["detected_mass_total"] = rescaled.detected_mass_total
-        row_data["exact_mass_total"] = rescaled.exact_mass_total
-        row_data["detected_mass_total_rescaled"] = fluidflower.geometry.integrate(
-            rescaled_mass
+        # The detected totals integrate the analysis result, as the rescaling does
+        row_data["detected_mass_total"] = fluidflower.geometry.integrate(
+            mass_analysis_result.mass
         )
-        row_data["mass_scaling_factor"] = rescaled.mass_scaling_factor
+        if has_injection:
+            row_data["exact_mass_total"] = rescaled.exact_mass_total
+            row_data["detected_mass_total_rescaled"] = fluidflower.geometry.integrate(
+                rescaled_mass
+            )
+            row_data["mass_scaling_factor"] = rescaled.mass_scaling_factor
         if volume_basis:
-            row_data["detected_volume_total_m3"] = rescaled.detected_volume_total
-            row_data["exact_volume_total_m3"] = rescaled.exact_volume_total
+            row_data["detected_volume_total_m3"] = float(
+                fluidflower.geometry.integrate(mass_analysis_result.concentration_aq)
+            )
+            if has_injection:
+                row_data["exact_volume_total_m3"] = rescaled.exact_volume_total
 
-        # Compute exact mass in ROIs and add to row data
+        # Exact and detected amounts in the ROIs
         for roi_config in resolved_roi.values():
             key = roi_config.name
             roi = roi_config.roi
             # Fetch exact mass from injection protocol; for a volume basis the mass is
             # the injected volume times the density of the fluid model
+            if has_injection:
+                if volume_basis:
+                    exact_volume_roi = experiment.injection_protocol.injected_volume(
+                        date=img.date, roi=roi
+                    )
+                    row_data[f"{key}_exact_volume_m3"] = exact_volume_roi
+                    row_data[f"{key}_exact_mass"] = exact_volume_roi * fluid_model.scale
+                else:
+                    row_data[f"{key}_exact_mass"] = (
+                        experiment.injection_protocol.injected_mass(
+                            date=img.date, roi=roi
+                        )
+                    )
             if volume_basis:
-                exact_volume_roi = experiment.injection_protocol.injected_volume(
-                    date=img.date, roi=roi_config.roi
-                )
-                exact_mass_roi = exact_volume_roi * fluid_model.scale
-                row_data[f"{key}_exact_volume_m3"] = exact_volume_roi
                 row_data[f"{key}_detected_volume_m3"] = geometry[key].integrate(
                     concentration_aq.subregion(roi)
-                )
-            else:
-                exact_mass_roi = experiment.injection_protocol.injected_mass(
-                    date=img.date, roi=roi_config.roi
                 )
 
             # Integrate over chosen roi
@@ -395,7 +424,6 @@ def analysis_mass_from_context(
             mass_aq_roi = geometry[key].integrate(mass_aq.subregion(roi))
 
             # Store
-            row_data[f"{key}_exact_mass"] = exact_mass_roi
             row_data[f"{key}_detected_mass"] = mass_roi
             if has_gas:
                 row_data[f"{key}_detected_mass_g"] = geometry[key].integrate(
@@ -414,15 +442,16 @@ def analysis_mass_from_context(
         mass_df.to_csv(csv_path, index=False)  # Log the current analysis results
         logger.info(f"Processed {path.stem} at time {image_time}")
 
-        for roi_config in resolved_roi.values():
-            key = roi_config.name
-            exact = row_data[f"{key}_exact_mass"]
-            detected = row_data[f"{key}_detected_mass"]
-            error = (detected - exact) / max(exact, 1e-8) if exact else 0
-            logger.info(
-                f"  {key}: detected={detected:.6f}, exact={exact:.6f}, "
-                f"error={error:.2%}"
-            )
+        if has_injection:
+            for roi_config in resolved_roi.values():
+                key = roi_config.name
+                exact = row_data[f"{key}_exact_mass"]
+                detected = row_data[f"{key}_detected_mass"]
+                error = (detected - exact) / max(exact, 1e-8) if exact else 0
+                logger.info(
+                    f"  {key}: detected={detected:.6f}, exact={exact:.6f}, "
+                    f"error={error:.2%}"
+                )
 
         if show:
             import matplotlib.pyplot as plt
@@ -438,12 +467,14 @@ def analysis_mass_from_context(
             "mass_source_image": img,
             "mass_total": mass,
             "mass_aq": mass_aq,
-            "rescaled_mass": rescaled_mass,
-            "rescaled_concentration_aq": rescaled_concentration_aq,
         }
+        if has_injection:
+            stream_payload["rescaled_mass"] = rescaled_mass
+            stream_payload["rescaled_concentration_aq"] = rescaled_concentration_aq
         if has_gas:
             stream_payload["mass_g"] = mass_g
-            stream_payload["rescaled_saturation_g"] = rescaled_saturation_g
+            if has_injection:
+                stream_payload["rescaled_saturation_g"] = rescaled_saturation_g
         publish_stream_images(
             stream_callback=stream_callback,
             image_payload=stream_payload,

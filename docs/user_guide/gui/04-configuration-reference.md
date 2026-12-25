@@ -294,8 +294,9 @@ are interpolated onto a map of `resolution` (height, width in pixels; default
 ```toml
 [protocols]
 imaging_mode = "exif"                 # or "ctime"
+injection_mode = "Load from CSV"      # default "none" (no injection), or "constant"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
-experiment_start = "injection start"  # or "first image", "baseline", "image", "date"
+experiment_start = "injection start"  # default "baseline"; or "first image", "image", "date"
 pressure_temperature_mode = "constant"  # or "Load from CSV" with pressure_temperature = "<file>.csv"
 pressure_bar = 1.013
 temperature_celsius = 20.0
@@ -306,6 +307,26 @@ temperature_celsius = 20.0
 `[protocols.imaging]` is **always** a per-folder table — one row per entry in
 `[data].folders`, with folder keys that must match exactly (for multiple
 folders, a value can also be `["<file>.xlsx", "Sheet1"]`).
+
+**Injection.** By default an experiment has no injection (`injection_mode = "none"`):
+no injection protocol. The analyses then write the detected amounts only. Rescaled
+products, the comparison and the rule `"injection start"` need an injection protocol
+and stop with a message. The calibration shows the detected amounts. An `injection`
+file without `injection_mode` stops with a message naming the mode.
+
+In the mode `"constant"`, `injection_rate` (in `injection_rate_unit`, a mass or a
+volume rate), `injection_coordinates` (x, y in meters) and the optional
+`injection_density` (kg/m3, gives a volume rate a mass) make a single injection from
+the start of the experiment (time zero) to the last image; no file of yours is
+needed. Choose the start of the experiment accordingly, for example the image or the
+date when the injection began. In the mode `"Load from CSV"`, `injection` is a CSV
+with the columns `id`, `location_x`, `location_y`, `start`, `end` and a rate column
+(`rate_kg/s`, `rate_g/min`, `rate_mL/min`, `rate_sccm` with `density kg/m3`, ...);
+if it does not exist yet, the protocol setup writes an empty template to fill in.
+
+Like the pressure-temperature protocol below, these are inputs only: the protocol
+setup stores the injection protocol in `<results>/setup/protocols/injection.csv`, and
+the analyses read only that file.
 
 The pressure-temperature protocol is used for **every** fluid: densities (and, for
 CO₂, solubility) depend on pressure and temperature, including their gradients over
@@ -328,10 +349,12 @@ every image, so images need no date for it.
 `[[data_interval]]` and the `time` column of the analysis results (in seconds).
 `experiment_start` (in the GUI: *Time zero*) chooses the rule that defines it:
 
-- `"injection start"` (the default): the earliest start in the injection protocol;
+- `"baseline"` (the default): the date of `[data].baseline` in the imaging protocols;
 - `"first image"`: the earliest image in the imaging protocols, over all folders;
-- `"baseline"`: the date of `[data].baseline` in the imaging protocols;
 - `"image"`: the date of `experiment_start_image` in the imaging protocols;
+- `"injection start"`: the earliest start in the injection protocol (needs
+  `injection_mode = "Load from CSV"`; a constant injection starts at the start of
+  the experiment);
 - `"date"`: `experiment_start_date`, a local date without a time zone, e.g.
   `"2026-01-01 12:00:00"`.
 
@@ -339,13 +362,14 @@ The dates of images come from the imaging protocols, not from the image files.
 `start_reference` (in the GUI: *Imaging anchor*) is not the start of the experiment:
 it anchors the timestamps of interval-mode imaging. The protocol setup stores
 the start with its rule in `<results>/setup/protocols/experiment.json`
-(`{"start": ..., "defined_by": "injection start"}`) and logs it; the analyses read
+(`{"start": ..., "defined_by": "baseline"}`) and logs it; the analyses read
 only that file. If the rule finds no start, for instance `"injection start"` without
-injections, the protocol setup stops before it stores the pressure-temperature
-protocol; run it again once the inputs are complete. Once the protocol setup has run,
-store the start again after changing the rule or its inputs
+injections, the protocol setup stops before it stores the injection and
+pressure-temperature protocols; run it again once the inputs are complete. Once the
+protocol setup has run, store the start again after changing the rule or its inputs
 (`user_interface_preprocessing --experiment-start`): it rereads the protocols,
-rewrites `experiment.json`, and needs no `--force`. In the GUI, the rule has its own
+rewrites `experiment.json` and the stored injection protocol (a constant injection
+starts at the start), and needs no `--force`. In the GUI, the rule has its own
 step in the preprocessing wizard (*Start of the experiment*), and Preprocessing →
 *Start of the experiment*, or the wizard's last step, stores the start again.
 

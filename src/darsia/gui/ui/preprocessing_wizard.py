@@ -183,15 +183,15 @@ STEPS = [
         "Start of the experiment",
         "Time zero, from which every time in the results counts.",
         (
-            "Pick what defines it: the earliest start in the injection protocol (the "
-            "default), the first image over all folders, the baseline image, an image "
-            "you choose, or a date you type in. The imaging and injection protocols "
-            "follow in the next steps; the dates of images come from the imaging "
-            "protocol. The protocol setup works out the start and stores it in "
-            "<results>/setup/protocols/experiment.json, the only place the analyses "
-            "read it. Changed only the rule? On the last step, untick 'Generate the "
-            "protocol CSV files' and keep 'Store the start of the experiment again': "
-            "no protocol file is overwritten."
+            "Pick what defines it: the baseline image (the default), the first image "
+            "over all folders, an image you choose, the earliest start in the "
+            "injection protocol (needs 'Load from CSV'), or a date you type in. The "
+            "imaging and injection protocols follow in the next steps; the dates of "
+            "images come from the imaging protocol. The protocol setup works out the "
+            "start and stores it in <results>/setup/protocols/experiment.json, the "
+            "only place the analyses read it. Changed only the rule? On the last "
+            "step, untick 'Generate the protocol CSV files' and keep 'Store the start "
+            "of the experiment again': no protocol file of yours is overwritten."
         ),
     ),
     (
@@ -205,8 +205,8 @@ STEPS = [
             "('interval') — useful when the camera fired every N seconds and the "
             "metadata is unreliable. Choose 'Load from CSV' if you already wrote the CSV "
             "yourself, and it will be left untouched. The imaging anchor sets where "
-            "'interval' timestamps count from, and where a constant injection begins. "
-            "It is not the start of the experiment, set on the previous step."
+            "'interval' timestamps count from. It is not the start of the experiment, "
+            "set on the previous step."
         ),
     ),
     (
@@ -214,15 +214,22 @@ STEPS = [
         "Injection protocol",
         "When injection ran, where, and at what rate.",
         (
-            "'constant' writes a single row spanning the whole run at the rate and "
-            "coordinates you give — right when the experiment injected steadily from "
-            "one port. Pick the rate's unit alongside it; a mass rate (kg/s, g/s, ...) "
-            "or a volume rate (mL/s, mL/min, mL/hr, for example for a tracer). The "
-            "fluid density is optional and only gives a volume rate an injected mass. "
-            "Coordinates (x, y) are in meters, in the same physical frame as the "
-            "rig's width/height. For anything time-varying, choose 'Load from CSV': "
-            "an existing file is left untouched, and if none exists yet you get an "
-            "empty template with just the column headers to fill in."
+            "'none' (the default) is for an experiment without injection: no protocol "
+            "is written, the injected amounts and the rescaled products are "
+            "unavailable, and the calibration shows the detected amounts only. "
+            "'constant' is a single row at the rate and coordinates you give — right "
+            "when the experiment injected steadily from one port. A constant injection "
+            "starts at time zero, the start of the experiment, and lasts until the "
+            "last image. Choose time zero accordingly, for example the image or the "
+            "date when the injection began. Pick the rate's unit alongside it; a mass "
+            "rate (kg/s, g/s, ...) or a volume rate (mL/s, mL/min, mL/hr, for example "
+            "for a tracer). The fluid density is optional and only gives a volume "
+            "rate an injected mass. Coordinates (x, y) are in meters, in the same "
+            "physical frame as the rig's width/height. For anything time-varying, "
+            "choose 'Load from CSV': your file is input only, and if none exists yet "
+            "you get an empty template with just the column headers to fill in. "
+            "Either way, the protocol setup stores the protocol the analyses use in "
+            "<results>/setup/protocols."
         ),
     ),
     (
@@ -825,14 +832,14 @@ class PreprocessingWizardDialog(QDialog):
             add("Experiment series", self._series_combo.currentText())
             add("Copied pieces", "\n".join(chosen) if chosen else "None selected")
 
-        rule = str(protocols.get("experiment_start", "injection start"))
+        rule = str(protocols.get("experiment_start", "baseline"))
         detail = {
             "date": protocols.get("experiment_start_date"),
             "image": protocols.get("experiment_start_image"),
         }.get(rule)
         add("Start of the experiment", f"{rule}: {detail}" if detail else rule)
         add("Imaging protocol", str(protocols.get("imaging_mode", "exif")))
-        add("Injection protocol", str(protocols.get("injection_mode", "constant")))
+        add("Injection protocol", str(protocols.get("injection_mode", "none")))
         add(
             "Pressure/temperature",
             str(protocols.get("pressure_temperature_mode", "constant")),

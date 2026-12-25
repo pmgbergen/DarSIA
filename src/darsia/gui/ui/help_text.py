@@ -19,9 +19,10 @@ HELP_TEXT_SETUP = {
 HELP_TEXT_PREPROCESSING = {
     "protocols": "Configure imaging protocols, timing, and data collection schedules.",
     "experiment_start": (
-        "Store the start of the experiment again from the protocol files as they are, "
-        "after changing the rule or its inputs; no protocol file is overwritten. The "
-        "protocol setup stores it as well."
+        "Store the start of the experiment, and the injection protocol, again from "
+        "the protocol files as they are, after changing the rule or its inputs; no "
+        "protocol file of yours is overwritten. The protocol setup stores them as "
+        "well."
     ),
     "crop": (
         "Interactively select the four corners of the FluidFlower region "

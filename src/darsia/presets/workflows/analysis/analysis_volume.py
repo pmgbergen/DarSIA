@@ -115,9 +115,10 @@ def analysis_volume_from_context(
         if has_gas
         else []
     )
-    # The injected volume is only known for protocols with a volumetric rate.
+    # The injected volume is only known for an injection protocol with a volumetric
+    # rate; an experiment without injection has none.
     injection_protocol = experiment.injection_protocol
-    has_exact_volume = getattr(injection_protocol, "has_volume", False)
+    has_exact_volume = injection_protocol is not None and injection_protocol.has_volume
     exact_cols = (
         [
             f"{roi_config.name}_exact_volume{unit}"

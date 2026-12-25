@@ -156,13 +156,15 @@ def calibration_color_to_mass_analysis_from_context(
     interpretation = config.physics.interpretation
     if not default:
         # The interactive calibration matches the injected quantity: the mass for CO2
-        # (with flash parameters), the volume for a single-phase tracer. Fail before
-        # loading anything else.
+        # (with flash parameters), the volume for a single-phase tracer; without an
+        # injection protocol it shows the detected amounts only. Fail before loading
+        # anything else.
         config.physics.require(
             "Interactive mass calibration", supported=("co2", "tracer")
         )
         if (
             not config.physics.system.is_multiphase
+            and experiment.injection_protocol is not None
             and not experiment.injection_protocol.has_volume
         ):
             raise ValueError(

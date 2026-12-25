@@ -15,11 +15,17 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
 - `--show`
 
 ## Purpose
-- Generate imaging/injection protocol CSV templates
+- Generate the imaging protocol CSV files, and an empty injection-protocol
+  template if `injection_mode = "Load from CSV"` and the file does not exist yet
 - Store the start of the experiment, from which relative times count, in
   `<results>/setup/protocols/experiment.json`, by the rule `[protocols].experiment_start`
-  (default: the earliest injection start), with the rule (`defined_by`); always
+  (default: the date of the baseline image), with the rule (`defined_by`); always
   rewritten, and read by the analyses
+- Store the injection protocol the analyses use in
+  `<results>/setup/protocols/injection.csv`: a single row from the start of the
+  experiment to the last image (`injection_mode = "constant"`), or a copy of the
+  user's file (`"Load from CSV"`, input only); none with `"none"`; always rewritten,
+  also by `--experiment-start`
 - Store the pressure/temperature protocol the analyses use in
   `<results>/setup/protocols/pressure_temperature.csv`, from the constant values in
   `[protocols]` or from the user's file (input only); always rewritten

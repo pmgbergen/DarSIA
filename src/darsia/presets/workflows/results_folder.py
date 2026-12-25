@@ -38,6 +38,8 @@ VOLUME_FIELDS = ("saturation_g", "concentration_aq")
 
 PRESSURE_TEMPERATURE = "pressure_temperature"
 """Pressure/temperature protocol as used by the analyses."""
+INJECTION = "injection"
+"""Injection protocol as used by the analyses."""
 
 
 def analysis_folder(results: Path, name: str) -> Path:
@@ -451,11 +453,12 @@ def _protocol_target_path(value: Any) -> Path | None:
 
 
 def _has_configured_protocol_files(merged: dict[str, Any]) -> bool:
-    """Whether every configured protocol file (imaging/injection), the stored
-    pressure-temperature protocol (`protocol_csv`) and the stored start of the
-    experiment (`experiment_json`) already exist on disk, regardless of mode.
+    """Whether every configured imaging protocol file, the stored pressure-temperature
+    and injection protocols (`protocol_csv`; injection unless `injection_mode` is
+    'none') and the stored start of the experiment (`experiment_json`) already exist
+    on disk.
 
-    Protocol paths are arbitrary user-configured locations, not necessarily
+    Imaging protocol paths are arbitrary user-configured locations, not necessarily
     anywhere near <results>/setup, so this checks the actual configured paths
     directly rather than guessing a subfolder and looking for "any" file in it.
     """
@@ -470,13 +473,12 @@ def _has_configured_protocol_files(merged: dict[str, Any]) -> bool:
             target = _protocol_target_path(value)
             if target is not None:
                 targets.append(target)
-    target = _protocol_target_path(protocols.get("injection"))
-    if target is not None:
-        targets.append(target)
-    # The pressure-temperature protocol and the start, as stored by the protocol setup
+    # The protocols and the start, as stored by the protocol setup
     results = _results_folder_from_merged_config(merged)
     if results is not None:
         targets.append(protocol_csv(results, PRESSURE_TEMPERATURE))
+        if str(protocols.get("injection_mode", "none")).lower() != "none":
+            targets.append(protocol_csv(results, INJECTION))
         targets.append(experiment_json(results))
 
     if not targets:
