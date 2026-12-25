@@ -64,6 +64,9 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
 
 SCENARIOS = {
     "co2": dict(crop=True, fluid="co2", pressure_temperature="constant"),
+    "co2_without_injection": dict(
+        crop=True, fluid="co2", pressure_temperature="constant", injection=False
+    ),
     "co2_changing": dict(crop=False, fluid="co2", pressure_temperature="changing"),
     "tracer": dict(crop=False, fluid="tracer", pressure_temperature="constant"),
     "illumination": dict(illumination=True),
@@ -71,7 +74,8 @@ SCENARIOS = {
     "illumination_quantiles": dict(illumination=True, quantiles=(10, 50, 90)),
     "illumination_axis": dict(illumination=True, axis=True),
 }
-"""Synthetic experiments: CO2 with a curvature crop of the full image; CO2 without a
+"""Synthetic experiments: CO2 with a curvature crop of the full image, also without an
+injection protocol (time zero is then the first image); CO2 without a
 crop (the physical size then comes from `[rig]` alone) and with a pressure/temperature
 protocol that changes over time; a tracer without a crop; CO2 (with crop) under uneven
 light and the illumination correction from colour statistics, also with a red block in
@@ -82,6 +86,10 @@ the channels and the axis-based correction after it."""
 
 def _fluid(scenario: str) -> str:
     return SCENARIOS[scenario].get("fluid", "co2")
+
+
+def _injection(scenario: str) -> bool:
+    return SCENARIOS[scenario].get("injection", True)
 
 
 @pytest.fixture(scope="module", params=list(SCENARIOS))
@@ -163,10 +171,12 @@ def analysed(experiment, calibrated) -> Path:
     return calibrated
 
 
-def test_start_of_the_experiment(results):
-    """The protocol setup stores the start, the injection start, with its rule."""
+def test_start_of_the_experiment(scenario, results):
+    """The protocol setup stores the start with its rule: the injection start, or
+    without an injection protocol the first image (the baseline, at the same date)."""
+    rule = "injection start" if _injection(scenario) else "first image"
     stored = json.loads(experiment_json(results).read_text())
-    assert stored == {"start": START.isoformat(), "defined_by": "injection start"}
+    assert stored == {"start": START.isoformat(), "defined_by": rule}
 
 
 def test_labels_and_facies(experiment, results):
@@ -339,12 +349,14 @@ def test_gas_extent_in_metres(scenario, experiment, analysed):
         ), f"image {k}"
 
 
-def test_mass_grows_with_the_injection(experiment, analysed):
+def test_mass_grows_with_the_injection(scenario, experiment, analysed):
     """No mass in the baseline; the detected mass grows with the injected one.
 
     The default mass calibration is not fitted, so the amount is only checked to the
     order of magnitude (catches unit errors), not quantitatively.
     """
+    if not _injection(scenario):
+        pytest.skip("No injection protocol; the reference pins the detected masses.")
     mass = pd.read_csv(analysed / "sparse_data" / "integrated_mass.csv")
     assert len(mass) == len(experiment.images)
     detected = mass["detected_mass_total"].to_numpy()
@@ -401,6 +413,22 @@ REFERENCE = {
 }
 """Integrated masses (kg) and volumes (m3) per image of `integrated_mass.csv`, for the
 scenarios with even light (the illumination scenarios have none)."""
+# Without an injection protocol, the detected masses are those with it
+REFERENCE["co2_without_injection"] = {
+    column: values
+    for column, values in REFERENCE["co2"].items()
+    if not column.startswith("exact")
+}
+
+
+def test_detected_amounts_only_without_injection(scenario, analysed):
+    """Without an injection protocol, the mass analysis writes the detected amounts
+    only: no exact amounts and no rescaling."""
+    if _injection(scenario):
+        pytest.skip("With an injection protocol.")
+    columns = pd.read_csv(analysed / "sparse_data" / "integrated_mass.csv").columns
+    found = [c for c in columns if "exact" in c or "rescaled" in c or "scaling" in c]
+    assert found == []
 
 
 def test_masses_match_the_reference(scenario, analysed):
