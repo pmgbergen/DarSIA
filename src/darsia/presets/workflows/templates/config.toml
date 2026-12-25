@@ -35,6 +35,7 @@ measurements = "./data/depth_measurements.csv"
 depth_map = "./data/depth_map.npz"
 
 [protocols]
+# injection_mode = "constant" (default), "Load from CSV", or "none" (no injection)
 injection = "./data/injection_protocol.csv"
 imaging = "./data/imaging_protocol.csv"
 # For multi-folder [data].folders, use:

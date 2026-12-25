@@ -184,8 +184,9 @@ STEPS = [
         "Time zero, from which every time in the results counts.",
         (
             "Pick what defines it: the earliest start in the injection protocol (the "
-            "default), the first image over all folders, the baseline image, an image "
-            "you choose, or a date you type in. The imaging and injection protocols "
+            "default; not with injection mode 'none'), the first image over all "
+            "folders, the baseline image, an image you choose, or a date you type "
+            "in. The imaging and injection protocols "
             "follow in the next steps; the dates of images come from the imaging "
             "protocol. The protocol setup works out the start and stores it in "
             "<results>/setup/protocols/experiment.json, the only place the analyses "
@@ -222,7 +223,10 @@ STEPS = [
             "Coordinates (x, y) are in meters, in the same physical frame as the "
             "rig's width/height. For anything time-varying, choose 'Load from CSV': "
             "an existing file is left untouched, and if none exists yet you get an "
-            "empty template with just the column headers to fill in."
+            "empty template with just the column headers to fill in. Choose 'none' "
+            "for an experiment without injection: no protocol is written, the "
+            "injected amounts and the rescaled products are unavailable, and the "
+            "calibration shows the detected amounts only."
         ),
     ),
     (

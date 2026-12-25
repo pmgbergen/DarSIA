@@ -15,7 +15,8 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
 - `--show`
 
 ## Purpose
-- Generate imaging/injection protocol CSV templates
+- Generate imaging/injection protocol CSV templates (no injection protocol with
+  `injection_mode = "none"`)
 - Store the start of the experiment, from which relative times count, in
   `<results>/setup/protocols/experiment.json`, by the rule `[protocols].experiment_start`
   (default: the earliest injection start), with the rule (`defined_by`); always

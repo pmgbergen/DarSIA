@@ -12,7 +12,7 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
 - `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
-- `[protocols]`: imaging, injection, blacklist, pressure_temperature inputs, imaging setup mode, and the rule for the start of the experiment.
+- `[protocols]`: imaging, injection (or none: `injection_mode = "none"`), blacklist, pressure_temperature inputs, imaging setup mode, and the rule for the start of the experiment.
 - `[color]`: centralized color embedding registry (`[color.path.*]`, `[color.range.*]`, `[color.channel.*]`).
 - `[calibration]`: calibration entrypoints (`[calibration.color]`, `[calibration.mass]`).
 - `[analysis]`: analysis data and feature-specific subsections.
@@ -61,7 +61,7 @@ Relative times count from the start of the experiment. Optional keys under
 
 ```toml
 [protocols]
-experiment_start = "injection start" # default
+experiment_start = "injection start" # default; needs an injection protocol
 # experiment_start = "first image"   # earliest image in the imaging protocols
 # experiment_start = "baseline"      # date of [data].baseline in the imaging protocols
 # experiment_start = "image"         # with experiment_start_image = "<image>"
