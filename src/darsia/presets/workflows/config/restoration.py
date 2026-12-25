@@ -26,14 +26,15 @@ class VolumeAveragingConfig:
         },
     )
     mask: VolumeAveragingMask = field(
-        default="image_porosity",
+        default="boolean_porosity",
         metadata={
             "name": "Mask",
             "help": (
-                "'image_porosity': average weighted by the image porosity of Setup > "
-                "Image porosity (pixels with porosity 0, e.g. the boundary band, do not "
-                "contribute); 'boolean_porosity': average over the pixels of the "
-                "boolean porosity, equally weighted; 'none': plain average."
+                "'boolean_porosity': average over the pixels of the boolean porosity of "
+                "Setup > Image porosity, equally weighted (only sure pore pixels inform "
+                "the pore concentration); 'image_porosity': average weighted by the "
+                "image porosity (pixels with porosity 0, e.g. the boundary band, do not "
+                "contribute); 'none': plain average."
             ),
             "options": list(get_args(VolumeAveragingMask)),
         },

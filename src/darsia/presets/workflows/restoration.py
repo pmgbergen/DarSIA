@@ -131,6 +131,7 @@ def build_restoration(
     steps = [step for step in restoration_config.steps if step.active]
     if len(steps) == 0:
         return None
+    _warn_on_resize_before_porosity(steps, restoration_config.ignore)
 
     grid = fluidflower.baseline
     models = []
@@ -140,6 +141,40 @@ def build_restoration(
         )
         models.append(model)
     return RestorationSteps(models, grid)
+
+
+def _uses_porosity(step: RestorationStepConfig, ignore: list[str]) -> bool:
+    """Whether a step weights or masks the signal by the image porosity."""
+    if step.method == "volume_average":
+        options = step.volume_averaging_options or VolumeAveragingConfig()
+        return options.mask != "none" or len(ignore) > 0
+    if step.method == "tvd":
+        options = step.tvd_options or TVDConfig()
+        return isinstance(options.weight, str) or len(ignore) > 0
+    return False
+
+
+def _warn_on_resize_before_porosity(
+    steps: list[RestorationStepConfig], ignore: list[str]
+) -> None:
+    """Warn if a resize step comes before a step that uses the image porosity.
+
+    The resize averages the signal by area, grains and pores alike; the porosity of a
+    later step cannot take the grains out again.
+
+    """
+    methods = [step.method for step in steps]
+    if "resize" not in methods:
+        return
+    later = steps[methods.index("resize") + 1 :]
+    weighted = [step.method for step in later if _uses_porosity(step, ignore)]
+    if weighted:
+        logger.warning(
+            f"[restoration]: a resize step comes before steps that use the image "
+            f"porosity ({', '.join(weighted)}). The resize averages grains and pores "
+            "alike, so the grains stay in the signal; to keep them out, move the "
+            "resize after these steps."
+        )
 
 
 def _build_step(

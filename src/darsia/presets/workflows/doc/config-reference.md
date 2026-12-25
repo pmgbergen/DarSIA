@@ -136,7 +136,7 @@ side = true
   `"image_porosity"` is the continuous map, `"boolean_porosity"` the map > `tol`,
   `"none"` not used.
   - restoration: `volume_average` option `mask = "none" | "image_porosity" |
-    "boolean_porosity"` (default `"image_porosity"`), ignore masks `"image_porosity"` /
+    "boolean_porosity"` (default `"boolean_porosity"`), ignore masks `"image_porosity"` /
     `"boolean_porosity"`, TVD `weight = "image_porosity"` / `"boolean_porosity"`;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
     pixels of the ROIs): calibrate on the boolean porosity only;
@@ -316,9 +316,13 @@ options = { weight = 0.1, method = "chambolle" }
     `[corrections.resize]`: `mode = "scale"` with `scale`, or
     `mode = "target_shape"` with `target_shape = [rows, cols]`.
   - `"volume_average"`: averages over a representative elementary volume; options
-    `rev_size` in meters and `mask` (default `"image_porosity"`: weighted by the
-    stored image porosity, see the image porosity section; `"boolean_porosity"`: over
-    the pixels of the boolean porosity, equally weighted; `"none"`: plain average).
+    `rev_size` in meters and `mask` (default `"boolean_porosity"`: over the pixels of
+    the boolean porosity, equally weighted, so only sure pore pixels inform the pore
+    concentration, whatever a mixed pixel shows; `"image_porosity"`: weighted by the
+    stored image porosity, see the image porosity section; `"none"`: plain average).
+    Where the REV around a pixel holds no weight (a hole larger than the REV), the
+    REV doubles there until it does, at most 4 times (16 REVs); pixels still without
+    weight get 0.
   - `"tvd"`: total variation denoising; options `method`, `weight` (a number,
     `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`, `omega`,
     `regularization`.
@@ -339,7 +343,10 @@ options = { weight = 0.1, method = "chambolle" }
   (porosity, ignore masks, labels of expert knowledge regions, pressure and
   temperature) is taken on that grid with `darsia.transfer`: labels and masks at the
   center of each pixel, fields by area averaging. The REV size of a volume averaging
-  step is in meters, so it covers the same area on any grid.
+  step is in meters, so it covers the same area on any grid. A resize averages the
+  signal of grains and pores alike, so steps that use the image porosity (a porosity
+  `mask` or `weight`, or `ignore`) cannot take the grains out after it; the factory
+  warns about that order. To keep the grains out, put the resize after these steps.
 - **Single method:** `[restoration] method = "..."` with `[restoration.options]` is
   read as one step (the form before the list of steps). A file uses either the steps
   or a single method, not both.

@@ -33,6 +33,7 @@ def test_restoration_config_volume_average_defaults(tmp_path):
     assert step.active
     assert isinstance(step.volume_averaging_options, VolumeAveragingConfig)
     assert step.volume_averaging_options.rev_size == pytest.approx(0.005)  # default
+    assert step.volume_averaging_options.mask == "boolean_porosity"  # default
 
 
 def test_restoration_config_volume_average_custom_rev_size(tmp_path):

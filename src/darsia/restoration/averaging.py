@@ -37,10 +37,21 @@ class REV:
 
 
 class VolumeAveraging:
-    """Average a field over representative elementary volumes (:class:`REV`)."""
+    """Average a field over representative elementary volumes (:class:`REV`).
+
+    Each pixel gets the mean of the field over the REV around it, weighted by the mask:
+    ``sum(mask * field) / sum(mask)`` over the window. Where the window holds no weight
+    (a hole larger than the REV), the REV doubles there until it does, at most
+    `max_doublings` times; pixels still without weight get 0.
+
+    """
 
     def __init__(
-        self, rev: REV, mask: darsia.Image, labels: Optional[darsia.Image] = None
+        self,
+        rev: REV,
+        mask: darsia.Image,
+        labels: Optional[darsia.Image] = None,
+        max_doublings: int = 4,
     ) -> None:
         """Set up the volume averaging.
 
@@ -52,6 +63,9 @@ class VolumeAveraging:
             Mask.
         labels : Image
             Labels; activating heterogeneous analysis, if not None.
+        max_doublings : int
+            How often the REV may double where its window holds no weight; 0 keeps the
+            REV everywhere (such pixels get 0).
         """
         self.rev_size = rev.size
         """Size of the REV."""
@@ -59,18 +73,37 @@ class VolumeAveraging:
         """Mask."""
         self.labels = labels
         """Labels."""
-        self.mean_pore_volume = self._heterogeneous_uniform_filter(
-            self.mask.astype(float).img
-        )
+        weight = self.mask.astype(float).img
+        self.mean_pore_volume = self._heterogeneous_uniform_filter(weight)
         """Mean pore volume."""
         tol = 1e-12
-        self.zero_indices = np.where(self.mean_pore_volume < tol)
-        """Zero indices in the mean pore volume."""
+        empty = self.mean_pore_volume < tol
+        num_empty = int(np.count_nonzero(empty))
+
+        # Where the window holds no weight, double it until it does.
+        self.growth: list[tuple[int, tuple[np.ndarray, ...], np.ndarray]] = []
+        """Per doubling of the REV: its size, the pixels it fills, and their mean
+        weights."""
+        size = self.rev_size
+        for _ in range(max_doublings):
+            if not empty.any():
+                break
+            size *= 2
+            indices = np.nonzero(empty)
+            mean_weight = self._heterogeneous_uniform_filter(weight, size)[indices]
+            filled = mean_weight >= tol
+            filled_indices = tuple(index[filled] for index in indices)
+            self.growth.append((size, filled_indices, mean_weight[filled]))
+            empty[filled_indices] = False
+        self.zero_indices = np.nonzero(empty)
+        """Pixels without weight in the largest REV; they get 0."""
 
         # User output
         logger.info(
-            f"""Number of zero indices in pore volume identification: """
-            f"""{len(self.zero_indices[0])}"""
+            f"Volume averaging: {num_empty} pixels without weight in the REV "
+            f"({self.rev_size} px); filled by doubling the REV: "
+            f"{[len(indices[0]) for _, indices, _ in self.growth]}; left at 0: "
+            f"{len(self.zero_indices[0])}"
         )
 
     @overload  # type: ignore [override]
@@ -140,22 +173,36 @@ class VolumeAveraging:
             Two-dimensional volume averaged array.
         """
         masked_data = np.multiply(arr, self.mask.img)
+        # The averages over the grown REVs first, at their pixels only (one full
+        # filtered array at a time).
+        grown = [
+            self._heterogeneous_uniform_filter(masked_data, size)[indices] / mean_weight
+            for size, indices, mean_weight in self.growth
+        ]
         result = self._heterogeneous_uniform_filter(masked_data)
         del masked_data
-        if result.dtype == np.result_type(result, self.mean_pore_volume):
-            np.divide(result, self.mean_pore_volume, out=result)
-        else:
-            result = np.divide(result, self.mean_pore_volume)
+        # Pixels without weight in the REV are overwritten below.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if result.dtype == np.result_type(result, self.mean_pore_volume):
+                np.divide(result, self.mean_pore_volume, out=result)
+            else:
+                result = np.divide(result, self.mean_pore_volume)
+        for (_, indices, _), values in zip(self.growth, grown):
+            result[indices] = values
         result[self.zero_indices] = 0
         return result
 
-    def _heterogeneous_uniform_filter(self, data: np.ndarray) -> np.ndarray:
+    def _heterogeneous_uniform_filter(
+        self, data: np.ndarray, size: Optional[int] = None
+    ) -> np.ndarray:
         """Application of a uniform filter to heterogeneous data.
 
         Parameters
         ----------
         data : np.ndarray
             Data.
+        size : int, optional
+            Size of the window in pixels; the REV size by default.
 
         Returns
         -------
@@ -163,7 +210,7 @@ class VolumeAveraging:
             Filtered data.
         """
         if self.labels is None:
-            return scipy.ndimage.uniform_filter(data, size=self.rev_size)
+            return scipy.ndimage.uniform_filter(data, size=size or self.rev_size)
         else:
             raise NotImplementedError("Heterogeneous analysis is not yet implemented.")
 

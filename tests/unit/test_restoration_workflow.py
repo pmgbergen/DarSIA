@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -79,7 +80,9 @@ def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averag
     restoration_config = _config(
         RestorationStepConfig(
             method="volume_average",
-            volume_averaging_options=VolumeAveragingConfig(rev_size=0.005),
+            volume_averaging_options=VolumeAveragingConfig(
+                rev_size=0.005, mask="image_porosity"
+            ),
         ),
         ignore=["boolean_porosity"],
     )
@@ -145,6 +148,65 @@ def test_build_restoration_volume_averaging_with_default_rev_size():
     restoration = _build(restoration_config, _rig(shape=(10, 10)))
     assert isinstance(restoration, RestorationSteps)
     assert isinstance(restoration.models[0], darsia.VolumeAveraging)
+
+
+def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
+    """By default only the pixels of the boolean porosity count, equally weighted."""
+    boolean_porosity = np.ones((10, 10), dtype=bool)
+    boolean_porosity[3:5, 2:7] = False
+    image_porosity = np.where(boolean_porosity, 0.8, 0.1)
+
+    restoration = _build(
+        RestorationConfig().load({"method": "volume_average"}),
+        _rig(
+            shape=(10, 10),
+            image_porosity=image_porosity,
+            boolean_porosity=boolean_porosity,
+        ),
+    )
+
+    np.testing.assert_array_equal(
+        restoration.models[0].mask.img, boolean_porosity.astype(float)
+    )
+
+
+@pytest.mark.parametrize(
+    "weight, ignore",
+    [("image_porosity", []), ("boolean_porosity", []), (0.1, ["boolean_porosity"])],
+    ids=["image porosity", "boolean porosity", "ignore mask"],
+)
+def test_build_restoration_runs_heterogeneous_tvd(weight, ignore):
+    """Regression test: the routes to 'heterogeneous bregman' run the real TVD with the
+    configured regularization (it also reached the solver as an unknown keyword)."""
+    boolean_porosity = np.ones((8, 8), dtype=bool)
+    boolean_porosity[2:4, 3:6] = False
+    image_porosity = np.where(boolean_porosity, 0.8, 0.1)
+    options = TVDConfig(weight=weight, regularization=0.1, max_num_iter=5)
+    restoration = _build(
+        _config(
+            RestorationStepConfig(method="tvd", tvd_options=options), ignore=ignore
+        ),
+        _rig(
+            shape=(8, 8),
+            image_porosity=image_porosity,
+            boolean_porosity=boolean_porosity,
+        ),
+    )
+    signal = np.random.default_rng(2).random((8, 8))
+
+    restored = restoration(signal)
+
+    tvd = restoration.models[0]
+    assert tvd.method == "heterogeneous bregman"
+    expected = darsia.split_bregman_tvd(
+        signal,
+        mu=tvd.weight,
+        omega=options.omega,
+        ell=0.1,
+        max_num_iter=5,
+        eps=options.eps,
+    )
+    np.testing.assert_allclose(restored, expected)
 
 
 @pytest.mark.parametrize("active", [[], [False, False]])
@@ -231,6 +293,61 @@ def test_build_restoration_takes_rig_data_on_the_grid_after_a_resize(monkeypatch
 
     # Porosity averaged onto the 2 x 2 grid, the ignored upper half (center sampled)
     np.testing.assert_allclose(captured["weight"], [[0.0, 0.0], [0.2, 0.4]])
+
+
+def _volume_average(mask: str = "boolean_porosity") -> RestorationStepConfig:
+    return RestorationStepConfig(
+        method="volume_average",
+        volume_averaging_options=VolumeAveragingConfig(rev_size=0.2, mask=mask),
+    )
+
+
+@pytest.mark.parametrize(
+    "steps, ignore, warned",
+    [
+        ([_resize(0.5), _volume_average()], [], True),
+        ([_volume_average(), _resize(0.5)], [], False),
+        ([_resize(0.5), _volume_average("none")], [], False),
+        ([_resize(0.5), _volume_average("none")], ["boolean_porosity"], True),
+        (
+            [
+                _resize(0.5),
+                RestorationStepConfig(
+                    method="tvd", tvd_options=TVDConfig(weight="image_porosity")
+                ),
+            ],
+            [],
+            True,
+        ),
+        (
+            [
+                _resize(0.5),
+                RestorationStepConfig(method="tvd", tvd_options=TVDConfig()),
+            ],
+            [],
+            False,
+        ),
+    ],
+    ids=[
+        "resize, average",
+        "average, resize",
+        "resize, plain average",
+        "resize, plain average, ignore",
+        "resize, tvd with porosity",
+        "resize, tvd",
+    ],
+)
+def test_build_restoration_warns_on_a_resize_before_the_porosity(
+    caplog, steps, ignore, warned
+):
+    """A resize averages grains into the signal; later porosity weights cannot undo it."""
+    with caplog.at_level(
+        logging.WARNING, logger="darsia.presets.workflows.restoration"
+    ):
+        _build(_config(*steps, ignore=ignore), _rig(shape=(20, 40)))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("resize step comes before" in message for message in messages) == warned
 
 
 def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid():
