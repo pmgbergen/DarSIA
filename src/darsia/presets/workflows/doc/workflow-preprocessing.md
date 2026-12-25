@@ -19,7 +19,7 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
   `injection_mode = "none"`)
 - Store the start of the experiment, from which relative times count, in
   `<results>/setup/protocols/experiment.json`, by the rule `[protocols].experiment_start`
-  (default: the earliest injection start), with the rule (`defined_by`); always
+  (default: the date of the baseline image), with the rule (`defined_by`); always
   rewritten, and read by the analyses
 - Store the pressure/temperature protocol the analyses use in
   `<results>/setup/protocols/pressure_temperature.csv`, from the constant values in

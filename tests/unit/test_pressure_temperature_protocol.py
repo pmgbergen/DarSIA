@@ -84,7 +84,6 @@ baseline = "img_0001.JPG"
 results = "{(tmp_path / "results").as_posix()}"
 
 [protocols]
-injection = "{(tmp_path / "protocols" / "injection.csv").as_posix()}"
 imaging_mode = "ctime"
 {protocols}
 

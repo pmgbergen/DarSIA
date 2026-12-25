@@ -206,9 +206,10 @@ def make_synthetic_experiment(
         "constant" (1.013 bar, 20 C in the config) or "changing" (a protocol file from
         1.0 bar, 20 C at the start to 1.2 bar, 30 C at the last image).
     injection : bool
-        Whether the experiment has an injection protocol; without one, the config
-        says `injection_mode = "none"` and time zero is the first image (the
-        baseline, at the start of the injection: the same time axis).
+        Whether the experiment has an injection protocol, and time zero is its
+        start; without one, the config keeps the defaults (no injection, time
+        zero is the baseline, here also the start of the injection: the same
+        time axis).
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
@@ -329,10 +330,11 @@ def make_synthetic_experiment(
         )
         injection_config = (
             'injection_mode = "Load from CSV"\n'
+            'experiment_start = "injection start"\n'
             f'injection = "{_toml_path(injection_csv)}"'
         )
     else:
-        injection_config = 'injection_mode = "none"\nexperiment_start = "first image"'
+        injection_config = ""
     if pressure_temperature == "changing":
         protocol = meta / "pressure_temperature.csv"
         protocol.write_text(

@@ -102,6 +102,7 @@ def test_save_settings_path_map_round_trip_into_protocol_setup(tmp_path: Path) -
     settings_inputs["protocols.imaging"] = imaging_widget
 
     # protocols.injection and pressure_temperature: mock QLineEdit with valid paths
+    settings_inputs["protocols.injection_mode"] = MockComboBox("constant")
     injection_edit = MockLineEdit(str(injection_csv))
     settings_inputs["protocols.injection"] = injection_edit
 

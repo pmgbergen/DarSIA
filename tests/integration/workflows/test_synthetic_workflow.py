@@ -75,7 +75,7 @@ SCENARIOS = {
     "illumination_axis": dict(illumination=True, axis=True),
 }
 """Synthetic experiments: CO2 with a curvature crop of the full image, also without an
-injection protocol (time zero is then the first image); CO2 without a
+injection protocol (time zero is then the baseline); CO2 without a
 crop (the physical size then comes from `[rig]` alone) and with a pressure/temperature
 protocol that changes over time; a tracer without a crop; CO2 (with crop) under uneven
 light and the illumination correction from colour statistics, also with a red block in
@@ -173,8 +173,8 @@ def analysed(experiment, calibrated) -> Path:
 
 def test_start_of_the_experiment(scenario, results):
     """The protocol setup stores the start with its rule: the injection start, or
-    without an injection protocol the first image (the baseline, at the same date)."""
-    rule = "injection start" if _injection(scenario) else "first image"
+    without an injection protocol the baseline (the default, at the same date)."""
+    rule = "injection start" if _injection(scenario) else "baseline"
     stored = json.loads(experiment_json(results).read_text())
     assert stored == {"start": START.isoformat(), "defined_by": rule}
 

@@ -29,9 +29,6 @@ FIRST_IMAGE = datetime(2026, 1, 1, 12, 0, 0)
 INJECTION_START = FIRST_IMAGE + timedelta(minutes=30)
 """Start of the first injection of the injection protocol."""
 
-NO_INJECTION = 'injection_mode = "none"'
-"""[protocols] key of an experiment without injection."""
-
 
 def _config(
     tmp_path: Path,
@@ -100,7 +97,11 @@ def _experiment(path: Path) -> darsia.ProtocolledExperiment:
 
 def test_start_is_the_earliest_injection_start(tmp_path: Path) -> None:
     later = INJECTION_START + timedelta(hours=2)
-    path = _config(tmp_path, _injection(tmp_path, [later, INJECTION_START]))
+    path = _config(
+        tmp_path,
+        'experiment_start = "injection start"\n'
+        + _injection(tmp_path, [later, INJECTION_START]),
+    )
     setup_imaging_protocol(path)
 
     assert _stored_start(tmp_path) == {
@@ -111,7 +112,11 @@ def test_start_is_the_earliest_injection_start(tmp_path: Path) -> None:
 
 
 def test_start_of_a_constant_injection_is_the_first_image(tmp_path: Path) -> None:
-    path = _config(tmp_path, f'injection = "{(tmp_path / "injection.csv").as_posix()}"')
+    path = _config(
+        tmp_path,
+        'experiment_start = "injection start"\ninjection_mode = "constant"\n'
+        f'injection = "{(tmp_path / "injection.csv").as_posix()}"',
+    )
     setup_imaging_protocol(path)
     assert _stored_start(tmp_path)["start"] == FIRST_IMAGE.isoformat()
 
@@ -121,7 +126,8 @@ def test_start_needs_injections(tmp_path: Path) -> None:
     injection = tmp_path / "injection.csv"
     path = _config(
         tmp_path,
-        f'injection_mode = "Load from CSV"\ninjection = "{injection.as_posix()}"',
+        'experiment_start = "injection start"\ninjection_mode = "Load from CSV"\n'
+        f'injection = "{injection.as_posix()}"',
     )
     with pytest.raises(ValueError, match="has no injections"):
         setup_imaging_protocol(path)
@@ -130,29 +136,27 @@ def test_start_needs_injections(tmp_path: Path) -> None:
 
 
 def test_injection_mode_needs_a_file(tmp_path: Path) -> None:
-    """Without a file, the default injection mode 'constant' names both fixes."""
-    path = _config(tmp_path, "")
+    """Without a file, the mode 'constant' names both fixes."""
+    path = _config(tmp_path, 'injection_mode = "constant"')
     with pytest.raises(ValueError, match="needs .*injection.*injection_mode = 'none'"):
         setup_imaging_protocol(path)
 
 
 def test_injection_start_needs_an_injection_protocol(tmp_path: Path) -> None:
-    path = _config(tmp_path, NO_INJECTION)
+    path = _config(tmp_path, 'experiment_start = "injection start"')
     with pytest.raises(ValueError, match="no injection protocol.*'none'"):
         setup_imaging_protocol(path)
     assert not experiment_json(tmp_path / "results").exists()
 
 
-def test_experiment_without_injection(tmp_path: Path) -> None:
-    """With injection_mode 'none', a configured file is neither written nor read."""
-    injection = tmp_path / "injection.csv"
-    path = _config(
-        tmp_path,
-        f'experiment_start = "first image"\n{NO_INJECTION}\n'
-        f'injection = "{injection.as_posix()}"',
-    )
+def test_defaults_are_no_injection_and_the_baseline(tmp_path: Path) -> None:
+    """By default, an experiment has no injection, and time zero is the baseline."""
+    path = _config(tmp_path, "")
     setup_imaging_protocol(path)
-    assert not injection.exists()
+    assert _stored_start(tmp_path) == {
+        "start": FIRST_IMAGE.isoformat(),
+        "defined_by": "baseline",
+    }
     assert _experiment(path).injection_protocol is None
 
 
@@ -175,18 +179,11 @@ def test_experiment_uses_the_stored_start(tmp_path: Path) -> None:
     assert _experiment(path).experiment_start == stored
 
 
-def test_default_rule_is_the_injection_start(tmp_path: Path) -> None:
-    config = FluidFlowerConfig(
-        _config(tmp_path, ""), require_data=False, require_results=False
-    )
-    assert config.protocols.experiment_start == "injection start"
-
-
 def test_start_is_the_first_image_of_all_folders(tmp_path: Path) -> None:
     later = FIRST_IMAGE + timedelta(days=1)
     path = _config(
         tmp_path,
-        f'experiment_start = "first image"\n{NO_INJECTION}',
+        'experiment_start = "first image"',
         folders={"a": later, "b": FIRST_IMAGE},
     )
     setup_imaging_protocol(path)
@@ -203,7 +200,7 @@ def test_start_is_the_date_of_the_baseline_in_the_imaging_protocol(
     the modification time of the file."""
     path = _config(
         tmp_path,
-        f'experiment_start = "baseline"\n{NO_INJECTION}',
+        'experiment_start = "baseline"',
         imaging_mode="Load from CSV",
     )
     baseline = FIRST_IMAGE - timedelta(days=3)
@@ -222,8 +219,7 @@ def test_start_is_the_date_of_the_baseline_in_the_imaging_protocol(
 def test_start_is_the_date_of_a_chosen_image(tmp_path: Path) -> None:
     path = _config(
         tmp_path,
-        'experiment_start = "image"\nexperiment_start_image = "img_0002.JPG"\n'
-        + NO_INJECTION,
+        'experiment_start = "image"\nexperiment_start_image = "img_0002.JPG"',
     )
     setup_imaging_protocol(path)
     assert _stored_start(tmp_path) == {
@@ -240,7 +236,7 @@ def test_start_is_a_given_date(tmp_path: Path, value: str) -> None:
     """Quoted with a space or a 'T', or a TOML date without quotes."""
     path = _config(
         tmp_path,
-        f'experiment_start = "date"\nexperiment_start_date = {value}\n{NO_INJECTION}',
+        f'experiment_start = "date"\nexperiment_start_date = {value}',
     )
     setup_imaging_protocol(path)
     assert _stored_start(tmp_path) == {
@@ -273,7 +269,7 @@ def test_start_is_a_given_date(tmp_path: Path, value: str) -> None:
 def test_rule_without_a_start_is_refused(
     tmp_path: Path, keys: str, match: str
 ) -> None:
-    path = _config(tmp_path, f"{keys}\n{NO_INJECTION}")
+    path = _config(tmp_path, keys)
     with pytest.raises(ValueError, match=match):
         setup_imaging_protocol(path)
     assert not experiment_json(tmp_path / "results").exists()
@@ -306,7 +302,7 @@ def test_start_is_stored_again_without_regenerating_the_protocols(
 
 
 def test_start_step_needs_the_imaging_protocols(tmp_path: Path) -> None:
-    path = _config(tmp_path, f'experiment_start = "first image"\n{NO_INJECTION}')
+    path = _config(tmp_path, 'experiment_start = "first image"')
     with pytest.raises(FileNotFoundError, match="--protocol"):
         setup_experiment_start(path)
 

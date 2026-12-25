@@ -35,7 +35,7 @@ measurements = "./data/depth_measurements.csv"
 depth_map = "./data/depth_map.npz"
 
 [protocols]
-# injection_mode = "constant" (default), "Load from CSV", or "none" (no injection)
+injection_mode = "Load from CSV"  # default "none" (no injection), or "constant"
 injection = "./data/injection_protocol.csv"
 imaging = "./data/imaging_protocol.csv"
 # For multi-folder [data].folders, use:
@@ -44,8 +44,8 @@ imaging = "./data/imaging_protocol.csv"
 # "/abs/path/to/folder_b" = ["./data/imaging_protocol_b.xlsx", "Sheet1"]
 pressure_temperature = "./data/pressure_temperature_protocol.csv"
 imaging_mode = "exif"
-# start of the experiment: "injection start", "first image", "baseline",
-# "image" (with experiment_start_image) or "date" (with experiment_start_date)
+# start of the experiment: "baseline" (default), "first image", "image" (with
+# experiment_start_image), "injection start" or "date" (with experiment_start_date)
 experiment_start = "injection start"
 
 [labeling]

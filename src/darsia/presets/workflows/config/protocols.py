@@ -41,8 +41,6 @@ _SUPPORTED_INJECTION_RATE_UNITS = {
     "mL/min",
     "mL/hr",
 }
-# Volumetric units need a fluid density to convert to the kg/s DarSIA uses internally.
-_VOLUMETRIC_INJECTION_RATE_UNITS = ["mL/s", "mL/min", "mL/hr"]
 
 
 def _parse_protocol_value(
@@ -248,6 +246,25 @@ class ImagingProtocolConfig:
 class InjectionProtocolConfig:
     """When injection ran, where, and at what rate."""
 
+    injection_mode: str = field(
+        default="none",
+        metadata={
+            "name": "Injection mode",
+            "help": (
+                "'none' (the default): no injection protocol, for an experiment "
+                "without injection; the injected amounts and the rescaled products "
+                "are then unavailable, and the calibration shows the detected amounts "
+                "only. 'constant' writes a single-row protocol from the rate and "
+                "coordinates below, spanning the whole run; 'Load from CSV' leaves "
+                "an existing injection-protocol file alone, or writes an empty "
+                "(header-only) template if none exists yet. Both need the file "
+                "below."
+            ),
+            "options": ["none", "constant", "Load from CSV"],
+            "group": "Operating conditions",
+        },
+    )
+    """Injection mode: 'none', 'constant' or 'Load from CSV'."""
     injection: Path | tuple[Path, str] | None = field(
         default=None,
         metadata={
@@ -263,24 +280,6 @@ class InjectionProtocolConfig:
         },
     )
     """Path to the injection protocol file or (file, sheet)."""
-    injection_mode: str = field(
-        default="constant",
-        metadata={
-            "name": "Injection mode",
-            "help": (
-                "'constant' writes a single-row protocol from the rate and "
-                "coordinates below, spanning the whole run; 'Load from CSV' leaves "
-                "an existing injection-protocol file alone, or writes an empty "
-                "(header-only) template if none exists yet. Both need the file "
-                "above. 'none': no injection protocol, for an experiment without "
-                "injection; the injected amounts and the rescaled products are then "
-                "unavailable, and the calibration shows the detected amounts only."
-            ),
-            "options": ["constant", "Load from CSV", "none"],
-            "group": "Operating conditions",
-        },
-    )
-    """Injection mode: 'constant', 'Load from CSV' or 'none'."""
     injection_rate_unit: str = field(
         default="kg/s",
         metadata={
@@ -323,10 +322,7 @@ class InjectionProtocolConfig:
                 "the fluid model. Ignored for mass-based units (kg/s, g/s, "
                 "g/min, g/hr)."
             ),
-            "depends_on": {
-                "field": "injection_rate_unit",
-                "value": _VOLUMETRIC_INJECTION_RATE_UNITS,
-            },
+            "depends_on": {"field": "injection_mode", "value": "constant"},
             "group": "Operating conditions",
         },
     )
@@ -358,10 +354,18 @@ class InjectionProtocolConfig:
             self.injection = None
 
         self.injection_mode = _normalize_mode(
-            sec.get("injection_mode", "constant"),
+            sec.get("injection_mode", "none"),
             _SUPPORTED_INJECTION_MODES,
             key="[protocols].injection_mode",
         )
+        # A file without a mode would silently be no injection
+        if self.injection_mode == "none" and self.injection is not None:
+            raise ValueError(
+                "[protocols].injection is set, but injection_mode = 'none' (the "
+                "default: no injection protocol). Set injection_mode = 'Load from CSV' "
+                "(or 'constant') to use it, and experiment_start = 'injection start' "
+                "to count time from the injection; or remove [protocols].injection."
+            )
 
         self.injection_rate_unit = _normalize_mode(
             sec.get("injection_rate_unit", "kg/s"),
@@ -436,25 +440,26 @@ class ExperimentStartConfig:
     """
 
     experiment_start: str = field(
-        default="injection start",
+        default="baseline",
         metadata={
             "name": "Time zero",
             "help": (
                 "What defines the start of the experiment, from which relative times "
-                "count ([[data_interval]] and the time of the results): the earliest "
-                "start in the injection protocol, the first image in the imaging "
-                "protocols, the baseline image or a chosen image (their dates in the "
-                "imaging protocols), or a date given here. The protocol setup stores "
-                "it in <results>/setup/protocols/experiment.json; after changing "
-                "this, store it again (Preprocessing → Start of the experiment, or the "
+                "count ([[data_interval]] and the time of the results): the baseline "
+                "image (the default), the first image in the imaging protocols or a "
+                "chosen image (their dates in the imaging protocols), the earliest "
+                "start in the injection protocol (needs one), or a date given here. "
+                "The protocol setup stores it in "
+                "<results>/setup/protocols/experiment.json; after changing this, "
+                "store it again (Preprocessing → Start of the experiment, or the "
                 "wizard's last step)."
             ),
-            "options": ["injection start", "first image", "baseline", "image", "date"],
+            "options": ["baseline", "first image", "image", "injection start", "date"],
             "group": "Experiment start",
         },
     )
-    """Rule for the start of the experiment: 'injection start', 'first image',
-    'baseline', 'image' or 'date'."""
+    """Rule for the start of the experiment: 'baseline', 'first image', 'image',
+    'injection start' or 'date'."""
     experiment_start_image: Path | None = field(
         default=None,
         metadata={
@@ -488,7 +493,7 @@ class ExperimentStartConfig:
         """Read the keys of the start of the experiment from a flat [protocols]
         section, and check those the chosen rule needs."""
         self.experiment_start = _normalize_mode(
-            sec.get("experiment_start", "injection start"),
+            sec.get("experiment_start", "baseline"),
             _SUPPORTED_EXPERIMENT_STARTS,
             key="[protocols].experiment_start",
         )

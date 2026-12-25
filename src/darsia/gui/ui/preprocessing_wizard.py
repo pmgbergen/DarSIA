@@ -183,11 +183,11 @@ STEPS = [
         "Start of the experiment",
         "Time zero, from which every time in the results counts.",
         (
-            "Pick what defines it: the earliest start in the injection protocol (the "
-            "default; not with injection mode 'none'), the first image over all "
-            "folders, the baseline image, an image you choose, or a date you type "
-            "in. The imaging and injection protocols "
-            "follow in the next steps; the dates of images come from the imaging "
+            "Pick what defines it: the baseline image (the default), the first image "
+            "over all folders, an image you choose, the earliest start in the "
+            "injection protocol (needs one), or a date you type in. The imaging and "
+            "injection protocols follow in the next steps; the dates of images come "
+            "from the imaging "
             "protocol. The protocol setup works out the start and stores it in "
             "<results>/setup/protocols/experiment.json, the only place the analyses "
             "read it. Changed only the rule? On the last step, untick 'Generate the "
@@ -215,6 +215,9 @@ STEPS = [
         "Injection protocol",
         "When injection ran, where, and at what rate.",
         (
+            "'none' (the default) is for an experiment without injection: no protocol "
+            "is written, the injected amounts and the rescaled products are "
+            "unavailable, and the calibration shows the detected amounts only. "
             "'constant' writes a single row spanning the whole run at the rate and "
             "coordinates you give — right when the experiment injected steadily from "
             "one port. Pick the rate's unit alongside it; a mass rate (kg/s, g/s, ...) "
@@ -223,10 +226,7 @@ STEPS = [
             "Coordinates (x, y) are in meters, in the same physical frame as the "
             "rig's width/height. For anything time-varying, choose 'Load from CSV': "
             "an existing file is left untouched, and if none exists yet you get an "
-            "empty template with just the column headers to fill in. Choose 'none' "
-            "for an experiment without injection: no protocol is written, the "
-            "injected amounts and the rescaled products are unavailable, and the "
-            "calibration shows the detected amounts only."
+            "empty template with just the column headers to fill in."
         ),
     ),
     (
@@ -829,14 +829,14 @@ class PreprocessingWizardDialog(QDialog):
             add("Experiment series", self._series_combo.currentText())
             add("Copied pieces", "\n".join(chosen) if chosen else "None selected")
 
-        rule = str(protocols.get("experiment_start", "injection start"))
+        rule = str(protocols.get("experiment_start", "baseline"))
         detail = {
             "date": protocols.get("experiment_start_date"),
             "image": protocols.get("experiment_start_image"),
         }.get(rule)
         add("Start of the experiment", f"{rule}: {detail}" if detail else rule)
         add("Imaging protocol", str(protocols.get("imaging_mode", "exif")))
-        add("Injection protocol", str(protocols.get("injection_mode", "constant")))
+        add("Injection protocol", str(protocols.get("injection_mode", "none")))
         add(
             "Pressure/temperature",
             str(protocols.get("pressure_temperature_mode", "constant")),

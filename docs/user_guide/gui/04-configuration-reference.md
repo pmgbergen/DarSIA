@@ -294,9 +294,9 @@ are interpolated onto a map of `resolution` (height, width in pixels; default
 ```toml
 [protocols]
 imaging_mode = "exif"                 # or "ctime"
-injection_mode = "constant"           # or "Load from CSV", "none" (no injection)
+injection_mode = "Load from CSV"      # default "none" (no injection), or "constant"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
-experiment_start = "injection start"  # or "first image", "baseline", "image", "date"
+experiment_start = "injection start"  # default "baseline"; or "first image", "image", "date"
 pressure_temperature_mode = "constant"  # or "Load from CSV" with pressure_temperature = "<file>.csv"
 pressure_bar = 1.013
 temperature_celsius = 20.0
@@ -308,11 +308,12 @@ temperature_celsius = 20.0
 `[data].folders`, with folder keys that must match exactly (for multiple
 folders, a value can also be `["<file>.xlsx", "Sheet1"]`).
 
-**Injection.** An experiment without injection sets `injection_mode = "none"`: no
-injection protocol, and no `injection` file. The analyses then write the detected
-amounts only. Rescaled products, the comparison and the rule `"injection start"`
-need an injection protocol and stop with a message. The calibration shows the
-detected amounts.
+**Injection.** By default an experiment has no injection (`injection_mode = "none"`):
+no injection protocol, and no `injection` file; a set `injection` stops with a
+message naming the mode. The analyses then write the detected amounts only.
+Rescaled products, the comparison and the rule `"injection start"` need an
+injection protocol and stop with a message. The calibration shows the detected
+amounts.
 
 The pressure-temperature protocol is used for **every** fluid: densities (and, for
 CO₂, solubility) depend on pressure and temperature, including their gradients over
@@ -335,11 +336,11 @@ every image, so images need no date for it.
 `[[data_interval]]` and the `time` column of the analysis results (in seconds).
 `experiment_start` (in the GUI: *Time zero*) chooses the rule that defines it:
 
-- `"injection start"` (the default): the earliest start in the injection protocol
-  (needs an injection protocol);
+- `"baseline"` (the default): the date of `[data].baseline` in the imaging protocols;
 - `"first image"`: the earliest image in the imaging protocols, over all folders;
-- `"baseline"`: the date of `[data].baseline` in the imaging protocols;
 - `"image"`: the date of `experiment_start_image` in the imaging protocols;
+- `"injection start"`: the earliest start in the injection protocol (needs an
+  injection protocol);
 - `"date"`: `experiment_start_date`, a local date without a time zone, e.g.
   `"2026-01-01 12:00:00"`.
 
@@ -347,7 +348,7 @@ The dates of images come from the imaging protocols, not from the image files.
 `start_reference` (in the GUI: *Imaging anchor*) is not the start of the experiment:
 it anchors the timestamps of interval-mode imaging. The protocol setup stores
 the start with its rule in `<results>/setup/protocols/experiment.json`
-(`{"start": ..., "defined_by": "injection start"}`) and logs it; the analyses read
+(`{"start": ..., "defined_by": "baseline"}`) and logs it; the analyses read
 only that file. If the rule finds no start, for instance `"injection start"` without
 injections, the protocol setup stops before it stores the pressure-temperature
 protocol; run it again once the inputs are complete. Once the protocol setup has run,
