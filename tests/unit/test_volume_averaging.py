@@ -47,7 +47,7 @@ def _image(array: np.ndarray) -> darsia.Image:
 def _averaging(weight: np.ndarray, **kwargs) -> darsia.VolumeAveraging:
     rev = darsia.REV(size=float(PERIOD), img=_image(weight))
     assert rev.size == PERIOD
-    return darsia.VolumeAveraging(rev=rev, mask=_image(weight), **kwargs)
+    return darsia.VolumeAveraging(rev=rev, weight=_image(weight), **kwargs)
 
 
 def _hole(start: int, stop: int) -> np.ndarray:

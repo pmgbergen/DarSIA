@@ -1,13 +1,14 @@
 """Module with tools for volume averaging."""
 
 import logging
-from typing import Optional, Union, overload
+from typing import Optional, Union
 
 import numpy as np
 import scipy.ndimage
 import skimage
 
 import darsia
+from darsia.restoration.restoration import Restoration
 
 logger = logging.getLogger(__name__)
 
@@ -36,22 +37,25 @@ class REV:
         """Size of the REV in number of voxels."""
 
 
-class VolumeAveraging:
+class VolumeAveraging(Restoration):
     """Average a field over representative elementary volumes (:class:`REV`).
 
-    Each pixel gets the mean of the field over the REV around it, weighted by the mask:
-    ``sum(mask * field) / sum(mask)`` over the window. Where the window holds no weight
-    (a hole larger than the REV), the REV doubles there until it does, at most
-    `max_doublings` times; pixels still without weight get 0.
+    Each pixel gets the mean of the field over the REV around it, weighted:
+    ``sum(weight * field) / sum(weight)`` over the window. Where the window holds no
+    weight (a hole larger than the REV), the REV doubles there until it does, at most
+    `max_doublings` times; pixels still without weight get 0. With a mask, only the
+    pixels of the mask get the average; elsewhere the input is kept. A boolean weight
+    with its holes as the mask (``mask=~weight``) fills the holes from the weight.
 
     """
 
     def __init__(
         self,
         rev: REV,
-        mask: darsia.Image,
+        weight: Union[darsia.Image, np.ndarray],
         labels: Optional[darsia.Image] = None,
         max_doublings: int = 4,
+        mask: Optional[Union[darsia.Image, np.ndarray]] = None,
     ) -> None:
         """Set up the volume averaging.
 
@@ -59,21 +63,24 @@ class VolumeAveraging:
         ----------
         rev : REV
             Representative elementary volume.
-        mask : Image
-            Mask.
+        weight : Image or array
+            Weight of the pixels in the average; a boolean weight counts as 0 and 1.
         labels : Image
             Labels; activating heterogeneous analysis, if not None.
         max_doublings : int
             How often the REV may double where its window holds no weight; 0 keeps the
             REV everywhere (such pixels get 0).
+        mask : Image or array, optional
+            Boolean; the pixels that get the average (see :class:`Restoration`).
         """
+        super().__init__(weight=weight, mask=mask)
+        if self.weight.dtype == bool:
+            self.weight = self.weight.astype(float)
         self.rev_size = rev.size
         """Size of the REV."""
-        self.mask = mask
-        """Mask."""
         self.labels = labels
         """Labels."""
-        weight = self.mask.astype(float).img
+        weight = np.asarray(self.weight, dtype=float)
         self.mean_pore_volume = self._heterogeneous_uniform_filter(weight)
         """Mean pore volume."""
         tol = 1e-12
@@ -106,35 +113,7 @@ class VolumeAveraging:
             f"{len(self.zero_indices[0])}"
         )
 
-    @overload  # type: ignore [override]
-    def __call__(self, img: np.ndarray) -> np.ndarray: ...
-
-    @overload  # type: ignore [override]
-    def __call__(self, img: darsia.Image) -> darsia.Image: ...
-
-    def __call__(
-        self, img: Union[np.ndarray, darsia.Image]
-    ) -> Union[np.ndarray, darsia.Image]:
-        """Application of volume averaging.
-
-        Parameters
-        ----------
-        img : np.ndarray or Image
-            Image.
-
-        Returns
-        -------
-        np.ndarray or Image
-            Volume averaged image (same type as input).
-        """
-        if isinstance(img, np.ndarray):
-            return self._average_array(img)
-        elif isinstance(img, darsia.Image):
-            result = img.copy()
-            result.img = self._average_array(img.img)
-            return result
-
-    def _average_array(self, arr: np.ndarray) -> np.ndarray:
+    def _restore(self, arr: np.ndarray) -> np.ndarray:
         """Application of volume averaging to numpy array.
 
         Apply averaging to each channel of a 3D array.
@@ -172,7 +151,7 @@ class VolumeAveraging:
         np.ndarray
             Two-dimensional volume averaged array.
         """
-        masked_data = np.multiply(arr, self.mask.img)
+        masked_data = np.multiply(arr, self.weight)
         # The averages over the grown REVs first, at their pixels only (one full
         # filtered array at a time).
         grown = [
@@ -215,7 +194,9 @@ class VolumeAveraging:
             raise NotImplementedError("Heterogeneous analysis is not yet implemented.")
 
 
-def volume_average(img: darsia.Image, mask: darsia.Image, size: float) -> darsia.Image:
+def volume_average(
+    img: darsia.Image, weight: darsia.Image, size: float
+) -> darsia.Image:
     """Fast-access function for volume averaging.
 
     Note: For repeated calls, it is recommended to create a VolumeAveraging object.
@@ -224,8 +205,8 @@ def volume_average(img: darsia.Image, mask: darsia.Image, size: float) -> darsia
     ----------
     img : Image
         Image.
-    mask : Image
-        Mask.
+    weight : Image
+        Weight of the pixels in the average.
     size : float
         Size of the REV in length units.
 
@@ -234,7 +215,7 @@ def volume_average(img: darsia.Image, mask: darsia.Image, size: float) -> darsia
     Image
         Volume averaged image.
     """
-    return VolumeAveraging(rev=REV(size=size, img=img), mask=mask)(img)
+    return VolumeAveraging(rev=REV(size=size, img=img), weight=weight)(img)
 
 
 def label_boundary_mask(labels: darsia.Image, width: int) -> np.ndarray:
@@ -299,5 +280,5 @@ def porosity_based_averaging(
     # Porosity-based volume averaging object
     return darsia.VolumeAveraging(
         rev=darsia.REV(rev_size, ref_image),
-        mask=porosity,
+        weight=porosity,
     )

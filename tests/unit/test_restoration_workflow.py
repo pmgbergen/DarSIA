@@ -62,8 +62,8 @@ def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averag
     captured = {}
 
     class _FakeVolumeAveraging:
-        def __init__(self, rev, mask):
-            captured["mask"] = mask
+        def __init__(self, rev, weight):
+            captured["weight"] = weight
 
         def __call__(self, img):
             return img
@@ -94,7 +94,7 @@ def test_build_restoration_applies_boolean_porosity_ignore_mask_to_volume_averag
     _build(restoration_config, fluidflower)
 
     np.testing.assert_allclose(
-        captured["mask"].img,
+        captured["weight"].img,
         np.array([[0.2, 0.0], [0.6, 0.8]], dtype=float),
     )
 
@@ -166,7 +166,7 @@ def test_build_restoration_volume_averaging_weights_by_the_boolean_porosity():
     )
 
     np.testing.assert_array_equal(
-        restoration.models[0].mask.img, boolean_porosity.astype(float)
+        restoration.models[0].weight, boolean_porosity.astype(float)
     )
 
 
@@ -362,6 +362,6 @@ def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid(
     restoration = _build(restoration_config, _rig(shape=(20, 40)))
 
     averaging = restoration.models[1]
-    assert averaging.mask.img.shape == (10, 20)
+    assert averaging.weight.shape == (10, 20)
     # 0.2 m are 2 pixels of 0.1 m on the coarse grid (not 4 of the rig grid)
     assert averaging.rev_size == 2
