@@ -5,6 +5,7 @@ experiment."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -185,8 +186,11 @@ def test_injection_from_csv_is_stored(tmp_path: Path) -> None:
     assert _experiment(path).injection_protocol.start == INJECTION_START
 
 
-def test_injection_from_an_excel_sheet_is_stored_as_csv(tmp_path: Path) -> None:
-    """Storing the start stores the sheet (the protocol setup generates CSV only)."""
+def test_injection_from_an_excel_sheet_is_stored_as_csv(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Storing the start stores the sheet (the protocol setup generates CSV only),
+    with no warning that the sheet is not used."""
     path = _config(tmp_path, "")
     setup_imaging_protocol(path)
     _injection(tmp_path, [INJECTION_START])
@@ -204,8 +208,10 @@ def test_injection_from_an_excel_sheet_is_stored_as_csv(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    setup_experiment_start(path)
+    with caplog.at_level(logging.WARNING):
+        setup_experiment_start(path)
 
+    assert caplog.records == []
     assert pd.to_datetime(_stored_injection(tmp_path)["start"]).tolist() == [
         INJECTION_START
     ]

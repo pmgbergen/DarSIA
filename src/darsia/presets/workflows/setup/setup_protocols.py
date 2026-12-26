@@ -45,18 +45,18 @@ def _extract_exif_datetime(path: Path) -> datetime | None:
     return date
 
 
-def _protocol_path(
-    protocol: Path | tuple[Path, str] | None,
-    key: str,
-) -> Path | None:
-    """Resolve protocol path from config entry."""
+def _protocol_path(protocol: Path | tuple[Path, str] | None) -> Path | None:
+    """The file of a protocol entry of the config, a path or (file, sheet); None
+    without an entry.
+
+    Notes
+    -----
+    Only the file is needed here (to check it exists, or is a CSV); the protocols
+    are read with their sheet.
+    """
     if protocol is None:
         return None
     if isinstance(protocol, tuple):
-        logger.warning(
-            "Protocol '%s' is configured with sheet tuple; only the file path is used.",
-            key,
-        )
         return Path(protocol[0])
     return Path(protocol)
 
@@ -68,8 +68,7 @@ def _imaging_protocol_paths(
     if protocol is None:
         return {}
     protocol_map = {
-        Path(folder): _protocol_path(value, "imaging")
-        for folder, value in protocol.items()
+        Path(folder): _protocol_path(value) for folder, value in protocol.items()
     }
     missing = [folder for folder in folders if folder not in protocol_map]
     extra = [folder for folder in protocol_map if folder not in folders]
@@ -354,7 +353,7 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
         )
     injection = config.protocols.injection_protocol()
     assert injection is not None
-    path = _protocol_path(injection, "injection")
+    path = _protocol_path(injection)
     if not path.exists():
         raise ValueError(
             "The start of the experiment is the earliest injection start, but the "
@@ -379,7 +378,7 @@ def _imaging_protocols(config: FluidFlowerConfig) -> list[darsia.ImagingProtocol
         If an imaging protocol does not exist yet.
     """
     values = list((config.protocols.imaging or {}).values())
-    files = [_protocol_path(value, "imaging") for value in values]
+    files = [_protocol_path(value) for value in values]
     missing = [str(file) for file in files if file is not None and not file.exists()]
     if missing:
         raise FileNotFoundError(
@@ -515,7 +514,7 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
         )
     else:
         injection = protocols.injection_protocol()
-        user_file = _protocol_path(injection, "injection")
+        user_file = _protocol_path(injection)
         assert injection is not None and user_file is not None
         if not user_file.exists():
             raise ValueError(
@@ -658,7 +657,7 @@ def setup_imaging_protocol(
     imaging_targets = _imaging_protocol_paths(
         config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocols.injection_protocol(), "injection")
+    injection_path = _protocol_path(config.protocols.injection_protocol())
 
     for imaging_path in imaging_targets.values():
         _assert_csv(imaging_path, "imaging")
