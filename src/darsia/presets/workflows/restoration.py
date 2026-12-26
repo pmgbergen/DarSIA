@@ -186,6 +186,12 @@ def _build_step(
                 weight=~mask,
                 mask=mask,
             ),
+            # The holes-only median: the median of the pores of the REV.
+            "median": lambda: darsia.Median(
+                rev=darsia.REV(size=inpainting.rev_size, img=grid),
+                weight=~mask,
+                mask=mask,
+            ),
             "harmonic": lambda: darsia.HarmonicInpainting(
                 mask, cache_factorization=inpainting.cache_factorization
             ),

@@ -329,6 +329,36 @@ def test_a_denoiser_switched_to_the_median_starts_from_its_defaults(qapp):
     assert options.get("rev_size", defaults.rev_size) == defaults.rev_size
 
 
+def test_an_inpainting_median_fill_shows_and_saves_its_rev_size(qapp):
+    """`rev_size` belongs to the fills `volume_average` and `median`, not `harmonic`."""
+    factory, window, result, parent = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "inpainting",
+                        "options": {"fill": "median", "rev_size": 0.002},
+                    }
+                ]
+            }
+        }
+    )
+    (entry,) = result["entries"]
+    parent.show()
+    rev_size = _group_control(
+        entry, "entry.inpainting_options", "entry.options.rev_size"
+    )
+    fill = _control(entry, "entry.options.fill")
+    assert rev_size.isVisible() and rev_size.text() == "0.002"
+    fill.setCurrentText("harmonic")
+    assert not rev_size.isVisible()
+    fill.setCurrentText("median")
+
+    options = _saved(factory, window)["steps"][0]["options"]
+
+    assert options["fill"] == "median" and options["rev_size"] == 0.002
+
+
 def test_a_dropdown_of_an_int_field_is_saved_as_a_number(qapp):
     """E.g. the rig dimension: the TOML gets 3, not "3"."""
     (dim,) = [f for f in get_section_fields("rig") if f["key"] == "rig.dim"]

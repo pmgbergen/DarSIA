@@ -353,8 +353,10 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
     `"navier_stokes"`; `"biharmonic"`: smoother, may overshoot, slow;
     `"volume_average"`: the mean of the pores in the REV around the pixel, the
     holes-only average, `darsia.VolumeAveraging` with the boolean porosity as weight
-    and its complement as mask), `rev_size` in meters (`"volume_average"`; default
-    0.005), `radius` in pixels (`"telea"`, `"navier_stokes"`; default 3) and
+    and its complement as mask; `"median"`: the median of the pores in the REV around
+    the pixel, the holes-only median, `darsia.Median` with the same weight and mask;
+    low pores, e.g. at the rims of dark grains, count less), `rev_size` in meters
+    (`"volume_average"`, `"median"`; default 0.005), `radius` in pixels (`"telea"`, `"navier_stokes"`; default 3) and
     `cache_factorization` (`"harmonic"`; default false). The harmonic fill needs about
     0.4 GB per million pixels of the largest connected region to fill; with
     `cache_factorization` its factorization stays in memory for the whole run (about
