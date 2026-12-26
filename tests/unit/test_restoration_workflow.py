@@ -149,8 +149,7 @@ def test_build_restoration_inpainting_volume_average_keeps_the_pores():
 
 
 def test_build_restoration_median_over_the_boolean_porosity():
-    """By default only the pixels of the boolean porosity enter the median, at the
-    12 bit of darsia's default."""
+    """By default only the pixels of the boolean porosity enter the median."""
     rig, pores = _grain_rig()
     signal = np.random.default_rng(4).random(pores.shape)
 
@@ -159,7 +158,7 @@ def test_build_restoration_median_over_the_boolean_porosity():
     median = restoration.models[0]
     assert isinstance(median, darsia.Median)
     np.testing.assert_array_equal(median.weight, pores)
-    assert median.bits == 12 and median.mask is None
+    assert median.mask is None
     expected = darsia.Median(darsia.REV(size=0.4, img=rig.baseline), weight=pores)(
         signal
     )
@@ -171,7 +170,7 @@ def test_build_restoration_plain_median():
 
     median = _build(_config(_median(weight="none")), rig).models[0]
 
-    assert median.weight is None and median.bits == 12
+    assert median.weight is None
 
 
 @pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])

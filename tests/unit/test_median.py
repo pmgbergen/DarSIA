@@ -1,9 +1,8 @@
 """Median over the REV of the pixels a boolean weight selects (e.g. the pores).
 
 Grains in the window do not shift the median of the pores; without a weight it is the
-plain median. The signal stays a float signal, resolved to 2**bits levels of its range
-(12 bit by default). Compiled kernels give the median of skimage, which serves without
-numba.
+plain median. The signal stays a float signal, resolved to 4096 levels of its range
+(12 bit). Compiled kernels give the median of skimage, which serves without numba.
 """
 
 import warnings
@@ -15,7 +14,6 @@ import skimage
 
 import darsia
 from darsia.restoration import median_kernels
-from darsia.restoration.median import BITS
 
 SHAPE = (40, 50)
 RNG = np.random.default_rng(0)
@@ -27,7 +25,7 @@ PORES = RNG.random(SHAPE) < 0.3
 SIGNAL = np.where(PORES, 0.8 + 0.01 * RNG.standard_normal(SHAPE), 0.0)
 """The pores hold about 0.8, the grains 0."""
 RESOLUTION = (SIGNAL.max() - SIGNAL.min()) / 4095
-"""Resolution of the median at the default 12 bit."""
+"""Resolution of the median (12 bit)."""
 WEIGHTS = {
     "pores": PORES,
     "few pores": RNG.random(SHAPE) < 0.02,
@@ -53,15 +51,14 @@ def test_grains_in_the_window_do_not_shift_the_median_of_the_pores():
     assert np.median(plain) == 0
 
 
-@pytest.mark.parametrize("bits", [8, 10, 12])
-def test_without_weight_it_is_the_plain_median_within_the_resolution(bits):
+def test_without_weight_it_is_the_plain_median_within_the_resolution():
     signal = RNG.random(SHAPE)
     inner = (slice(REV.size, -REV.size),) * 2
 
-    median = darsia.Median(REV, bits=bits)(signal)
+    median = darsia.Median(REV)(signal)
 
     expected = scipy.ndimage.median_filter(signal, size=REV.size)
-    resolution = (signal.max() - signal.min()) / (2**bits - 1)
+    resolution = (signal.max() - signal.min()) / 4095
     assert np.max(np.abs(median - expected)[inner]) <= resolution
 
 
@@ -100,23 +97,14 @@ def test_the_weight_must_be_boolean():
         darsia.Median(REV, weight=PORES.astype(float))
 
 
-def test_bits_must_be_8_10_or_12():
-    with pytest.raises(ValueError, match="bits"):
-        darsia.Median(REV, bits=16)
-
-
-def test_default_bits_are_12():
-    assert darsia.Median(REV).bits == 12
-
-
 @needs_numba
 @pytest.mark.parametrize("weight", WEIGHTS.values(), ids=WEIGHTS.keys())
 @pytest.mark.parametrize("size", [5, 6, 40])
-@pytest.mark.parametrize("bits", BITS)
-def test_the_kernels_give_the_median_of_skimage(bits, size, weight):
-    """Odd and even windows; 40 pixels reach over the borders of the 40 x 50 array."""
-    dtype = np.uint8 if bits == 8 else np.uint16
-    levels = RNG.integers(0, 2**bits, size=SHAPE).astype(dtype)
+@pytest.mark.parametrize("dtype, num_levels", [(np.uint8, 256), (np.uint16, 4096)])
+def test_the_kernels_give_the_median_of_skimage(dtype, num_levels, size, weight):
+    """8 and 16 bit levels (the median uses 4096 levels in 16 bit); odd and even
+    windows; 40 pixels reach over the borders of the 40 x 50 array."""
+    levels = RNG.integers(0, num_levels, size=SHAPE).astype(dtype)
     pixels = np.nonzero(RNG.random(SHAPE) < 0.2)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Bad rank filter performance")
