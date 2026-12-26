@@ -192,23 +192,34 @@ weight (see the workflows configuration reference for its options):
 method = "denoising"
 options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
 ```
+`median` takes the median over a REV of `rev_size` meters (default 0.005), of the
+pixels its `weight` selects: `boolean_porosity` (default; the pixels of the boolean
+porosity, so grains do not shift it) or `none` (all pixels; a plain median gives a grain
+value where grains fill half of the window). It is robust against grains and outliers
+and keeps fronts, but does not keep the mean exactly:
+```toml
+[[restoration.steps]]
+method = "denoising"
+options = { denoiser = "median", rev_size = 0.005 }
+```
 A denoising step changes every pixel; to change only the pixels outside the boolean
 porosity, use an `inpainting` step.
 
 The options of a step's method and denoiser share one table, so a file holds the options
 of the chosen ones only. In the GUI, a method or denoiser that was not chosen in the file
 shows its defaults, not the stored values of the same name (the volume average's
-`weight` is not a TV weight); values you type are kept while you switch back and forth,
-and a save writes those of the chosen one.
+`weight` is not a TV weight, nor the median's); values you type are kept while you
+switch back and forth, and a save writes those of the chosen one.
 
 `inpainting` fills every pixel outside the boolean porosity (grains, pixels of uncertain
 color and the band at label boundaries) from the pores around them; the pores keep the
 measured signal. Its `fill` is `harmonic` (default; each filled pixel is the mean of its
 four neighbors, the smoothest fill), `telea` (fast marching from the edge inward; fast),
 `navier_stokes` (carries the level lines of the signal into the region), `biharmonic`
-(smoother, but can overshoot; slow) or `volume_average` (the mean of the pores in the
-REV around the pixel, the holes-only average; `rev_size` in meters, default 0.005; the
-REV doubles where it holds no pore, at most 4 times):
+(smoother, but can overshoot; slow), `volume_average` (the mean of the pores in the
+REV around the pixel, the holes-only average) or `median` (their median, the holes-only
+median; low pores, e.g. at the rims of dark grains, count less). Both take `rev_size` in
+meters (default 0.005); the REV doubles where it holds no pore, at most 4 times:
 ```toml
 [[restoration.steps]]
 method = "inpainting"

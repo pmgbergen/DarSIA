@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QFormLayout, QLineEdit, Q
 from darsia.gui.ui.schema.dataclass_introspection import get_section_fields
 from darsia.gui.ui.settings import SettingsFactory, unwrap_composite_widget
 from darsia.presets.workflows.config.restoration import (
+    MedianConfig,
     RestorationConfig,
     TVDConfig,
     VolumeAveragingConfig,
@@ -277,6 +278,99 @@ def test_values_typed_in_a_session_survive_flipping_the_denoiser(qapp):
 
     assert average.currentText() == "image_porosity" and tvd.text() == "0.5"
     assert _saved(factory, window)["steps"][0]["options"]["weight"] == "image_porosity"
+
+
+def test_a_median_step_saves_its_own_options(qapp):
+    """The median shares `weight` and `rev_size` with the volume average and has no
+    other option."""
+    factory, window, result, _ = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "denoising",
+                        "options": {"denoiser": "median", "weight": "none"},
+                    }
+                ]
+            }
+        }
+    )
+    (entry,) = result["entries"]
+    median = entry["group"]["sub_inputs"]["entry.options.median"]["sub_inputs"]
+    assert set(median) == {"entry.options.rev_size", "entry.options.weight"}
+
+    options = _saved(factory, window)["steps"][0]["options"]
+
+    assert options["denoiser"] == "median" and options["weight"] == "none"
+    assert set(options) <= {"denoiser", "rev_size", "weight"}
+
+
+def test_a_denoiser_switched_to_the_median_starts_from_its_defaults(qapp):
+    factory, window, result, _ = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "denoising",
+                        "options": {"weight": "none", "rev_size": 0.01},
+                    }
+                ]
+            }
+        }
+    )
+    (entry,) = result["entries"]
+    _control(entry, "entry.options.denoiser").setCurrentText("median")
+
+    options = _saved(factory, window)["steps"][0]["options"]
+
+    defaults = MedianConfig()
+    assert options["denoiser"] == "median"
+    assert options.get("weight", defaults.weight) == defaults.weight
+    assert options.get("rev_size", defaults.rev_size) == defaults.rev_size
+
+
+def test_an_inpainting_median_fill_shows_and_saves_its_rev_size(qapp):
+    """`rev_size` belongs to the fills `volume_average` and `median`, not `harmonic`."""
+    factory, window, result, parent = _build(
+        {
+            "restoration": {
+                "steps": [
+                    {
+                        "method": "inpainting",
+                        "options": {"fill": "median", "rev_size": 0.002},
+                    }
+                ]
+            }
+        }
+    )
+    (entry,) = result["entries"]
+    parent.show()
+    rev_size = _group_control(
+        entry, "entry.inpainting_options", "entry.options.rev_size"
+    )
+    fill = _control(entry, "entry.options.fill")
+    assert rev_size.isVisible() and rev_size.text() == "0.002"
+    fill.setCurrentText("harmonic")
+    assert not rev_size.isVisible()
+    fill.setCurrentText("median")
+
+    options = _saved(factory, window)["steps"][0]["options"]
+
+    assert options["fill"] == "median" and options["rev_size"] == 0.002
+
+
+def test_a_dropdown_of_an_int_field_is_saved_as_a_number(qapp):
+    """E.g. the rig dimension: the TOML gets 3, not "3"."""
+    (dim,) = [f for f in get_section_fields("rig") if f["key"] == "rig.dim"]
+    window = MockMainWindow({"rig": {"dim": 2}})
+    factory = SettingsFactory(window)
+    _, widget = factory.create_dropdown_input(dim)
+    window.settings_inputs[dim["key"]] = widget
+    unwrap_composite_widget(widget).setCurrentText("3")
+
+    factory._sync_settings_inputs_to_config_dict()
+
+    assert window.config_dict["rig"]["dim"] == 3
 
 
 def test_single_method_form_without_method_has_no_steps(qapp):

@@ -13,11 +13,11 @@ RestorationWeight = Literal["none", "image_porosity", "boolean_porosity"]
 the image porosity, or the boolean porosity."""
 
 InpaintingFill = Literal[
-    "harmonic", "telea", "navier_stokes", "biharmonic", "volume_average"
+    "harmonic", "telea", "navier_stokes", "biharmonic", "volume_average", "median"
 ]
 """Fills of an inpainting step (`darsia.HarmonicInpainting`, `TeleaInpainting`,
-`NavierStokesInpainting`, `BiharmonicInpainting`, and `darsia.VolumeAveraging` over the
-pores)."""
+`NavierStokesInpainting`, `BiharmonicInpainting`, and `darsia.VolumeAveraging` and
+`darsia.Median` over the pores)."""
 
 
 @dataclass
@@ -191,7 +191,10 @@ class InpaintingConfig:
                 "memory. 'navier_stokes': carries the level lines of the signal into "
                 "the region. 'biharmonic': smoother, but can overshoot; slow. "
                 "'volume_average': the mean of the pores in the REV around the pixel "
-                "(the holes-only average); fast, little memory."
+                "(the holes-only average); fast, little memory. 'median': the median "
+                "of the pores in the REV around the pixel (the holes-only median); low "
+                "pores, e.g. at the rims of dark grains, count less; fast, little "
+                "memory."
             ),
             "options": list(get_args(InpaintingFill)),
         },
@@ -201,10 +204,10 @@ class InpaintingConfig:
         metadata={
             "name": "REV size",
             "help": (
-                "Size of the REV in meters ('volume_average'). Where the REV holds no "
-                "pore, it doubles, at most 4 times."
+                "Size of the REV in meters ('volume_average', 'median'). Where the REV "
+                "holds no pore, it doubles, at most 4 times."
             ),
-            "depends_on": {"field": "fill", "value": "volume_average"},
+            "depends_on": {"field": "fill", "value": ["volume_average", "median"]},
         },
     )
     radius: int = field(
@@ -248,8 +251,51 @@ class InpaintingConfig:
         return self
 
 
-Denoiser = Literal["volume_average", "tvd"]
-"""Denoisers of a denoising step (`darsia.VolumeAveraging`, `darsia.TVD`)."""
+MedianWeight = Literal["none", "boolean_porosity"]
+"""Pixels that enter the median: all, or those of the boolean porosity (the median takes
+a boolean weight only)."""
+
+
+@dataclass
+class MedianConfig:
+    """The median over a REV (`darsia.Median`)."""
+
+    rev_size: float = field(
+        default=0.005,
+        metadata={
+            "name": "REV size",
+            "help": (
+                "Size of the representative elementary volume (REV) in meters: the "
+                "median is taken over a square window of this size. Where the window "
+                "holds no pixel of the weight, it doubles, at most 4 times."
+            ),
+        },
+    )
+    weight: MedianWeight = field(
+        default="boolean_porosity",
+        metadata={
+            "name": "Weight",
+            "help": (
+                "Pixels that enter the median: 'boolean_porosity': the pixels of the "
+                "boolean porosity of Setup > Image porosity, so grains do not shift it; "
+                "'none': all pixels (plain median; where grains fill half of the window "
+                "or more, it gives a grain value). After an inpainting step use 'none'."
+            ),
+            "options": list(get_args(MedianWeight)),
+        },
+    )
+
+    def load(self, sec: dict) -> "MedianConfig":
+        self.rev_size = _get_key(
+            sec, "rev_size", self.rev_size, required=False, type_=float
+        )
+        self.weight = load_choice(sec, "weight", self.weight, MedianWeight, "median")
+        return self
+
+
+Denoiser = Literal["volume_average", "tvd", "median"]
+"""Denoisers of a denoising step (`darsia.VolumeAveraging`, `darsia.TVD`,
+`darsia.Median`)."""
 
 
 @dataclass
@@ -265,7 +311,9 @@ class DenoisingConfig:
                 "How the signal is smoothed, on every pixel. 'volume_average': the "
                 "mean over a representative elementary volume (REV) around the pixel, "
                 "weighted; 'tvd': total variation denoising, removes noise and keeps "
-                "sharp fronts."
+                "sharp fronts; 'median': the median over the REV, of the pores by "
+                "default; robust against grains and outliers, keeps fronts, but does "
+                "not keep the mean exactly."
             ),
             "options": list(get_args(Denoiser)),
         },
@@ -286,6 +334,14 @@ class DenoisingConfig:
             "depends_on": {"field": "denoiser", "value": "tvd"},
         },
     )
+    median: MedianConfig | None = field(
+        default=None,
+        metadata={
+            "name": "Median",
+            "in_parent_table": True,
+            "depends_on": {"field": "denoiser", "value": "median"},
+        },
+    )
 
     def load(self, sec: dict) -> "DenoisingConfig":
         self.denoiser = load_choice(
@@ -295,6 +351,8 @@ class DenoisingConfig:
         options = {key: value for key, value in sec.items() if key != "denoiser"}
         if self.denoiser == "volume_average":
             self.volume_average = VolumeAveragingConfig().load(options)
+        elif self.denoiser == "median":
+            self.median = MedianConfig().load(options)
         else:
             self.tvd = TVDConfig().load(options)
         return self
@@ -332,7 +390,8 @@ class RestorationStepConfig:
                 "work on the new grid), 'inpainting' (fill every pixel outside the "
                 "boolean porosity of Setup > Image porosity from the pores around "
                 "them; the pores keep the measured signal) or 'denoising' (smooth the "
-                "signal on every pixel: volume average or total variation denoising)."
+                "signal on every pixel: volume average, total variation denoising or "
+                "median)."
             ),
             "options": list(RESTORATION_METHODS),
         },

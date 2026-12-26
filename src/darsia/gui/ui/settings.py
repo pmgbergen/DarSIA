@@ -245,6 +245,19 @@ LABEL_PATH_ICON_SIZE = QSize(160, 14)
 """Size of the color path band next to each label (reference label dropdown)."""
 
 
+def _combo_value(combo):
+    """The value of a dropdown: its text, a number for a dropdown of an int field
+    (tagged ``darsia_is_int`` when built), so the TOML gets ``dim = 3``, not ``"3"``.
+    """
+    text = combo.currentText()
+    if combo.property("darsia_is_int"):
+        try:
+            return int(text)
+        except ValueError:
+            pass
+    return text
+
+
 def _check_label_text(combo, text):
     """Mark a label combo red unless empty or an integer that is a calibrated label.
 
@@ -2177,6 +2190,8 @@ class SettingsFactory:
         if provider == "color_path_labels":
             # Selecting the already current item emits no text change
             _check_label_text(setting_combo, setting_combo.currentText())
+        # A dropdown of an int field is saved as a number (`_combo_value`)
+        setting_combo.setProperty("darsia_is_int", setting_dict.get("type") == "int")
 
         # Build composite field widget with help button
         field_widget = QWidget()
@@ -3110,7 +3125,7 @@ class SettingsFactory:
                         )
                 elif isinstance(value, QComboBox):
                     self.set_value(
-                        self.main_window.config_dict, key, value.currentText()
+                        self.main_window.config_dict, key, _combo_value(value)
                     )
                 elif isinstance(value, QCheckBox):
                     self.set_value(self.main_window.config_dict, key, value.isChecked())

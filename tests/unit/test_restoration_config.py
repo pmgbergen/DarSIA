@@ -8,6 +8,7 @@ from darsia.presets.workflows.config.resize import ResizeConfig
 from darsia.presets.workflows.config.restoration import (
     DenoisingConfig,
     InpaintingConfig,
+    MedianConfig,
     RestorationConfig,
     TVDConfig,
     VolumeAveragingConfig,
@@ -110,10 +111,41 @@ def test_restoration_config_tvd_porosity_weight(tmp_path, weight):
     assert _tvd_options(tmp_path, f'weight = "{weight}"\n').weight == weight
 
 
+def _median_options(tmp_path, options: str = "") -> MedianConfig:
+    cfg_path = _write_toml(
+        tmp_path,
+        '[restoration]\nmethod = "denoising"\n\n'
+        f'[restoration.options]\ndenoiser = "median"\n{options}',
+    )
+    denoising = _single_step(RestorationConfig().load(cfg_path)).denoising_options
+    assert denoising.denoiser == "median"
+    assert denoising.volume_average is None and denoising.tvd is None
+    return denoising.median
+
+
+def test_restoration_config_median_defaults(tmp_path):
+    options = _median_options(tmp_path)
+    assert isinstance(options, MedianConfig)
+    assert options.rev_size == pytest.approx(0.005)
+    assert options.weight == "boolean_porosity"
+
+
+def test_restoration_config_median_custom_options(tmp_path):
+    options = _median_options(tmp_path, 'rev_size = 0.01\nweight = "none"\n')
+    assert options.rev_size == pytest.approx(0.01)
+    assert options.weight == "none"
+
+
+def test_restoration_config_median_rejects_the_image_porosity_weight(tmp_path):
+    """The median takes a boolean weight only."""
+    with pytest.raises(ValueError, match="median weight must be one of"):
+        _median_options(tmp_path, 'weight = "image_porosity"\n')
+
+
 def test_restoration_config_rejects_an_unknown_denoiser(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[[restoration.steps]]\nmethod = "denoising"\noptions = { denoiser = "median" }\n',
+        '[[restoration.steps]]\nmethod = "denoising"\noptions = { denoiser = "gauss" }\n',
     )
     with pytest.raises(ValueError, match="denoising denoiser must be one of"):
         RestorationConfig().load(cfg_path)
@@ -147,20 +179,21 @@ def test_restoration_config_inpainting_options(tmp_path):
     )
 
 
-def test_restoration_config_inpainting_volume_average(tmp_path):
+@pytest.mark.parametrize("fill", ["volume_average", "median"])
+def test_restoration_config_inpainting_rev_fills_take_a_rev_size(tmp_path, fill):
     cfg_path = _write_toml(
         tmp_path,
         '[[restoration.steps]]\nmethod = "inpainting"\n'
-        'options = { fill = "volume_average", rev_size = 0.01 }\n',
+        f'options = {{ fill = "{fill}", rev_size = 0.01 }}\n',
     )
     options = _single_step(RestorationConfig().load(cfg_path)).inpainting_options
-    assert (options.fill, options.rev_size) == ("volume_average", 0.01)
+    assert (options.fill, options.rev_size) == (fill, 0.01)
 
 
 def test_restoration_config_rejects_an_unknown_fill(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[[restoration.steps]]\nmethod = "inpainting"\noptions = { fill = "median" }\n',
+        '[[restoration.steps]]\nmethod = "inpainting"\noptions = { fill = "gauss" }\n',
     )
     with pytest.raises(ValueError, match="inpainting fill must be one of"):
         RestorationConfig().load(cfg_path)

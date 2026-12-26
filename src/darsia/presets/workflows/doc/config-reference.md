@@ -7,8 +7,8 @@ This is the user-facing map of workflow TOML sections currently loaded by `Fluid
 - `[rig]`: geometry metadata (`dim`, `width`, `height`, optional `path`).
 - `[corrections]`: type/resize/drift/curvature/color/relative_color/illumination settings
   (illumination: see "Illumination corrections").
-- `[restoration]`: restoration steps (resize, inpainting, denoising: volume averaging or
-  TVD) in free order.
+- `[restoration]`: restoration steps (resize, inpainting, denoising: volume averaging,
+  TVD or median) in free order.
 - `[labeling]`: colored label image and generated labels artifact.
 - `[facies]`: facies properties and mapping to labels.
 - `[depth]`: a constant depth (`measurements_mode = "constant"`, `constant_depth`) or depth measurements (`"Load from CSV"`, `measurements`), the depth-map path, and the resolution of the depth map.
@@ -140,8 +140,9 @@ side = true
   - restoration: the `denoising` step with `denoiser = "volume_average"`, option
     `weight = "none" | "image_porosity" | "boolean_porosity"` (default
     `"boolean_porosity"`), with `denoiser = "tvd"`, option `weight = "image_porosity"`
-    / `"boolean_porosity"`; an `inpainting` step fills the pixels outside the boolean
-    porosity;
+    / `"boolean_porosity"`, with `denoiser = "median"`, option
+    `weight = "none" | "boolean_porosity"` (default `"boolean_porosity"`); an
+    `inpainting` step fills the pixels outside the boolean porosity;
   - `[calibration.color] mask = "none" | "boolean_porosity"` (default `"none"`: all
     pixels of the ROIs): calibrate on the boolean porosity only;
   - `[corrections.illumination] mask = "none" | "boolean_porosity"` (default
@@ -337,6 +338,14 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
     - `"tvd"`: total variation denoising; options `method`, `weight` (the TV weight: a
       number, `"image_porosity"` or `"boolean_porosity"`), `max_num_iter`, `eps`,
       `omega`, `regularization`.
+    - `"median"`: the median over a square REV window (`darsia.Median`); options
+      `rev_size` in meters (default 0.005), `weight` (the pixels that enter the
+      median: `"boolean_porosity"`, default, so grains do not shift it; `"none"`: all
+      pixels, the plain median, which gives a grain value where grains fill half of
+      the window; use `"none"` after an `inpainting` step). Robust against grains and
+      outliers and keeps fronts, but does not keep the mean exactly. The REV doubles
+      where it holds no pixel of the weight, as for the volume average. The signal is
+      rounded to 4096 steps of its range before the median (12 bit).
   - `"inpainting"`: fills every pixel outside the boolean porosity from the pores
     around them; the pores keep the measured signal bit for bit. Options `fill`
     (`"harmonic"`, default: the Laplace equation, each filled pixel the mean of its
@@ -344,8 +353,10 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
     `"navier_stokes"`; `"biharmonic"`: smoother, may overshoot, slow;
     `"volume_average"`: the mean of the pores in the REV around the pixel, the
     holes-only average, `darsia.VolumeAveraging` with the boolean porosity as weight
-    and its complement as mask), `rev_size` in meters (`"volume_average"`; default
-    0.005), `radius` in pixels (`"telea"`, `"navier_stokes"`; default 3) and
+    and its complement as mask; `"median"`: the median of the pores in the REV around
+    the pixel, the holes-only median, `darsia.Median` with the same weight and mask;
+    low pores, e.g. at the rims of dark grains, count less), `rev_size` in meters
+    (`"volume_average"`, `"median"`; default 0.005), `radius` in pixels (`"telea"`, `"navier_stokes"`; default 3) and
     `cache_factorization` (`"harmonic"`; default false). The harmonic fill needs about
     0.4 GB per million pixels of the largest connected region to fill; with
     `cache_factorization` its factorization stays in memory for the whole run (about
