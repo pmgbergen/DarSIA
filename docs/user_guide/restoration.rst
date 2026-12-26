@@ -16,10 +16,10 @@ Denoising
 * :func:`H1_regularization` -- smoother, cheaper H1 (Tikhonov) regularization.
 * :class:`Median` -- median over the REV of the pixels a boolean weight selects
   (e.g. the pores of the boolean porosity, so grains do not shift it); without a
-  weight the plain median. Float in and out, resolved to 8, 10 or 12 bit of the signal
-  range (``bits``, default 12). Compiled kernels (numba) take the same time at every
-  ``bits``; without numba, skimage gives the same median, slower. In a workflow: a
-  ``denoising`` step of ``[restoration]`` with ``denoiser = "median"``.
+  weight the plain median. Float in and out, resolved to 4096 levels (12 bit) of the
+  signal range. Compiled kernels (numba); without numba, skimage gives the same median,
+  slower. In a workflow: a ``denoising`` step of ``[restoration]`` with
+  ``denoiser = "median"``.
 
 .. code-block:: python
 

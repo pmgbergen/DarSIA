@@ -15,8 +15,8 @@ from darsia.restoration.restoration import Restoration
 
 logger = logging.getLogger(__name__)
 
-BITS = (8, 10, 12)
-"""Resolutions of the median: the range of each channel is mapped to 2**bits levels."""
+LEVELS = 2**12
+"""Levels of the median (12 bit): the range of each channel is mapped to them."""
 
 
 class Median(Restoration):
@@ -32,12 +32,11 @@ class Median(Restoration):
     one get 0. With a mask, only the pixels of the mask get the median.
 
     The median is taken on integer levels: the range of each channel is mapped to
-    ``2**bits`` levels, so values are resolved to ``(max - min) / (2**bits - 1)``.
-    Compiled kernels (:mod:`darsia.restoration.median_kernels`) slide a histogram along
-    each row; their time grows with the window, but not with `bits`. The grown windows
-    are counted at their pixels only. Without numba, :func:`skimage.filters.rank.median`
-    gives the same median, slower (it counts through the levels, so more bits are
-    slower).
+    `LEVELS` (4096, 12 bit), so values are resolved to ``(max - min) / 4095``. Compiled
+    kernels (:mod:`darsia.restoration.median_kernels`) slide a histogram along each row;
+    their time grows with the window. The grown windows are counted at their pixels
+    only. Without numba, :func:`skimage.filters.rank.median` gives the same median,
+    slower.
 
     """
 
@@ -47,7 +46,6 @@ class Median(Restoration):
         weight: Optional[Union[darsia.Image, np.ndarray]] = None,
         mask: Optional[Union[darsia.Image, np.ndarray]] = None,
         max_doublings: int = 4,
-        bits: int = 12,
     ) -> None:
         """Set up the median.
 
@@ -62,21 +60,14 @@ class Median(Restoration):
         max_doublings : int
             How often the window may double where it holds no selected pixel; 0 keeps
             the REV everywhere (such pixels get 0).
-        bits : int
-            Resolution of the median, one of `BITS`: the range of each channel is
-            mapped to ``2**bits`` levels.
 
         Raises
         ------
         ValueError
-            If the weight is not boolean, or `bits` is not one of `BITS`.
+            If the weight is not boolean.
 
         """
         super().__init__(weight=weight, mask=mask)
-        if bits not in BITS:
-            raise ValueError(f"Median: bits must be one of {BITS}, not {bits}.")
-        self.bits = bits
-        """Resolution of the median: ``2**bits`` levels over the range of a channel."""
         if self.weight is not None:
             self.weight = np.asarray(self.weight)
             if self.weight.dtype != bool:
@@ -165,10 +156,8 @@ class Median(Restoration):
         if high <= low:
             result = arr.astype(dtype, copy=True)
         else:
-            scale = (2**self.bits - 1) / (high - low)
-            levels = np.rint((arr - low) * scale).astype(
-                np.uint8 if self.bits == 8 else np.uint16
-            )
+            scale = (LEVELS - 1) / (high - low)
+            levels = np.rint((arr - low) * scale).astype(np.uint16)
             medians = self._median_levels(levels)
             del levels
             result = medians.astype(dtype)
