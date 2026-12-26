@@ -46,7 +46,7 @@ def _tvd(options: TVDConfig) -> RestorationStepConfig:
 
 
 def _median(
-    weight: str = "boolean_porosity", bits: int = 8, rev_size: float = 0.2
+    weight: str = "boolean_porosity", bits: int = 12, rev_size: float = 0.2
 ) -> RestorationStepConfig:
     """A denoising step with the median."""
     return RestorationStepConfig(
@@ -171,7 +171,7 @@ def test_build_restoration_plain_median():
 
     median = _build(_config(_median(weight="none")), rig).models[0]
 
-    assert median.weight is None and median.bits == 8
+    assert median.weight is None and median.bits == 12
 
 
 @pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])

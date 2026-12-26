@@ -342,15 +342,13 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
       `rev_size` in meters (default 0.005), `weight` (the pixels that enter the
       median: `"boolean_porosity"`, default, so grains do not shift it; `"none"`: all
       pixels, the plain median, which gives a grain value where grains fill half of
-      the window; use `"none"` after an `inpainting` step) and `bits` (8, default, 10
-      or 12: the signal is rounded to `2**bits` steps of its range before the median;
-      fewer steps are faster where the median lies high in the range, in a plume about
-      five times at 8 against 12 bit, on background about the same). Robust against
-      grains and outliers and keeps fronts, but does not keep the mean exactly. The REV
-      doubles where it holds no pixel of the weight, as for the volume average. Much
-      slower than the volume average, since the time grows with the window: on pt
-      (35 Mpx, the stored image porosity) about 3 minutes per photo, mostly in the
-      grown windows.
+      the window; use `"none"` after an `inpainting` step) and `bits` (8, 10 or 12,
+      default: the signal is rounded to `2**bits` steps of its range before the
+      median; all take the same time). Robust against grains and outliers and keeps
+      fronts, but does not keep the mean exactly. The REV doubles where it holds no
+      pixel of the weight, as for the volume average. Compiled kernels (numba): the
+      time grows with the window, not with `bits`; on pt (35 Mpx) the analysis took
+      the same time as with the volume average.
   - `"inpainting"`: fills every pixel outside the boolean porosity from the pores
     around them; the pores keep the measured signal bit for bit. Options `fill`
     (`"harmonic"`, default: the Laplace equation, each filled pixel the mean of its

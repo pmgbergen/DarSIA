@@ -289,7 +289,7 @@ def test_a_median_step_saves_its_own_options(qapp):
                 "steps": [
                     {
                         "method": "denoising",
-                        "options": {"denoiser": "median", "weight": "none", "bits": 12},
+                        "options": {"denoiser": "median", "weight": "none", "bits": 8},
                     }
                 ]
             }
@@ -297,7 +297,7 @@ def test_a_median_step_saves_its_own_options(qapp):
     )
     (entry,) = result["entries"]
     bits = _group_control(entry, "entry.options.median", "entry.options.bits")
-    assert isinstance(bits, QComboBox) and bits.currentText() == "12"
+    assert isinstance(bits, QComboBox) and bits.currentText() == "8"
 
     bits.setCurrentText("10")
     options = _saved(factory, window)["steps"][0]["options"]

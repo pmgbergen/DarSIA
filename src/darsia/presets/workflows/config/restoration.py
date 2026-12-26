@@ -285,15 +285,14 @@ class MedianConfig:
         },
     )
     bits: int = field(
-        default=8,
+        default=12,
         metadata={
             "name": "Bits",
             "help": (
                 "Steps the signal is rounded to before the median, 2**bits over its "
-                "range: 8 (256 steps), 10 or 12 (finer). Fewer steps are faster where "
-                "the median lies high in the range (in a plume, 8 bit is about five "
-                "times as fast as 12 bit); on background about the same. On the pt "
-                "tracer, 8 and 12 bit gave the same mass (to 1e-5)."
+                "range: 8 (256 steps), 10 or 12 (4096 steps, the finest). All take "
+                "the same time. On the pt tracer, 8 and 12 bit gave the same mass (to "
+                "1e-5)."
             ),
             "options": list(get_args(MedianBits)),
         },
@@ -327,9 +326,8 @@ class DenoisingConfig:
                 "mean over a representative elementary volume (REV) around the pixel, "
                 "weighted; 'tvd': total variation denoising, removes noise and keeps "
                 "sharp fronts; 'median': the median over the REV, of the pores by "
-                "default; robust against grains and outliers, keeps fronts, but much "
-                "slower than the average (pt, 35 Mpx photos: about 3 minutes per photo "
-                "where many windows hold no pore and grow)."
+                "default; robust against grains and outliers, keeps fronts, but does "
+                "not keep the mean exactly."
             ),
             "options": list(get_args(Denoiser)),
         },
