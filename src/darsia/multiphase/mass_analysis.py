@@ -117,7 +117,7 @@ class FluidMassAnalysis:
     volume at c_aq = 1: the solubility for a gas (CO2), the density of the injected
     solution for a single-phase tracer. Both depend on pressure and temperature,
     including their gradients (`HydrostaticState`), given by a thermodynamic state
-    (`darsia.ThermodynamicState`) that the fluid model updates for the date of each
+    (`darsia.ThermodynamicState`) that the fluid model updates for the time of each
     analyzed image (`update`). A single-phase system has no gas, rho_g = s_g = 0.
     """
 
@@ -205,20 +205,21 @@ class FluidMassAnalysis:
         """Mass per aqueous volume (kg/m3) at c_aq = 1 in each voxel."""
         self._state_key = self.state.key
 
-    def update(self, date: datetime | None = None) -> None:
-        """Set the state for a date and evaluate the properties if it changed.
+    def update(self, time: float | None = None) -> None:
+        """Set the state for a time and evaluate the properties if it changed.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date, e.g. of the analyzed image; not needed for a constant state.
+        time : float, optional
+            Time in seconds since the start of the experiment, e.g. of the analyzed
+            image; not needed for a constant state.
 
         Raises
         ------
         ValueError
-            If the state follows a protocol that is not constant, and no date is given.
+            If the state follows a protocol that is not constant, and no time is given.
         """
-        self.state.update(date)
+        self.state.update(time)
         if self.state.key != self._state_key:
             self.setup_state()
 

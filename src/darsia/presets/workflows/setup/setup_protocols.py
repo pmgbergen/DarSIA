@@ -588,7 +588,9 @@ def _store_pressure_temperature_protocol(
         )
     elif mode == "Load from CSV":
         assert protocols.pressure_temperature is not None
-        df = darsia.PressureTemperatureProtocol(protocols.pressure_temperature).df
+        df = darsia.PressureTemperatureProtocol(
+            protocols.pressure_temperature, start
+        ).df
     else:
         raise ValueError(f"Unknown pressure-temperature mode: {mode!r}.")
     path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)

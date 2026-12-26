@@ -829,10 +829,11 @@ class InjectionProtocol:
 
 
 class ThermodynamicState(ABC):
-    """Pressure and temperature conditions of an experiment, at the current date.
+    """Pressure and temperature conditions of an experiment, at the current time.
 
-    The current values are attributes; `update` sets them for a date. Fluid models
-    hold a state and are updated with the date of each analyzed image.
+    The current values are attributes; `update` sets them for a time in seconds since
+    the start of the experiment. Fluid models hold a state and are updated with the
+    time of each analyzed image.
 
     Parameters
     ----------
@@ -875,16 +876,17 @@ class ThermodynamicState(ABC):
     @property
     @abstractmethod
     def is_constant(self) -> bool:
-        """Whether the state is the same for every date."""
+        """Whether the state is the same at every time."""
 
     @abstractmethod
-    def update(self, date: datetime | None = None) -> None:
-        """Set the state for a date.
+    def update(self, time: float | None = None) -> None:
+        """Set the state for a time.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the state; not needed for a constant state.
+        time : float, optional
+            Time of the state in seconds since the start of the experiment; not needed
+            for a constant state.
         """
 
 
@@ -901,12 +903,12 @@ class ConstantThermodynamicState(ThermodynamicState):
         """Always true."""
         return True
 
-    def update(self, date: datetime | None = None) -> None:
-        """Nothing to do: the state is the same for every date.
+    def update(self, time: float | None = None) -> None:
+        """Nothing to do: the state is the same at every time.
 
         Parameters
         ----------
-        date : datetime, optional
+        time : float, optional
             Ignored.
         """
 
@@ -918,62 +920,71 @@ class ProtocolledThermodynamicState(ThermodynamicState):
     ----------
     protocol : PressureTemperatureProtocol
         Protocol of the conditions.
-    date : datetime, optional
-        Date of the initial state; not needed for a constant protocol.
+    time : float, optional
+        Time of the initial state in seconds since the start of the experiment; not
+        needed for a constant protocol.
     """
 
     def __init__(
-        self, protocol: "PressureTemperatureProtocol", date: datetime | None = None
+        self, protocol: "PressureTemperatureProtocol", time: float | None = None
     ) -> None:
         self.protocol = protocol
         """Protocol of the conditions."""
-        super().__init__(*self._state(date).key)
+        super().__init__(*self._state(time).key)
 
     @property
     def is_constant(self) -> bool:
         """Whether the protocol is constant (a single row)."""
         return self.protocol.is_constant
 
-    def update(self, date: datetime | None = None) -> None:
-        """Set the state of the protocol at a date.
+    def update(self, time: float | None = None) -> None:
+        """Set the state of the protocol at a time.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the state; not needed for a constant protocol.
+        time : float, optional
+            Time of the state in seconds since the start of the experiment; not needed
+            for a constant protocol.
 
         Raises
         ------
         ValueError
-            If the protocol is not constant and no date is given.
+            If the protocol is not constant and no time is given.
         """
         (
             self.pressure,
             self.temperature,
             self.pressure_gradient,
             self.temperature_gradient,
-        ) = self._state(date).key
+        ) = self._state(time).key
 
-    def _state(self, date: datetime | None) -> "ConstantThermodynamicState":
-        if date is None and not self.is_constant:
+    def _state(self, time: float | None) -> "ConstantThermodynamicState":
+        if time is None and not self.is_constant:
             raise ValueError(
                 "The thermodynamic state follows a pressure and temperature protocol, "
-                "but no date is given. For images: read them with a loaded experiment "
-                "(Rig.load_experiment) or give their date (Rig.read(..., date=...))."
+                "but no time is given. For images: read them with a loaded experiment "
+                "(Rig.load_experiment), which gives each image its time since the "
+                "start of the experiment."
             )
-        return self.protocol.state(date)
+        return self.protocol.state(time)
 
 
 class PressureTemperatureProtocol:
-    """Pressure/temperature protocol, queried for a :class:`ThermodynamicState`.
+    """Pressure/temperature protocol over the time of the experiment, queried for a
+    :class:`ThermodynamicState`.
 
-    A protocol of a single row is constant: it gives the same state for every date,
-    and no date is needed.
+    The protocol has the columns of the state (`_COLUMNS`) and one time column, in a
+    format named by its header (`TIME_COLUMNS`: dates, or times since the start of the
+    experiment). It is converted to seconds since the start when it is read. A
+    protocol of a single row is constant: it gives the same state at every time, and
+    no time is needed.
 
     Parameters
     ----------
     path : Path | tuple[Path, str]
         Protocol file (CSV or Excel), or (file, sheet).
+    start : datetime, optional
+        Start of the experiment; needed for a protocol with dates.
     """
 
     _COLUMNS = (
@@ -984,61 +995,62 @@ class PressureTemperatureProtocol:
     )
     """Columns of the state, in the order of `ThermodynamicState.key`."""
 
-    def __init__(self, path: Path | tuple[Path, str]) -> None:
-        self.df = self._load_protocol(path)
-        """DataFrame containing the protocol."""
+    def __init__(
+        self, path: Path | tuple[Path, str], start: datetime | None = None
+    ) -> None:
+        self.df = self._load_protocol(path, start)
+        """The protocol: `time_s` (seconds since the start of the experiment, in
+        increasing order) and the columns of the state."""
 
     @property
     def is_constant(self) -> bool:
-        """Whether the state is the same for every date (a single row)."""
+        """Whether the state is the same at every time (a single row)."""
         return len(self.df) == 1
 
-    def state(self, date: datetime | None = None) -> ConstantThermodynamicState:
-        """Pressure, temperature and their gradients at a date.
+    def state(self, time: float | None = None) -> ConstantThermodynamicState:
+        """Pressure, temperature and their gradients at a time.
 
         Between two rows the values are interpolated linearly; before the first and
         after the last row, the values of that row hold.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the state; not needed for a constant protocol.
+        time : float, optional
+            Time in seconds since the start of the experiment; not needed for a
+            constant protocol.
 
         Returns
         -------
         ConstantThermodynamicState
-            The state at the date.
+            The state at the time.
 
         Raises
         ------
         ValueError
-            If the protocol is not constant and no date is given.
+            If the protocol is not constant and no time is given.
         """
         if self.is_constant:
             values = self.df.iloc[0]
-        elif date is None:
-            raise ValueError("The pressure/temperature protocol needs a date.")
+        elif time is None:
+            raise ValueError("The pressure/temperature protocol needs a time.")
         else:
-            values = self._interpolate(date)
+            values = self._interpolate(time)
         return ConstantThermodynamicState(*(float(values[c]) for c in self._COLUMNS))
 
-    def _interpolate(self, date: datetime) -> pd.Series:
-        """Values of the state at a date, from the two rows surrounding it."""
-        earlier = self.df[self.df["datetime"] <= date]
-        later = self.df[self.df["datetime"] >= date]
-        if earlier.empty and later.empty:
-            raise ValueError("Date is outside the range of the protocol.")
+    def _interpolate(self, time: float) -> pd.Series:
+        """Values of the state at a time, from the two rows surrounding it."""
+        earlier = self.df[self.df["time_s"] <= time]
+        later = self.df[self.df["time_s"] >= time]
         if earlier.empty:
             return later.iloc[0]
         if later.empty:
             return earlier.iloc[-1]
         before = earlier.iloc[-1]
         after = later.iloc[0]
-        if before["datetime"] == after["datetime"]:
+        if before["time_s"] == after["time_s"]:
             return before
         # Linear interpolation
-        total_seconds = (after["datetime"] - before["datetime"]).total_seconds()
-        weight = (date - before["datetime"]).total_seconds() / total_seconds
+        weight = (time - before["time_s"]) / (after["time_s"] - before["time_s"])
         return pd.Series(
             {
                 column: before[column] + weight * (after[column] - before[column])
@@ -1046,12 +1058,14 @@ class PressureTemperatureProtocol:
             }
         )
 
-    def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
+    def _load_protocol(
+        self, path: Path | tuple[Path, str], start: datetime | None
+    ) -> pd.DataFrame:
         if isinstance(path, list) or isinstance(path, tuple):
-            protocol_path = path[0]
+            protocol_path = Path(path[0])
             sheet = path[1]
         else:
-            protocol_path = path
+            protocol_path = Path(path)
             sheet = None
 
         if protocol_path.suffix == ".csv":
@@ -1063,38 +1077,23 @@ class PressureTemperatureProtocol:
             raise ValueError("Unsupported file format. Use CSV or Excel files.")
 
         # Make columns all lowercase
-        df.columns = [col.lower() for col in df.columns]
+        df.columns = [str(col).lower() for col in df.columns]
+        missing = [column for column in self._COLUMNS if column not in df.columns]
+        if missing:
+            raise ValueError(
+                f"The pressure/temperature protocol {protocol_path} lacks the columns "
+                f"{missing}."
+            )
+        if df.empty:
+            raise ValueError(
+                f"The pressure/temperature protocol {protocol_path} has no rows."
+            )
 
-        # Expect columns 'datetime', 'pressure_bar, 'temperature_celsius'
-        assert (
-            "datetime" in df.columns
-        ), "Column 'Datetime' not found in the protocol file."
-        assert (
-            "pressure_bar" in df.columns
-        ), "Column 'Pressure_Bar' not found in the protocol file."
-        assert (
-            "temperature_celsius" in df.columns
-        ), "Column 'Temperature_Celsius' not found in the protocol file."
-        assert (
-            "pressure_gradient_bar" in df.columns
-        ), "Column 'Pressure_Gradient_Bar' not found in the protocol file."
-        assert (
-            "temperature_gradient_celsius" in df.columns
-        ), "Column 'Temperature_Gradient_Celsius' not found in the protocol file."
-
-        # Generate a new dataframe with correct types
-        datetimes = pd.to_datetime(df["datetime"])
-        pressure_bars = df["pressure_bar"].astype(float)
-        temperature_celsius = df["temperature_celsius"].astype(float)
-        pressure_gradient_bars = df["pressure_gradient_bar"].astype(float)
-        temperature_gradient_celsius = df["temperature_gradient_celsius"].astype(float)
-
-        return pd.DataFrame(
+        times = protocol_times(df, start, "pressure/temperature protocol")
+        protocol = pd.DataFrame(
             {
-                "datetime": datetimes,
-                "pressure_bar": pressure_bars,
-                "temperature_celsius": temperature_celsius,
-                "pressure_gradient_bar": pressure_gradient_bars,
-                "temperature_gradient_celsius": temperature_gradient_celsius,
+                "time_s": times,
+                **{column: df[column].astype(float) for column in self._COLUMNS},
             }
         )
+        return protocol.sort_values("time_s", kind="stable", ignore_index=True)

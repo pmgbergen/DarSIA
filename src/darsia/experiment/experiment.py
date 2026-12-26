@@ -52,8 +52,8 @@ class ProtocolledExperiment:
     """An experiment described by its start and its imaging, injection and PT
     protocol files.
 
-    Relative times count from the start: the selection of images by time
-    (`[[data_interval]]`) and the time of the images read.
+    Relative times count from the start: the pressure/temperature protocol, the
+    selection of images by time (`[[data_interval]]`) and the time of the images read.
 
     Parameters
     ----------
@@ -113,6 +113,8 @@ class ProtocolledExperiment:
             self.imaging_protocols = None
             self._resolved_protocol_folders = []
         """Imaging protocol(s)."""
+        self.experiment_start = start
+        """Start of the experiment; relative times count from it."""
         self.injection_protocol: darsia.InjectionProtocol | None = (
             None
             if injection_protocol is None
@@ -120,12 +122,10 @@ class ProtocolledExperiment:
         )
         """Injection protocol; None for an experiment without injection."""
         self.pressure_temperature_protocol = darsia.PressureTemperatureProtocol(
-            pressure_temperature_protocol
+            pressure_temperature_protocol, start
         )
-        """Pressure and temperature protocol."""
+        """Pressure and temperature protocol, in seconds since the start."""
 
-        self.experiment_start = start
-        """Start of the experiment; relative times count from it."""
         self._path_protocol_cache: dict[Path, darsia.ImagingProtocol] = {}
         self._parent_protocol_cache: dict[Path, darsia.ImagingProtocol] = {}
         self._available_timeline_cache: dict[

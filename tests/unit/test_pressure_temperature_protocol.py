@@ -49,23 +49,52 @@ def _two_rows(path: Path) -> Path:
 
 def test_protocol_of_one_row_is_constant(tmp_path: Path) -> None:
     protocol = darsia.PressureTemperatureProtocol(
-        _write_protocol(tmp_path / "pt.csv", [(START, 1.2, 22.0)])
+        _write_protocol(tmp_path / "pt.csv", [(START, 1.2, 22.0)]), START
     )
     assert protocol.is_constant
-    for date in [None, START - timedelta(days=1), START + timedelta(days=100)]:
-        assert protocol.state(date).key == (1.2, 22.0, 0.1, 0.2)
+    for time in [None, -86400.0, 100 * 86400.0]:
+        assert protocol.state(time).key == (1.2, 22.0, 0.1, 0.2)
 
 
-def test_protocol_is_interpolated_and_needs_a_date(tmp_path: Path) -> None:
-    protocol = darsia.PressureTemperatureProtocol(_two_rows(tmp_path / "pt.csv"))
+def test_protocol_is_interpolated_and_needs_a_time(tmp_path: Path) -> None:
+    protocol = darsia.PressureTemperatureProtocol(_two_rows(tmp_path / "pt.csv"), START)
 
     assert not protocol.is_constant
-    assert protocol.state(START + timedelta(hours=1)).key == (1.5, 25.0, 0.1, 0.2)
+    assert protocol.df["time_s"].tolist() == [0.0, 7200.0]
+    assert protocol.state(3600.0).key == (1.5, 25.0, 0.1, 0.2)
     # Before the first and after the last row, the values of that row
-    assert protocol.state(START - timedelta(hours=1)).key == (1.0, 20.0, 0.1, 0.2)
-    assert protocol.state(START + timedelta(hours=3)).key == (2.0, 30.0, 0.1, 0.2)
-    with pytest.raises(ValueError, match="needs a date"):
+    assert protocol.state(-3600.0).key == (1.0, 20.0, 0.1, 0.2)
+    assert protocol.state(3 * 3600.0).key == (2.0, 30.0, 0.1, 0.2)
+    with pytest.raises(ValueError, match="needs a time"):
         protocol.state()
+
+
+def test_dated_and_relative_protocols_give_the_same_states(tmp_path: Path) -> None:
+    """Dates count from the start, relative times are relative to it already."""
+    relative = tmp_path / "relative.csv"
+    _two_rows(tmp_path / "dated.csv")
+    pd.read_csv(tmp_path / "dated.csv").drop(columns="datetime").assign(
+        time_h=[0.0, 2.0]
+    ).to_csv(relative, index=False)
+
+    dated = darsia.PressureTemperatureProtocol(tmp_path / "dated.csv", START)
+    for time in [-3600.0, 0.0, 1800.0, 3600.0, 7200.0, 9000.0]:
+        assert (
+            dated.state(time).key
+            == darsia.PressureTemperatureProtocol(relative).state(time).key
+        )
+    # A later start moves the dated protocol only
+    later = darsia.PressureTemperatureProtocol(
+        tmp_path / "dated.csv", START + timedelta(hours=1)
+    )
+    assert later.state(0.0).key == (1.5, 25.0, 0.1, 0.2)
+    shifted = darsia.PressureTemperatureProtocol(relative, START + timedelta(hours=1))
+    assert shifted.state(0.0).key == (1.0, 20.0, 0.1, 0.2)
+
+
+def test_dated_protocol_needs_a_start(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="dated start of the experiment"):
+        darsia.PressureTemperatureProtocol(_two_rows(tmp_path / "pt.csv"))
 
 
 def _config(tmp_path: Path, protocols: str) -> Path:
@@ -149,7 +178,7 @@ pressure_temperature = "{user_file.as_posix()}"
     user_file.unlink()
     protocol = _protocol(path)
     assert not protocol.is_constant
-    assert protocol.state(START + timedelta(hours=1)).key == (1.5, 25.0, 0.1, 0.2)
+    assert protocol.state(3600.0).key == (1.5, 25.0, 0.1, 0.2)
 
 
 def test_stored_protocol_is_rewritten_by_the_setup(tmp_path: Path) -> None:

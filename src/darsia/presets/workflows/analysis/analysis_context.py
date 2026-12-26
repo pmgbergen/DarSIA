@@ -267,8 +267,8 @@ def build_fluid_model(
 
     Returns
     -------
-        Fluid mass analysis following the protocol, at the state of
-        `experiment_start`; the state of each image is set by
+        Fluid mass analysis following the protocol, at the state of the start of the
+        experiment (time 0); the state of each image is set for its time by
         `HeterogeneousColorToMassAnalysis.update_state`.
 
     Raises
@@ -278,7 +278,7 @@ def build_fluid_model(
     """
     # All fluids depend on pressure and temperature, including their gradients.
     state = darsia.ProtocolledThermodynamicState(
-        experiment.pressure_temperature_protocol, experiment.experiment_start
+        experiment.pressure_temperature_protocol, 0.0
     )
     return darsia.FluidMassAnalysis(
         baseline=rig.baseline, state=state, system=config.physics.system
