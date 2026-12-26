@@ -131,23 +131,6 @@ def _grain_rig(shape=(10, 10)):
     return rig, boolean_porosity
 
 
-def test_build_restoration_inpainting_volume_average_keeps_the_pores():
-    """fill = volume_average: the holes-only average, read from the pores only."""
-    rig, pores = _grain_rig()
-    signal = np.random.default_rng(3).random(pores.shape)
-
-    restoration = _build(_config(_inpainting(fill="volume_average", rev_size=0.4)), rig)
-    restored = restoration(signal)
-
-    assert np.array_equal(restored[pores], signal[pores])
-    expected = darsia.VolumeAveraging(
-        rev=darsia.REV(size=0.4, img=rig.baseline),
-        weight=pores.astype(float),
-        mask=~pores,
-    )(signal)
-    np.testing.assert_array_equal(restored, expected)
-
-
 def test_build_restoration_median_over_the_boolean_porosity():
     """By default only the pixels of the boolean porosity enter the median."""
     rig, pores = _grain_rig()
@@ -366,26 +349,36 @@ def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid(
 # ! ---- Inpainting ----
 
 
-@pytest.mark.parametrize(
-    "fill, inpainting",
-    [
-        ("harmonic", darsia.HarmonicInpainting),
-        ("telea", darsia.TeleaInpainting),
-        ("navier_stokes", darsia.NavierStokesInpainting),
-        ("biharmonic", darsia.BiharmonicInpainting),
-    ],
-)
-def test_build_restoration_inpainting_fills_outside_the_boolean_porosity(
-    fill, inpainting
-):
-    """The fill acts on every pixel outside the boolean porosity; the pores are kept."""
+EXPECTED_FILLS = {
+    "harmonic": lambda rig, pores: darsia.HarmonicInpainting(~pores),
+    "telea": lambda rig, pores: darsia.TeleaInpainting(~pores),
+    "navier_stokes": lambda rig, pores: darsia.NavierStokesInpainting(~pores),
+    "biharmonic": lambda rig, pores: darsia.BiharmonicInpainting(~pores),
+    # The REV fills read the pores only (the weight) and fill the holes (the mask).
+    "volume_average": lambda rig, pores: darsia.VolumeAveraging(
+        rev=darsia.REV(size=0.4, img=rig.baseline),
+        weight=pores.astype(float),
+        mask=~pores,
+    ),
+    "median": lambda rig, pores: darsia.Median(
+        rev=darsia.REV(size=0.4, img=rig.baseline), weight=pores, mask=~pores
+    ),
+}
+"""Per fill: the darsia class the factory should build (REV fills: 0.4 m)."""
+
+
+@pytest.mark.parametrize("fill", EXPECTED_FILLS)
+def test_build_restoration_inpainting_fills_outside_the_boolean_porosity(fill):
+    """Each fill acts on the pixels outside the boolean porosity and keeps the pores; it
+    equals its darsia class built by hand."""
     rig, pores = _grain_rig()
     signal = np.random.default_rng(4).random(pores.shape)
 
-    restored = _build(_config(_inpainting(fill=fill)), rig)(signal)
+    # Only the REV fills read rev_size.
+    restored = _build(_config(_inpainting(fill=fill, rev_size=0.4)), rig)(signal)
 
     assert np.array_equal(restored[pores], signal[pores])
-    np.testing.assert_array_equal(restored, inpainting(~pores)(signal))
+    np.testing.assert_array_equal(restored, EXPECTED_FILLS[fill](rig, pores)(signal))
 
 
 def test_build_restoration_inpainting_passes_its_options():

@@ -13,11 +13,11 @@ RestorationWeight = Literal["none", "image_porosity", "boolean_porosity"]
 the image porosity, or the boolean porosity."""
 
 InpaintingFill = Literal[
-    "harmonic", "telea", "navier_stokes", "biharmonic", "volume_average"
+    "harmonic", "telea", "navier_stokes", "biharmonic", "volume_average", "median"
 ]
 """Fills of an inpainting step (`darsia.HarmonicInpainting`, `TeleaInpainting`,
-`NavierStokesInpainting`, `BiharmonicInpainting`, and `darsia.VolumeAveraging` over the
-pores)."""
+`NavierStokesInpainting`, `BiharmonicInpainting`, and `darsia.VolumeAveraging` and
+`darsia.Median` over the pores)."""
 
 
 @dataclass
@@ -191,7 +191,10 @@ class InpaintingConfig:
                 "memory. 'navier_stokes': carries the level lines of the signal into "
                 "the region. 'biharmonic': smoother, but can overshoot; slow. "
                 "'volume_average': the mean of the pores in the REV around the pixel "
-                "(the holes-only average); fast, little memory."
+                "(the holes-only average); fast, little memory. 'median': the median "
+                "of the pores in the REV around the pixel (the holes-only median); low "
+                "pores, e.g. at the rims of dark grains, count less; fast, little "
+                "memory."
             ),
             "options": list(get_args(InpaintingFill)),
         },
@@ -201,10 +204,10 @@ class InpaintingConfig:
         metadata={
             "name": "REV size",
             "help": (
-                "Size of the REV in meters ('volume_average'). Where the REV holds no "
-                "pore, it doubles, at most 4 times."
+                "Size of the REV in meters ('volume_average', 'median'). Where the REV "
+                "holds no pore, it doubles, at most 4 times."
             ),
-            "depends_on": {"field": "fill", "value": "volume_average"},
+            "depends_on": {"field": "fill", "value": ["volume_average", "median"]},
         },
     )
     radius: int = field(

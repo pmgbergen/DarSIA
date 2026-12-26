@@ -179,20 +179,21 @@ def test_restoration_config_inpainting_options(tmp_path):
     )
 
 
-def test_restoration_config_inpainting_volume_average(tmp_path):
+@pytest.mark.parametrize("fill", ["volume_average", "median"])
+def test_restoration_config_inpainting_rev_fills_take_a_rev_size(tmp_path, fill):
     cfg_path = _write_toml(
         tmp_path,
         '[[restoration.steps]]\nmethod = "inpainting"\n'
-        'options = { fill = "volume_average", rev_size = 0.01 }\n',
+        f'options = {{ fill = "{fill}", rev_size = 0.01 }}\n',
     )
     options = _single_step(RestorationConfig().load(cfg_path)).inpainting_options
-    assert (options.fill, options.rev_size) == ("volume_average", 0.01)
+    assert (options.fill, options.rev_size) == (fill, 0.01)
 
 
 def test_restoration_config_rejects_an_unknown_fill(tmp_path):
     cfg_path = _write_toml(
         tmp_path,
-        '[[restoration.steps]]\nmethod = "inpainting"\noptions = { fill = "median" }\n',
+        '[[restoration.steps]]\nmethod = "inpainting"\noptions = { fill = "gauss" }\n',
     )
     with pytest.raises(ValueError, match="inpainting fill must be one of"):
         RestorationConfig().load(cfg_path)

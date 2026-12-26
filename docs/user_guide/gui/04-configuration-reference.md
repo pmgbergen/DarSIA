@@ -216,9 +216,10 @@ color and the band at label boundaries) from the pores around them; the pores ke
 measured signal. Its `fill` is `harmonic` (default; each filled pixel is the mean of its
 four neighbors, the smoothest fill), `telea` (fast marching from the edge inward; fast),
 `navier_stokes` (carries the level lines of the signal into the region), `biharmonic`
-(smoother, but can overshoot; slow) or `volume_average` (the mean of the pores in the
-REV around the pixel, the holes-only average; `rev_size` in meters, default 0.005; the
-REV doubles where it holds no pore, at most 4 times):
+(smoother, but can overshoot; slow), `volume_average` (the mean of the pores in the
+REV around the pixel, the holes-only average) or `median` (their median, the holes-only
+median; low pores, e.g. at the rims of dark grains, count less). Both take `rev_size` in
+meters (default 0.005); the REV doubles where it holds no pore, at most 4 times:
 ```toml
 [[restoration.steps]]
 method = "inpainting"

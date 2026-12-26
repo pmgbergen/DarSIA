@@ -19,7 +19,8 @@ Denoising
   weight the plain median. Float in and out, resolved to 4096 levels (12 bit) of the
   signal range. Compiled kernels (numba); without numba, skimage gives the same median,
   slower. In a workflow: a ``denoising`` step of ``[restoration]`` with
-  ``denoiser = "median"``.
+  ``denoiser = "median"``, or an ``inpainting`` step with ``fill = "median"`` (the
+  median of the pores fills the other pixels; the pores are kept).
 
 .. code-block:: python
 
