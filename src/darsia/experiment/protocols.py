@@ -125,6 +125,69 @@ def _time_in_seconds(value: object, weights: tuple[float, ...]) -> float:
         return np.nan
 
 
+def _time_text(seconds: float, weights: tuple[float, ...]) -> str:
+    """Text of a time in a relative format, the inverse of `_time_in_seconds`: parts
+    of at least two digits, the last part fractional if needed (to 9 decimals), a
+    minus before the start.
+
+    Notes
+    -----
+    Excel turns a typed time such as 1:30 into a time cell, so a protocol from Excel
+    gets its times back as text here, with exactly the parts the header names, as
+    the reader requires (`protocol_times`).
+    """
+    sign = "-" if seconds < 0 else ""
+    rest = abs(seconds)
+    parts = []
+    for weight in weights[:-1]:
+        parts.append(f"{int(rest // weight):02d}")
+        rest %= weight
+    last = f"{rest / weights[-1]:.9f}".rstrip("0").rstrip(".")
+    if parts and len(last.partition(".")[0]) < 2:
+        last = "0" + last
+    return sign + ":".join(parts + [last])
+
+
+def time_cells_as_text(df: pd.DataFrame) -> pd.DataFrame:
+    """The protocol with the time cells of a spreadsheet written as text.
+
+    A spreadsheet turns a typed time such as 1:30 into a time cell (`datetime.time`,
+    or `timedelta` for a duration), which a CSV holds as 01:30:00. In each relative
+    time column (`TIME_COLUMNS`), these cells are written in the format of the header
+    (01:30 under `time_hh:mm`), so the CSV reads back to the same times. Other cells
+    and columns are kept.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The protocol as read from the file, with the headers of the user.
+
+    Returns
+    -------
+    pd.DataFrame
+        A copy with the time cells as text.
+
+    Notes
+    -----
+    Excel turns a typed 1:30 into a time cell, which a CSV would hold as 01:30:00
+    whatever the header, so a protocol from Excel that the setup accepts would be
+    refused when the analyses load it under `time_hh:mm`.
+    """
+    df = df.copy()
+    for column in df.columns:
+        weights = TIME_COLUMNS.get(str(column).lower())
+        if weights is not None:
+            df[column] = [
+                (
+                    _time_text(_time_in_seconds(value, weights), weights)
+                    if isinstance(value, (time_of_day, timedelta))
+                    else value
+                )
+                for value in df[column]
+            ]
+    return df
+
+
 def _bad_times_message(
     values: pd.Series, bad: np.ndarray, column: str, protocol: str
 ) -> str:
@@ -134,15 +197,11 @@ def _bad_times_message(
     if weights is None:
         form = "a date, e.g. 2026-01-01 13:30:00"
     elif len(weights) == 1:
-        form = f"a number of {_UNITS[weights[0]]}, e.g. {5400 / weights[0]:g}"
+        form = f"a number of {_UNITS[weights[0]]}, e.g. {_time_text(5400, weights)}"
         form += " for 1 h 30 min"
     else:
-        rest, parts = 5400, []
-        for weight in weights:
-            parts.append(f"{int(rest // weight):02d}")
-            rest %= int(weight)
         form = f"of the form {column.removeprefix('time_')} with all parts, e.g. "
-        form += f"{':'.join(parts)} for 1 h 30 min"
+        form += f"{_time_text(5400, weights)} for 1 h 30 min"
 
     def shown(index: int) -> str:
         value = values.iloc[index]

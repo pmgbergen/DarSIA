@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
+from datetime import time as time_of_day
+from datetime import timedelta
 from pathlib import Path
 
+import openpyxl
 import pandas as pd
 import pytest
 from PIL import Image
@@ -20,7 +23,10 @@ from darsia.presets.workflows.results_folder import (
     experiment_json,
     protocol_csv,
 )
-from darsia.presets.workflows.setup.setup_protocols import setup_imaging_protocol
+from darsia.presets.workflows.setup.setup_protocols import (
+    setup_experiment_start,
+    setup_imaging_protocol,
+)
 
 START = datetime(2026, 1, 1, 12, 0, 0)
 """Start of the experiment."""
@@ -47,6 +53,14 @@ def _two_rows(path: Path) -> Path:
     )
 
 
+def _two_rows_relative(path: Path) -> Path:
+    """`_two_rows` in hours since the start."""
+    rows = pd.read_csv(_two_rows(path)).drop(columns="datetime")
+    rows.insert(0, "time_h", [0.0, 2.0])
+    rows.to_csv(path, index=False)
+    return path
+
+
 def test_protocol_of_one_row_is_constant(tmp_path: Path) -> None:
     protocol = darsia.PressureTemperatureProtocol(
         _write_protocol(tmp_path / "pt.csv", [(START, 1.2, 22.0)]), START
@@ -71,11 +85,8 @@ def test_protocol_is_interpolated_and_needs_a_time(tmp_path: Path) -> None:
 
 def test_dated_and_relative_protocols_give_the_same_states(tmp_path: Path) -> None:
     """Dates count from the start, relative times are relative to it already."""
-    relative = tmp_path / "relative.csv"
+    relative = _two_rows_relative(tmp_path / "relative.csv")
     _two_rows(tmp_path / "dated.csv")
-    pd.read_csv(tmp_path / "dated.csv").drop(columns="datetime").assign(
-        time_h=[0.0, 2.0]
-    ).to_csv(relative, index=False)
 
     dated = darsia.PressureTemperatureProtocol(tmp_path / "dated.csv", START)
     for time in [-3600.0, 0.0, 1800.0, 3600.0, 7200.0, 9000.0]:
@@ -147,7 +158,10 @@ pressure_temperature = "{user_file.as_posix()}"
 
     # The file of the user is not written (nor needed) in constant mode
     assert not user_file.exists()
-    assert protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE).exists()
+    stored = pd.read_csv(protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE))
+    # A single row at time zero, independent of the start
+    assert stored["time_s"].tolist() == [0.0]
+    assert "datetime" not in stored.columns
     protocol = _protocol(path)
     assert protocol.is_constant
     assert protocol.state().key == (1.5, 25.0, 0.0, 0.0)
@@ -179,6 +193,92 @@ pressure_temperature = "{user_file.as_posix()}"
     protocol = _protocol(path)
     assert not protocol.is_constant
     assert protocol.state(3600.0).key == (1.5, 25.0, 0.1, 0.2)
+
+
+def _load_from(source: Path | tuple[Path, str]) -> str:
+    """[protocols] keys of mode 'Load from CSV' with the file or (file, sheet)."""
+    value = (
+        f'["{source[0].as_posix()}", "{source[1]}"]'
+        if isinstance(source, tuple)
+        else f'"{source.as_posix()}"'
+    )
+    return (
+        'pressure_temperature_mode = "Load from CSV"\n'
+        f"pressure_temperature = {value}\n"
+    )
+
+
+def test_load_from_csv_mode_stores_the_table_as_given(tmp_path: Path) -> None:
+    """The header and the text of the user, converted when the experiment loads."""
+    user_file = tmp_path / "user.csv"
+    user_file.write_text(
+        "Time_h,pressure_bar,temperature_celsius,pressure_gradient_bar,"
+        "temperature_gradient_celsius\n"
+        "0.00,1.0,20.0,0.1,0.2\n"
+        "2.00,2.0,30.0,0.1,0.2\n"
+    )
+    path = _config(tmp_path, _load_from(user_file))
+    setup_imaging_protocol(path)
+
+    stored = protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE)
+    assert stored.read_text() == user_file.read_text()
+    assert _protocol(path).state(3600.0).key == (1.5, 25.0, 0.1, 0.2)
+
+
+@pytest.mark.parametrize(
+    "rows, state",
+    [(_two_rows, (1.5, 25.0, 0.1, 0.2)), (_two_rows_relative, (1.0, 20.0, 0.1, 0.2))],
+)
+def test_a_start_stored_again_moves_a_dated_protocol_only(
+    tmp_path: Path, rows, state: tuple
+) -> None:
+    """Dates count from the start stored last; relative times stay with it."""
+    path = _config(tmp_path, _load_from(rows(tmp_path / "user.csv")))
+    setup_imaging_protocol(path)
+    assert _protocol(path).state(0.0).key == (1.0, 20.0, 0.1, 0.2)
+
+    date = START + timedelta(hours=1)
+    rule = f'experiment_start = "date"\nexperiment_start_date = "{date}"\n'
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "[protocols]\n", "[protocols]\n" + rule
+        ),
+        encoding="utf-8",
+    )
+    setup_experiment_start(path)
+    assert _protocol(path).state(0.0).key == state
+
+
+def test_excel_sheet_is_stored_as_csv(tmp_path: Path) -> None:
+    """Time cells of the sheet in the format of their header: 01:30 under hh:mm."""
+    user_file = tmp_path / "user.xlsx"
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "other"
+    sheet = workbook.create_sheet("pt")
+    sheet.append(
+        [
+            "time_hh:mm",
+            "pressure_bar",
+            "temperature_celsius",
+            "pressure_gradient_bar",
+            "temperature_gradient_celsius",
+        ]
+    )
+    # A time, a typed 1:30 (a fraction of a day as time) and a duration
+    sheet.append([time_of_day(0, 0), 1.0, 20.0, 0.1, 0.2])
+    sheet.append([1.5 / 24, 1.75, 27.5, 0.1, 0.2])
+    sheet["A3"].number_format = "h:mm"
+    sheet.append([timedelta(hours=2), 2.0, 30.0, 0.1, 0.2])
+    workbook.save(user_file)
+    path = _config(tmp_path, _load_from((user_file, "pt")))
+    setup_imaging_protocol(path)
+
+    stored = pd.read_csv(
+        protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE), dtype=str
+    )
+    assert stored["time_hh:mm"].tolist() == ["00:00", "01:30", "02:00"]
+    user_file.unlink()
+    assert _protocol(path).state(3600.0).key == (1.5, 25.0, 0.1, 0.2)
 
 
 def test_stored_protocol_is_rewritten_by_the_setup(tmp_path: Path) -> None:

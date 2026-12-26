@@ -3,7 +3,8 @@
 Setup (depth, labels, facies, rig, image porosity) -> colour calibration (automatic colour
 paths, default mass calibration) -> analysis (mass, thresholding), through the same entry
 points as the CLI and the GUI, on 64 x 128 pixel images (`synthetic.py`), for CO2
-(with a constant and with a changing pressure/temperature), for a tracer, and for CO2
+(with a constant and with a changing pressure/temperature, dated and in time since the
+start), for a tracer, and for CO2
 under uneven light. The results are compared with the painted ground truth, and the
 integrated masses with reference values.
 
@@ -68,6 +69,9 @@ SCENARIOS = {
         crop=True, fluid="co2", pressure_temperature="constant", injection=False
     ),
     "co2_changing": dict(crop=False, fluid="co2", pressure_temperature="changing"),
+    "co2_changing_relative": dict(
+        crop=False, fluid="co2", pressure_temperature="changing relative"
+    ),
     "tracer": dict(crop=False, fluid="tracer", pressure_temperature="constant"),
     "illumination": dict(illumination=True),
     "illumination_no_rois": dict(illumination=True, checker=True),
@@ -419,6 +423,8 @@ REFERENCE["co2_without_injection"] = {
     for column, values in REFERENCE["co2"].items()
     if not column.startswith("exact")
 }
+# The same protocol in time since the start gives the same masses
+REFERENCE["co2_changing_relative"] = REFERENCE["co2_changing"]
 
 
 def test_detected_amounts_only_without_injection(scenario, analysed):
@@ -437,7 +443,8 @@ def test_masses_match_the_reference(scenario, analysed):
     The reference pins the numbers of the chain on fixed colour paths (setup, mass
     calibration, mass analysis), including the gas/aqueous split of CO2 (ROI "rig")
     and a pressure/temperature protocol that changes over time ("co2_changing"; same
-    colour paths as "co2"). Change it only for a deliberate change of the numbers,
+    colour paths as "co2"; dated, and in time since the start in
+    "co2_changing_relative"). Change it only for a deliberate change of the numbers,
     named in the commit: run with
     `DARSIA_SYNTHETIC_KEEP=<folder>` and copy the columns from
     `<folder>/<scenario>/results/sparse_data/integrated_mass.csv`.

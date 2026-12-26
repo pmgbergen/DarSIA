@@ -178,9 +178,37 @@ def test_injection_from_csv_is_stored(tmp_path: Path) -> None:
     path = _config(tmp_path, _injection(tmp_path, [INJECTION_START]))
     setup_imaging_protocol(path)
     user_file = tmp_path / "injection.csv"
-    assert protocol_csv(tmp_path / "results", INJECTION).read_bytes() == (
-        user_file.read_bytes()
+    assert protocol_csv(tmp_path / "results", INJECTION).read_text() == (
+        user_file.read_text()
     )
+    user_file.unlink()
+    assert _experiment(path).injection_protocol.start == INJECTION_START
+
+
+def test_injection_from_an_excel_sheet_is_stored_as_csv(tmp_path: Path) -> None:
+    """Storing the start stores the sheet (the protocol setup generates CSV only)."""
+    path = _config(tmp_path, "")
+    setup_imaging_protocol(path)
+    _injection(tmp_path, [INJECTION_START])
+    user_file = tmp_path / "injection.xlsx"
+    pd.read_csv(tmp_path / "injection.csv", parse_dates=["start", "end"]).to_excel(
+        user_file, sheet_name="injection", index=False
+    )
+    keys = (
+        'injection_mode = "Load from CSV"\n'
+        f'injection = ["{user_file.as_posix()}", "injection"]\n'
+    )
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "[protocols]\n", "[protocols]\n" + keys
+        ),
+        encoding="utf-8",
+    )
+    setup_experiment_start(path)
+
+    assert pd.to_datetime(_stored_injection(tmp_path)["start"]).tolist() == [
+        INJECTION_START
+    ]
     user_file.unlink()
     assert _experiment(path).injection_protocol.start == INJECTION_START
 

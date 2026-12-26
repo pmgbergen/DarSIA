@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -14,6 +13,7 @@ import pandas as pd
 from natsort import natsorted, ns
 
 import darsia
+from darsia.experiment.protocols import time_cells_as_text
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.protocols import _parse_experiment_start_date
 from darsia.presets.workflows.config.sections import (
@@ -257,6 +257,24 @@ def _write_csv(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index=False)
 
 
+def _store_user_table(source: Path | tuple[Path, str], path: Path) -> None:
+    """Store a protocol of the user, a CSV or (file, sheet) of a spreadsheet, as CSV
+    as given: a CSV with its text, a sheet with its time cells written in the format
+    of their header (`time_cells_as_text`).
+
+    Notes
+    -----
+    The analyses read one CSV in the format of the user, so a protocol from Excel is
+    converted, with the times typed in Excel written as typed, and a CSV is kept as
+    written, read as text.
+    """
+    if isinstance(source, tuple):
+        df = pd.read_excel(source[0], sheet_name=source[1])
+    else:
+        df = pd.read_csv(source, dtype=str, keep_default_na=False)
+    _write_csv(time_cells_as_text(df), path)
+
+
 # Volumetric rate units. DarSIA's read side keeps the volume rate; a paired
 # "density kg/m3" column is optional and only needed for a mass (see
 # InjectionProtocol._load_protocol in experiment/protocols.py).
@@ -457,9 +475,9 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
 
     In mode 'constant' it is a single row of the values in [protocols], from the
     start of the experiment to the last image in the imaging protocols; in mode
-    'Load from CSV' a copy of the user's file, after it is checked; in mode 'none' no
-    protocol, and a stored one is removed. Always rewritten: the stored protocol is a
-    product of the setup, not input.
+    'Load from CSV' the user's table as given (`_store_user_table`), after it is
+    checked; in mode 'none' no protocol, and a stored one is removed. Always
+    rewritten: the stored protocol is a product of the setup, not input.
 
     Raises
     ------
@@ -506,8 +524,7 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
             )
         # Checked, then kept in the format of the user
         darsia.InjectionProtocol(injection)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(user_file, path)
+        _store_user_table(injection, path)
     logger.info("Saved injection protocol to %s", path)
 
 
@@ -560,24 +577,27 @@ def _store_pressure_temperature_protocol(
 ) -> None:
     """Store the pressure-temperature protocol the analyses use (`protocol_csv`).
 
-    In mode 'constant' it is a single row of the values in [protocols], dated at the
-    start of the experiment; in mode 'Load from CSV' the checked content of the
-    user's file. Always rewritten: the stored protocol is a product of the setup, not
-    input.
+    In mode 'constant' it is a single row of the values in [protocols], at time zero;
+    in mode 'Load from CSV' the user's table as given (`_store_user_table`), after it
+    is checked. The experiment converts its times when it loads, so a dated protocol
+    follows a start stored again. Always rewritten: the stored protocol is a product
+    of the setup, not input.
 
     Raises
     ------
     ValueError
-        If the mode is unknown.
+        If the mode is unknown, or the user's table is not a pressure-temperature
+        protocol.
     """
     assert config.data is not None
     assert config.protocols is not None
     protocols = config.protocols
+    path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
     mode = protocols.pressure_temperature_mode
     if mode == "constant":
         df = pd.DataFrame(
             {
-                "datetime": [start],
+                "time_s": [0.0],
                 "pressure_bar": [protocols.pressure_bar],
                 "temperature_celsius": [protocols.temperature_celsius],
                 "pressure_gradient_bar": [protocols.pressure_gradient_bar],
@@ -586,15 +606,15 @@ def _store_pressure_temperature_protocol(
                 ],
             }
         )
+        _write_csv(df, path)
     elif mode == "Load from CSV":
-        assert protocols.pressure_temperature is not None
-        df = darsia.PressureTemperatureProtocol(
-            protocols.pressure_temperature, start
-        ).df
+        source = protocols.pressure_temperature
+        assert source is not None
+        # Checked, then kept in the format of the user
+        darsia.PressureTemperatureProtocol(source, start)
+        _store_user_table(source, path)
     else:
         raise ValueError(f"Unknown pressure-temperature mode: {mode!r}.")
-    path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
-    _write_csv(df, path)
     logger.info("Saved pressure-temperature protocol to %s", path)
 
 

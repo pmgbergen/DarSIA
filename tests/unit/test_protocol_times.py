@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from darsia.experiment.protocols import protocol_times
+from darsia.experiment.protocols import protocol_times, time_cells_as_text
 
 START = datetime(2026, 1, 1, 12, 0, 0)
 """Start of the experiment."""
@@ -112,6 +112,55 @@ def test_time_cells_of_a_spreadsheet_are_durations(header: str) -> None:
         }
     )
     assert protocol_times(df, START, "protocol").tolist() == [5400.0, 5400.0]
+
+
+@pytest.mark.parametrize(
+    "header, cells, text",
+    [
+        ("time_h", [time_of_day(1, 30), timedelta(minutes=-90)], ["1.5", "-1.5"]),
+        ("time_s", [time_of_day(1, 30), timedelta(0)], ["5400", "0"]),
+        (
+            "Time_hh:mm",
+            [time_of_day(1, 30), timedelta(minutes=-90)],
+            ["01:30", "-01:30"],
+        ),
+        (
+            "time_hh:mm:ss",
+            [time_of_day(1, 30, 0, 500000), timedelta(hours=25)],
+            ["01:30:00.5", "25:00:00"],
+        ),
+        (
+            "time_dd:hh:mm:ss",
+            [time_of_day(1, 30), timedelta(days=1, seconds=4)],
+            ["00:01:30:00", "01:00:00:04"],
+        ),
+    ],
+)
+def test_time_cells_are_written_in_the_format_of_the_header(
+    header: str, cells: list, text: list[str]
+) -> None:
+    """A CSV of the sheet reads back to the same times."""
+    sheet = pd.DataFrame({header: cells, "pressure_bar": [1.0, 1.2]})
+    stored = time_cells_as_text(sheet)
+    assert stored[header].tolist() == text
+    read = _table(stored.to_csv(index=False))
+    read.columns = [column.lower() for column in read.columns]
+    expected = protocol_times(sheet.rename(columns=str.lower), START, "protocol")
+    assert protocol_times(read, START, "protocol").tolist() == pytest.approx(expected)
+
+
+def test_other_cells_and_columns_are_kept() -> None:
+    sheet = pd.DataFrame(
+        {
+            "time_hh:mm": ["01:30", time_of_day(2, 0)],
+            "datetime": [START, START],
+            "note": [time_of_day(1, 30), "x"],
+        }
+    )
+    stored = time_cells_as_text(sheet)
+    assert stored["time_hh:mm"].tolist() == ["01:30", "02:00"]
+    assert stored[["datetime", "note"]].equals(sheet[["datetime", "note"]])
+    assert sheet["time_hh:mm"].tolist() == ["01:30", time_of_day(2, 0)]
 
 
 def test_dates_need_a_start() -> None:

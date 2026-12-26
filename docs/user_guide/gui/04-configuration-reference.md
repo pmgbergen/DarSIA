@@ -336,14 +336,24 @@ run, with the optional gradients `pressure_gradient_bar` (bar per meter of heigh
 and `temperature_gradient_celsius` (Celsius per meter of height), both 0 by
 default; no file of yours is needed. In the mode `"Load from CSV"`,
 `pressure_temperature` is a CSV (or `["<file>.xlsx", "Sheet1"]`) with the columns
-`datetime`, `pressure_bar`, `temperature_celsius`, `pressure_gradient_bar` and
-`temperature_gradient_celsius`, interpolated in time.
+`pressure_bar`, `temperature_celsius`, `pressure_gradient_bar` and
+`temperature_gradient_celsius` and one time column, interpolated in time. The header
+of the time column names the format of its values: `datetime` for dates, or the time
+since the start of the experiment (below) as `time_s`, `time_min` or `time_h` (a
+number of seconds, minutes or hours), or as `time_hh:mm`, `time_hh:mm:ss` or
+`time_dd:hh:mm:ss` with all parts (`01:30` for 1 h 30 min under `time_hh:mm`; the
+last part may be fractional, and a leading minus counts before the start). A time
+with fewer parts than its header names is refused, with its row in the file, not
+guessed: `01:30` under `time_hh:mm:ss` may lack the hours or the seconds.
 
 These are inputs only. The protocol setup (`user_interface_preprocessing --protocol`)
-stores the protocol in `<results>/setup/protocols/pressure_temperature.csv`, and the
-analyses read only that file; run the protocol setup again after changing the inputs.
-A protocol of a single row (as in the mode `"constant"`) gives the same state for
-every image, so images need no date for it.
+stores the protocol in `<results>/setup/protocols/pressure_temperature.csv` as given
+(a sheet as CSV, with its time cells in the format of their header), and the analyses
+read only that file; run the protocol setup again after changing the inputs. The
+analyses convert its times when they load it, so dates count from the start stored
+last, while relative times stay with it. A protocol of a single row (as in the mode
+`"constant"`, stored at time zero) gives the same state for every image, so images
+need no date for it.
 
 **Start of the experiment.** Relative times count from the start of the experiment:
 `[[data_interval]]` and the `time` column of the analysis results (in seconds).

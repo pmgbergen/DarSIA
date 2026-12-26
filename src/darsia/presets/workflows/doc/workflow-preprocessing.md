@@ -23,12 +23,15 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
   rewritten, and read by the analyses
 - Store the injection protocol the analyses use in
   `<results>/setup/protocols/injection.csv`: a single row from the start of the
-  experiment to the last image (`injection_mode = "constant"`), or a copy of the
-  user's file (`"Load from CSV"`, input only); none with `"none"`; always rewritten,
-  also by `--experiment-start`
+  experiment to the last image (`injection_mode = "constant"`), or the user's table
+  as given (`"Load from CSV"`, input only; a sheet as CSV); none with `"none"`;
+  always rewritten, also by `--experiment-start`
 - Store the pressure/temperature protocol the analyses use in
-  `<results>/setup/protocols/pressure_temperature.csv`, from the constant values in
-  `[protocols]` or from the user's file (input only); always rewritten
+  `<results>/setup/protocols/pressure_temperature.csv`: a single row at time zero
+  from the constant values in `[protocols]`, or the user's table as given (input
+  only; a sheet as CSV, with its time cells in the format of their header); its
+  times, dated or since the start of the experiment as its time column names, are
+  converted when the analyses load it; always rewritten
 - Once the protocol setup has run, store the start again with `--experiment-start`
   after changing the rule or its inputs: it only reads the protocol files, so it
   needs no `--force`
