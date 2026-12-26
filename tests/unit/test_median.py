@@ -2,14 +2,20 @@
 
 Grains in the window do not shift the median of the pores; without a weight it is the
 plain median. The signal stays a float signal, resolved to 2**bits levels of its range
-(8 bit by default).
+(12 bit by default). Compiled kernels give the median of skimage, which serves without
+numba.
 """
+
+import warnings
 
 import numpy as np
 import pytest
 import scipy.ndimage
+import skimage
 
 import darsia
+from darsia.restoration import median_kernels
+from darsia.restoration.median import BITS
 
 SHAPE = (40, 50)
 RNG = np.random.default_rng(0)
@@ -20,8 +26,17 @@ PORES = RNG.random(SHAPE) < 0.3
 """Scattered pores, fewer than half of the pixels."""
 SIGNAL = np.where(PORES, 0.8 + 0.01 * RNG.standard_normal(SHAPE), 0.0)
 """The pores hold about 0.8, the grains 0."""
-RESOLUTION = (SIGNAL.max() - SIGNAL.min()) / 255
-"""Resolution of the median at the default 8 bit."""
+RESOLUTION = (SIGNAL.max() - SIGNAL.min()) / 4095
+"""Resolution of the median at the default 12 bit."""
+WEIGHTS = {
+    "pores": PORES,
+    "few pores": RNG.random(SHAPE) < 0.02,
+    "every pixel": None,
+}
+"""Weights for the kernels; with few pores, some windows hold none."""
+needs_numba = pytest.mark.skipif(
+    not median_kernels.NUMBA_AVAILABLE, reason="The kernels require numba."
+)
 
 
 def test_is_a_restoration():
@@ -68,7 +83,7 @@ def test_windows_without_pores_grow_the_rest_gets_zero():
     result = median(signal)
 
     assert [size for size, _ in median.growth] == [10, 20]
-    assert result[8, 8] == pytest.approx(0.5, abs=(9.0 - 0.5) / 255)
+    assert result[8, 8] == pytest.approx(0.5, abs=(9.0 - 0.5) / 4095)
     assert result[-1, -1] == 0
     assert np.all(result[median.zero_indices] == 0)
 
@@ -88,6 +103,50 @@ def test_the_weight_must_be_boolean():
 def test_bits_must_be_8_10_or_12():
     with pytest.raises(ValueError, match="bits"):
         darsia.Median(REV, bits=16)
+
+
+def test_default_bits_are_12():
+    assert darsia.Median(REV).bits == 12
+
+
+@needs_numba
+@pytest.mark.parametrize("weight", WEIGHTS.values(), ids=WEIGHTS.keys())
+@pytest.mark.parametrize("size", [5, 6, 40])
+@pytest.mark.parametrize("bits", BITS)
+def test_the_kernels_give_the_median_of_skimage(bits, size, weight):
+    """Odd and even windows; 40 pixels reach over the borders of the 40 x 50 array."""
+    dtype = np.uint8 if bits == 8 else np.uint16
+    levels = RNG.integers(0, 2**bits, size=SHAPE).astype(dtype)
+    pixels = np.nonzero(RNG.random(SHAPE) < 0.2)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Bad rank filter performance")
+        expected = skimage.filters.rank.median(
+            levels, np.ones((size, size), dtype=bool), mask=weight
+        )
+
+    medians = median_kernels.masked_median(levels, weight, size)
+    at_pixels = median_kernels.masked_median_at(levels, weight, size, pixels)
+
+    assert medians.dtype == dtype and at_pixels.dtype == dtype
+    np.testing.assert_array_equal(medians, expected)
+    np.testing.assert_array_equal(at_pixels, expected[pixels])
+
+
+@needs_numba
+def test_without_numba_skimage_gives_the_same_median(monkeypatch):
+    """Including the grown windows and the pixels left at 0."""
+    pores = np.zeros(SHAPE, dtype=bool)
+    pores[:2, :2] = True
+    pores[20:, 30:] = PORES[20:, 30:]
+    signal = RNG.random(SHAPE)
+    median = darsia.Median(REV, weight=pores, max_doublings=2)
+    assert median.growth and len(median.zero_indices[0]) > 0
+
+    with_numba = median(signal)
+    monkeypatch.setattr(median_kernels, "NUMBA_AVAILABLE", False)
+    without_numba = median(signal)
+
+    np.testing.assert_array_equal(with_numba, without_numba)
 
 
 def test_image_in_image_out():

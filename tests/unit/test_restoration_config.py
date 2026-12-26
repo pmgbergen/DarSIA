@@ -131,14 +131,14 @@ def test_restoration_config_median_defaults(tmp_path):
     assert isinstance(options, MedianConfig)
     assert options.rev_size == pytest.approx(0.005)
     assert options.weight == "boolean_porosity"
-    assert options.bits == 8
+    assert options.bits == 12
 
 
 def test_restoration_config_median_custom_options(tmp_path):
-    options = _median_options(tmp_path, 'rev_size = 0.01\nweight = "none"\nbits = 12\n')
+    options = _median_options(tmp_path, 'rev_size = 0.01\nweight = "none"\nbits = 8\n')
     assert options.rev_size == pytest.approx(0.01)
     assert options.weight == "none"
-    assert options.bits == 12
+    assert options.bits == 8
 
 
 @pytest.mark.parametrize(

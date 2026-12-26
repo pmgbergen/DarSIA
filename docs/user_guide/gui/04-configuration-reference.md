@@ -196,15 +196,13 @@ options = { denoiser = "tvd", method = "chambolle", weight = 0.1 }
 pixels its `weight` selects: `boolean_porosity` (default; the pixels of the boolean
 porosity, so grains do not shift it) or `none` (all pixels; a plain median gives a grain
 value where grains fill half of the window). It is robust against grains and outliers
-and keeps fronts, but does not keep the mean exactly, and it is much slower than the
-volume average (on pt photos, 35 Mpx, about 3 minutes per photo where many windows hold
-no pore and grow). `bits` (8, default, 10 or 12) is the number of steps the signal is
-rounded to before the median, `2**bits` over its range; fewer steps are faster where
-the median lies high in the range (in a plume about five times at 8 against 12 bit):
+and keeps fronts, but does not keep the mean exactly; on pt photos (35 Mpx) the
+analysis took the same time as with the volume average. `bits` (8, 10 or 12, default) is the number of steps the signal is
+rounded to before the median, `2**bits` over its range; all take the same time:
 ```toml
 [[restoration.steps]]
 method = "denoising"
-options = { denoiser = "median", rev_size = 0.005, bits = 8 }
+options = { denoiser = "median", rev_size = 0.005, bits = 12 }
 ```
 A denoising step changes every pixel; to change only the pixels outside the boolean
 porosity, use an `inpainting` step.
