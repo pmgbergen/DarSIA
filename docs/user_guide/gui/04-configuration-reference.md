@@ -383,6 +383,14 @@ starts at the start), and needs no `--force`. In the GUI, the rule has its own
 step in the preprocessing wizard (*Start of the experiment*), and Preprocessing →
 *Start of the experiment*, or the wizard's last step, stores the start again.
 
+When the analyses load the experiment, they work the start out again by the rule of
+the config and compare it with `experiment.json`. If the start or the rule differs,
+for instance after a change of the rule or its inputs, regenerated imaging
+protocols, or a results folder copied from another experiment, they log a warning
+with both starts; if the start cannot be worked out (say, the injection file of the
+user is gone), they log that it could not be checked. The stored start stays in use
+either way: store it again to follow the config.
+
 ## Color embedding registry
 
 ```toml

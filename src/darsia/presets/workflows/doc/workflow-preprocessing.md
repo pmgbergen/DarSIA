@@ -34,7 +34,8 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
   converted when the analyses load it; always rewritten
 - Once the protocol setup has run, store the start again with `--experiment-start`
   after changing the rule or its inputs: it only reads the protocol files, so it
-  needs no `--force`
+  needs no `--force`. The analyses warn in the log when the stored start no longer
+  follows the config, and keep using it
 - Interactively set up crop correction (`[corrections.curvature]`)
 
 ## Typical command

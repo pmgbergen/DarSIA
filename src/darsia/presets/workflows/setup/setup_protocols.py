@@ -410,14 +410,26 @@ def _date_in_imaging_protocols(
     )
 
 
-def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
+def experiment_start_by_rule(config: FluidFlowerConfig) -> tuple[datetime, str]:
     """Start of the experiment by the rule [protocols].experiment_start, and the rule.
 
     The rules are: the earliest start of the injection protocol ("injection start");
     the earliest date in the imaging protocols ("first image"); the date of the
     baseline or of [protocols].experiment_start_image in the imaging protocols
     ("baseline", "image"); [protocols].experiment_start_date ("date"). Dates of
-    images come from the imaging protocols, which the protocol setup writes.
+    images come from the imaging protocols, which the protocol setup writes. The
+    setup of the start stores it (`setup_experiment_start`); the experiment checks
+    the stored start against it when it loads.
+
+    Parameters
+    ----------
+    config : FluidFlowerConfig
+        The config, with [data] and [protocols].
+
+    Returns
+    -------
+    tuple[datetime, str]
+        The start of the experiment and the rule that defines it.
 
     Raises
     ------
@@ -565,7 +577,7 @@ def setup_experiment_start(path: Path | list[Path]) -> datetime:
     assert config.data is not None
     assert config.protocols is not None
 
-    start, defined_by = _experiment_start(config)
+    start, defined_by = experiment_start_by_rule(config)
     _store_injection_protocol(config, start)
     _store_experiment_start(config, start, defined_by)
     return start
