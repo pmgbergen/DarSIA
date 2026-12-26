@@ -1,0 +1,125 @@
+"""The time column of a protocol, in the format its header names, as seconds since the
+start of the experiment."""
+
+from __future__ import annotations
+
+import io
+from datetime import datetime
+from datetime import time as time_of_day
+from datetime import timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from darsia.experiment.protocols import protocol_times
+
+START = datetime(2026, 1, 1, 12, 0, 0)
+"""Start of the experiment."""
+
+
+def _table(text: str) -> pd.DataFrame:
+    """A protocol as read from a CSV file."""
+    return pd.read_csv(io.StringIO(text))
+
+
+@pytest.mark.parametrize(
+    "header, values",
+    [
+        ("datetime", [START.isoformat(), (START + timedelta(hours=1.5)).isoformat()]),
+        ("time_s", ["0", "5400"]),
+        ("time_min", ["0", "90"]),
+        ("time_h", ["0", "1.5"]),
+        ("time_hh:mm", ["00:00", "01:30"]),
+        ("time_hh:mm:ss", ["00:00:00", "01:30:00"]),
+        ("time_dd:hh:mm:ss", ["00:00:00:00", "00:01:30:00"]),
+    ],
+)
+def test_every_format_gives_the_same_seconds(header: str, values: list[str]) -> None:
+    df = _table(f"{header},pressure_bar\n{values[0]},1.0\n{values[1]},1.2\n")
+    assert np.allclose(protocol_times(df, START, "protocol"), [0.0, 5400.0])
+
+
+def test_relative_times_need_no_start() -> None:
+    df = _table("time_h,pressure_bar\n2,1.0\n")
+    assert protocol_times(df, None, "protocol").tolist() == [7200.0]
+
+
+def test_times_before_the_start_and_fractional_seconds() -> None:
+    df = _table("time_hh:mm:ss,pressure_bar\n-00:10:00,1.0\n00:00:01.5,1.2\n")
+    assert protocol_times(df, START, "protocol").tolist() == [-600.0, 1.5]
+
+
+def test_days_count_in_the_longest_format() -> None:
+    df = _table("time_dd:hh:mm:ss,pressure_bar\n01:02:03:04,1.0\n")
+    seconds = 86400 + 2 * 3600 + 3 * 60 + 4
+    assert protocol_times(df, START, "protocol").tolist() == [seconds]
+
+
+@pytest.mark.parametrize(
+    "text, match",
+    [
+        ("pressure_bar\n1.0\n", "exactly one time column.*found none"),
+        ("time_s,time_h,pressure_bar\n0,0,1.0\n", "found time_s, time_h"),
+        ("time,pressure_bar\n00:00:00,1.0\n", "found none"),
+        (
+            "time_hh:mm:ss,pressure_bar\n01:30,1.0\n",
+            "not of the form hh:mm:ss with all parts, e.g. 01:30:00 for 1 h 30 min: "
+            "row 2 \\('01:30'\\)",
+        ),
+        (
+            "time_hh:mm,pressure_bar\n01:30:00,1.0\n",
+            "hh:mm with all parts, e.g. 01:30 ",
+        ),
+        ("time_dd:hh:mm:ss,pressure_bar\n01:30,1.0\n", "e.g. 00:01:30:00 for"),
+        ("time_h,pressure_bar\nsoon,1.0\n", "a number of hours, e.g. 1.5 for 1 h 30"),
+        (
+            "time_s,pressure_bar\n0,1.0\n,1.2\n",
+            "a number of seconds.*row 3 \\(empty\\)",
+        ),
+        ("datetime,pressure_bar\nsoon,1.0\n", "not a date, e.g.*row 2 \\('soon'\\)"),
+    ],
+)
+def test_time_columns_out_of_format_are_refused(text: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        protocol_times(_table(text), START, "protocol")
+
+
+def test_all_rows_out_of_format_are_listed_at_once() -> None:
+    """Rows of the file, the header being row 1."""
+    df = _table(
+        "time_hh:mm:ss,pressure_bar\n"
+        "00:00:00,1.0\n01:30,1.1\n02:00:00,1.2\n02:15,1.3\n,1.4\n"
+    )
+    with pytest.raises(ValueError) as error:
+        protocol_times(df, START, "protocol")
+    assert "rows 3 ('01:30'), 5 ('02:15'), 6 (empty) (the header" in str(error.value)
+
+
+def test_many_rows_out_of_format_are_counted() -> None:
+    df = pd.DataFrame({"time_hh:mm:ss": ["01:30"] * 12, "pressure_bar": [1.0] * 12})
+    with pytest.raises(ValueError, match=r"rows 2 .*, 11 \('01:30'\) and 2 more"):
+        protocol_times(df, START, "protocol")
+
+
+@pytest.mark.parametrize("header", ["time_hh:mm", "time_hh:mm:ss", "time_h"])
+def test_time_cells_of_a_spreadsheet_are_durations(header: str) -> None:
+    """Excel gives a typed 01:30 as a time of day, pandas a duration as a timedelta."""
+    df = pd.DataFrame(
+        {
+            header: [time_of_day(1, 30), timedelta(minutes=90)],
+            "pressure_bar": [1.0, 1.2],
+        }
+    )
+    assert protocol_times(df, START, "protocol").tolist() == [5400.0, 5400.0]
+
+
+def test_dates_need_a_start() -> None:
+    df = _table(f"datetime,pressure_bar\n{START.isoformat()},1.0\n")
+    with pytest.raises(ValueError, match="dated start of the experiment"):
+        protocol_times(df, None, "protocol")
+
+
+def test_the_message_names_the_protocol() -> None:
+    with pytest.raises(ValueError, match="The pressure/temperature protocol needs"):
+        protocol_times(_table("x\n1\n"), START, "pressure/temperature protocol")

@@ -4,7 +4,9 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
+from datetime import time as time_of_day
+from datetime import timedelta
 from pathlib import Path
 from typing import Optional
 from warnings import warn
@@ -15,6 +17,146 @@ import pandas as pd
 import darsia
 
 logger = logging.getLogger(__name__)
+
+
+TIME_COLUMNS: dict[str, tuple[float, ...] | None] = {
+    "datetime": None,
+    "time_s": (1.0,),
+    "time_min": (60.0,),
+    "time_h": (3600.0,),
+    "time_hh:mm": (3600.0, 60.0),
+    "time_hh:mm:ss": (3600.0, 60.0, 1.0),
+    "time_dd:hh:mm:ss": (86400.0, 3600.0, 60.0, 1.0),
+}
+"""Headers of the time column of a protocol, which name the format of its values: the
+seconds of each part of a value, separated by colons; None for dates."""
+
+_UNITS = {1.0: "seconds", 60.0: "minutes", 3600.0: "hours"}
+"""Units of the formats of a single number (`TIME_COLUMNS`)."""
+
+_SHOWN_BAD_ROWS = 10
+"""Bad rows listed by name in the message of `protocol_times`."""
+
+
+def protocol_times(
+    df: pd.DataFrame, start: datetime | None, protocol: str
+) -> np.ndarray:
+    """Seconds since the start of the experiment, from the time column of a protocol.
+
+    The header of the column names the format of its values (`TIME_COLUMNS`): dates
+    (`datetime`), a number of seconds, minutes or hours (`time_s`, `time_min`,
+    `time_h`), or parts separated by colons (`time_hh:mm`, `time_hh:mm:ss`,
+    `time_dd:hh:mm:ss`; the last part may be fractional, a leading minus counts
+    before the start). Time cells of a spreadsheet (`datetime.time`, `timedelta`) are
+    durations in every relative format. Relative times count from the start of the
+    experiment; dates are converted with it. A value with fewer parts than its
+    header names is refused, not guessed: `01:30` in `time_hh:mm:ss` may lack the
+    hours or the seconds.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The protocol, with lowercase headers.
+    start : datetime, optional
+        Start of the experiment; needed for dates only.
+    protocol : str
+        Name of the protocol, for the messages.
+
+    Returns
+    -------
+    np.ndarray
+        Seconds since the start of the experiment, one per row.
+
+    Raises
+    ------
+    ValueError
+        If the protocol has no time column or more than one, or dates without a
+        start; if times are missing or do not match the format of the header, listing
+        their rows.
+    """
+    columns = [column for column in df.columns if column in TIME_COLUMNS]
+    if len(columns) != 1:
+        found = ", ".join(columns) if columns else "none"
+        raise ValueError(
+            f"The {protocol} needs exactly one time column, one of "
+            f"{', '.join(TIME_COLUMNS)}; found {found}."
+        )
+    column = columns[0]
+    weights = TIME_COLUMNS[column]
+    values = df[column]
+    if weights is None:
+        if start is None:
+            raise ValueError(
+                f"The {protocol} has dated times (column 'datetime'), which need a "
+                "dated start of the experiment."
+            )
+        dates = pd.to_datetime(values, errors="coerce")
+        seconds = (dates - pd.Timestamp(start)).dt.total_seconds().to_numpy(float)
+    else:
+        seconds = np.array([_time_in_seconds(v, weights) for v in values], dtype=float)
+    bad = np.flatnonzero(~np.isfinite(seconds))
+    if bad.size:
+        raise ValueError(_bad_times_message(values, bad, column, protocol))
+    return seconds
+
+
+def _time_in_seconds(value: object, weights: tuple[float, ...]) -> float:
+    """Seconds of one value of a relative time column (see `protocol_times`); NaN if
+    it is missing or does not have the parts of the format."""
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, time_of_day):
+        return (
+            3600.0 * value.hour
+            + 60.0 * value.minute
+            + value.second
+            + value.microsecond / 1e6
+        )
+    if pd.isna(value):
+        return np.nan
+    text = str(value).strip()
+    sign = -1.0 if text.startswith("-") else 1.0
+    parts = text.lstrip("+-").split(":")
+    if len(parts) != len(weights):
+        return np.nan
+    try:
+        return sign * sum(float(part) * weight for part, weight in zip(parts, weights))
+    except ValueError:
+        return np.nan
+
+
+def _bad_times_message(
+    values: pd.Series, bad: np.ndarray, column: str, protocol: str
+) -> str:
+    """Message of `protocol_times` for times that are missing or out of format: the
+    rows of the file (the header is row 1) with their values, and the right form."""
+    weights = TIME_COLUMNS[column]
+    if weights is None:
+        form = "a date, e.g. 2026-01-01 13:30:00"
+    elif len(weights) == 1:
+        form = f"a number of {_UNITS[weights[0]]}, e.g. {5400 / weights[0]:g}"
+        form += " for 1 h 30 min"
+    else:
+        rest, parts = 5400, []
+        for weight in weights:
+            parts.append(f"{int(rest // weight):02d}")
+            rest %= int(weight)
+        form = f"of the form {column.removeprefix('time_')} with all parts, e.g. "
+        form += f"{':'.join(parts)} for 1 h 30 min"
+
+    def shown(index: int) -> str:
+        value = values.iloc[index]
+        return f"{index + 2} ({'empty' if pd.isna(value) else repr(str(value))})"
+
+    more = (
+        f" and {bad.size - _SHOWN_BAD_ROWS} more" if bad.size > _SHOWN_BAD_ROWS else ""
+    )
+    rows = "row" if bad.size == 1 else "rows"
+    return (
+        f"The {protocol} has times in the column {column!r} that are not {form}: "
+        f"{rows} {', '.join(shown(index) for index in bad[:_SHOWN_BAD_ROWS])}{more} "
+        "(the header is row 1)."
+    )
 
 
 @dataclass
