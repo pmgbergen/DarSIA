@@ -281,30 +281,28 @@ def test_values_typed_in_a_session_survive_flipping_the_denoiser(qapp):
 
 
 def test_a_median_step_saves_its_own_options(qapp):
-    """The median shares `weight` and `rev_size` with the volume average; its `bits` is
-    a dropdown, saved as a number."""
+    """The median shares `weight` and `rev_size` with the volume average and has no
+    other option."""
     factory, window, result, _ = _build(
         {
             "restoration": {
                 "steps": [
                     {
                         "method": "denoising",
-                        "options": {"denoiser": "median", "weight": "none", "bits": 8},
+                        "options": {"denoiser": "median", "weight": "none"},
                     }
                 ]
             }
         }
     )
     (entry,) = result["entries"]
-    bits = _group_control(entry, "entry.options.median", "entry.options.bits")
-    assert isinstance(bits, QComboBox) and bits.currentText() == "8"
+    median = entry["group"]["sub_inputs"]["entry.options.median"]["sub_inputs"]
+    assert set(median) == {"entry.options.rev_size", "entry.options.weight"}
 
-    bits.setCurrentText("10")
     options = _saved(factory, window)["steps"][0]["options"]
 
     assert options["denoiser"] == "median" and options["weight"] == "none"
-    assert options["bits"] == 10
-    assert set(options) <= {"denoiser", "rev_size", "weight", "bits"}
+    assert set(options) <= {"denoiser", "rev_size", "weight"}
 
 
 def test_a_denoiser_switched_to_the_median_starts_from_its_defaults(qapp):
@@ -329,7 +327,20 @@ def test_a_denoiser_switched_to_the_median_starts_from_its_defaults(qapp):
     assert options["denoiser"] == "median"
     assert options.get("weight", defaults.weight) == defaults.weight
     assert options.get("rev_size", defaults.rev_size) == defaults.rev_size
-    assert options.get("bits", defaults.bits) == defaults.bits
+
+
+def test_a_dropdown_of_an_int_field_is_saved_as_a_number(qapp):
+    """E.g. the rig dimension: the TOML gets 3, not "3"."""
+    (dim,) = [f for f in get_section_fields("rig") if f["key"] == "rig.dim"]
+    window = MockMainWindow({"rig": {"dim": 2}})
+    factory = SettingsFactory(window)
+    _, widget = factory.create_dropdown_input(dim)
+    window.settings_inputs[dim["key"]] = widget
+    unwrap_composite_widget(widget).setCurrentText("3")
+
+    factory._sync_settings_inputs_to_config_dict()
+
+    assert window.config_dict["rig"]["dim"] == 3
 
 
 def test_single_method_form_without_method_has_no_steps(qapp):

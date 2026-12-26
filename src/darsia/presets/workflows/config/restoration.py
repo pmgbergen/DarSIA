@@ -252,9 +252,6 @@ MedianWeight = Literal["none", "boolean_porosity"]
 """Pixels that enter the median: all, or those of the boolean porosity (the median takes
 a boolean weight only)."""
 
-MedianBits = Literal[8, 10, 12]
-"""Resolutions of the median (`darsia.restoration.median.BITS`)."""
-
 
 @dataclass
 class MedianConfig:
@@ -284,26 +281,12 @@ class MedianConfig:
             "options": list(get_args(MedianWeight)),
         },
     )
-    bits: int = field(
-        default=12,
-        metadata={
-            "name": "Bits",
-            "help": (
-                "Steps the signal is rounded to before the median, 2**bits over its "
-                "range: 8 (256 steps), 10 or 12 (4096 steps, the finest). All take "
-                "the same time. On the pt tracer, 8 and 12 bit gave the same mass (to "
-                "1e-5)."
-            ),
-            "options": list(get_args(MedianBits)),
-        },
-    )
 
     def load(self, sec: dict) -> "MedianConfig":
         self.rev_size = _get_key(
             sec, "rev_size", self.rev_size, required=False, type_=float
         )
         self.weight = load_choice(sec, "weight", self.weight, MedianWeight, "median")
-        self.bits = load_choice(sec, "bits", self.bits, MedianBits, "median")
         return self
 
 
