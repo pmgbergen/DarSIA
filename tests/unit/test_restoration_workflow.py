@@ -46,14 +46,14 @@ def _tvd(options: TVDConfig) -> RestorationStepConfig:
 
 
 def _median(
-    weight: str = "boolean_porosity", bits: int = 12, rev_size: float = 0.2
+    weight: str = "boolean_porosity", rev_size: float = 0.2
 ) -> RestorationStepConfig:
     """A denoising step with the median."""
     return RestorationStepConfig(
         method="denoising",
         denoising_options=DenoisingConfig(
             denoiser="median",
-            median=MedianConfig(rev_size=rev_size, weight=weight, bits=bits),
+            median=MedianConfig(rev_size=rev_size, weight=weight),
         ),
     )
 
@@ -149,20 +149,20 @@ def test_build_restoration_inpainting_volume_average_keeps_the_pores():
 
 
 def test_build_restoration_median_over_the_boolean_porosity():
-    """By default only the pixels of the boolean porosity enter the median; `bits` is
-    passed on."""
+    """By default only the pixels of the boolean porosity enter the median, at the
+    12 bit of darsia's default."""
     rig, pores = _grain_rig()
     signal = np.random.default_rng(4).random(pores.shape)
 
-    restoration = _build(_config(_median(rev_size=0.4, bits=10)), rig)
+    restoration = _build(_config(_median(rev_size=0.4)), rig)
 
     median = restoration.models[0]
     assert isinstance(median, darsia.Median)
     np.testing.assert_array_equal(median.weight, pores)
-    assert median.bits == 10 and median.mask is None
-    expected = darsia.Median(
-        darsia.REV(size=0.4, img=rig.baseline), weight=pores, bits=10
-    )(signal)
+    assert median.bits == 12 and median.mask is None
+    expected = darsia.Median(darsia.REV(size=0.4, img=rig.baseline), weight=pores)(
+        signal
+    )
     np.testing.assert_array_equal(restoration(signal), expected)
 
 

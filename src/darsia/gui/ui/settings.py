@@ -247,7 +247,7 @@ LABEL_PATH_ICON_SIZE = QSize(160, 14)
 
 def _combo_value(combo):
     """The value of a dropdown: its text, a number for a dropdown of an int field
-    (tagged ``darsia_is_int`` when built), so the TOML gets ``bits = 8``, not ``"8"``.
+    (tagged ``darsia_is_int`` when built), so the TOML gets ``dim = 3``, not ``"3"``.
     """
     text = combo.currentText()
     if combo.property("darsia_is_int"):

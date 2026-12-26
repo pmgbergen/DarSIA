@@ -227,11 +227,7 @@ def _median(
     weight = None
     if options.weight == "boolean_porosity":
         weight = _required(image_porosity).boolean_on(grid).img.astype(bool)
-    return darsia.Median(
-        rev=darsia.REV(size=options.rev_size, img=grid),
-        weight=weight,
-        bits=options.bits,
-    )
+    return darsia.Median(rev=darsia.REV(size=options.rev_size, img=grid), weight=weight)
 
 
 def _tvd(
