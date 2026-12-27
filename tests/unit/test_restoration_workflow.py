@@ -156,6 +156,15 @@ def test_build_restoration_plain_median():
     assert median.weight is None
 
 
+def test_build_restoration_plain_average():
+    """Unit weight as None: no array of ones."""
+    rig, _ = _grain_rig()
+
+    average = _build(_config(_volume_average("none")), rig).models[0]
+
+    assert average.weight is None
+
+
 @pytest.mark.parametrize("weight", ["image_porosity", "boolean_porosity"])
 def test_build_restoration_runs_heterogeneous_tvd(weight):
     """Regression test: the routes to 'heterogeneous bregman' run the real TVD with the

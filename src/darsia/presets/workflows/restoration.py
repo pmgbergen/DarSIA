@@ -219,7 +219,8 @@ def _volume_average(
         # Boolean: no float copy of the frame (the kernels take it as 0 and 1).
         weight = _required(image_porosity).boolean_on(grid).img.astype(bool)
     else:
-        weight = darsia.ones_like(grid, mode="voxels", dtype=float)
+        # Unit weight: every pixel counts, without an array of ones.
+        weight = None
     return darsia.VolumeAveraging(
         rev=darsia.REV(size=options.rev_size, img=grid), weight=weight
     )
