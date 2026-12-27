@@ -1,25 +1,21 @@
 """Median over representative elementary volumes, of the pixels a boolean weight selects."""
 
-import logging
 import warnings
 from typing import Optional, Union
 
 import numpy as np
-import scipy.ndimage
 import skimage
 
 import darsia
 from darsia.restoration import window_kernels
 from darsia.restoration.averaging import REV
-from darsia.restoration.restoration import Restoration
-
-logger = logging.getLogger(__name__)
+from darsia.restoration.window import WindowRestoration
 
 LEVELS = 2**12
 """Levels of the median (12 bit): the range of each channel is mapped to them."""
 
 
-class Median(Restoration):
+class Median(WindowRestoration):
     """Median of a field over representative elementary volumes (:class:`REV`).
 
     Each pixel gets the median of the field over the square REV window around it, of the
@@ -28,8 +24,8 @@ class Median(Restoration):
     the window (grains) do not shift it, and fronts wider than the window stay sharp;
     unlike the average it does not keep the mean exactly. Without a weight every pixel
     of the window counts (the plain median). Where the window holds no selected pixel,
-    it doubles there until it does, at most `max_doublings` times; pixels still without
-    one get 0. With a mask, only the pixels of the mask get the median.
+    it doubles there (see :class:`~darsia.restoration.window.WindowRestoration`). With a
+    mask, only the pixels of the mask get the median.
 
     The median is taken on integer levels: the range of each channel is mapped to
     `LEVELS` (4096, 12 bit), so values are resolved to ``(max - min) / 4095``. Compiled
@@ -64,80 +60,21 @@ class Median(Restoration):
         Raises
         ------
         ValueError
-            If the weight is not boolean.
+            If the weight is not boolean or not two-dimensional.
 
         """
-        super().__init__(weight=weight, mask=mask)
-        if self.weight is not None:
-            self.weight = np.asarray(self.weight)
-            if self.weight.dtype != bool:
-                raise ValueError(
-                    "Median: the weight must be boolean (the pixels that enter the "
-                    f"median), not {self.weight.dtype}."
-                )
-        self.size = rev.size
-        """Size of the window in pixels."""
+        super().__init__(rev, weight=weight, mask=mask, max_doublings=max_doublings)
 
-        # Where the window holds no selected pixel, double it until it does.
-        self.growth: list[tuple[int, tuple[np.ndarray, ...]]] = []
-        """Per doubling of the window: its size and the pixels it serves."""
-        self.zero_indices: tuple[np.ndarray, ...] = (
-            np.array([], dtype=int),
-            np.array([], dtype=int),
-        )
-        """Pixels without a selected pixel in the largest window; they get 0."""
-        if self.weight is None:
-            return
-        weight = self.weight.astype(np.float32)
-        empty = self._empty(weight, self.size)
-        num_empty = int(np.count_nonzero(empty))
-        size = self.size
-        for _ in range(max_doublings):
-            if not empty.any():
-                break
-            size *= 2
-            served = empty & ~self._empty(weight, size)
-            self.growth.append((size, np.nonzero(served)))
-            empty &= ~served
-        self.zero_indices = np.nonzero(empty)
-        logger.info(
-            f"Median: {num_empty} pixels without a selected pixel in the window "
-            f"({self.size} px); served by doubling the window: "
-            f"{[len(indices[0]) for _, indices in self.growth]}; left at 0: "
-            f"{len(self.zero_indices[0])}"
-        )
-
-    @staticmethod
-    def _empty(weight: np.ndarray, size: int) -> np.ndarray:
-        """Pixels whose window of `size` pixels holds no selected pixel."""
-        # One selected pixel makes the window mean 1 / size**2; half of it is the bound.
-        return scipy.ndimage.uniform_filter(weight, size=size) < 0.5 / size**2
-
-    def _restore(self, arr: np.ndarray) -> np.ndarray:
-        """Median of a 2D array, or of a 3D array channel by channel.
-
-        Parameters
-        ----------
-        arr : np.ndarray
-            Array.
-
-        Returns
-        -------
-        np.ndarray
-            Median filtered array; floats keep their type, other types give float64.
-
-        """
-        if arr.ndim == 2:
-            return self._median_single(arr)
-        elif arr.ndim == 3:
-            return np.stack(
-                [self._median_single(arr[..., i]) for i in range(arr.shape[-1])],
-                axis=-1,
+    def _check_weight(self, weight: np.ndarray) -> None:
+        """The weight must be boolean (and two-dimensional)."""
+        super()._check_weight(weight)
+        if weight.dtype != bool:
+            raise ValueError(
+                "Median: the weight must be boolean (the pixels that enter the "
+                f"median), not {weight.dtype}."
             )
-        else:
-            raise ValueError("Only 2D and 3D arrays are supported.")
 
-    def _median_single(self, arr: np.ndarray) -> np.ndarray:
+    def _restore_single(self, arr: np.ndarray) -> np.ndarray:
         """Median of a two-dimensional array.
 
         Parameters
@@ -148,7 +85,7 @@ class Median(Restoration):
         Returns
         -------
         np.ndarray
-            Median filtered array.
+            Median filtered array; floats keep their type, other types give float64.
 
         """
         dtype = arr.dtype if np.issubdtype(arr.dtype, np.floating) else np.float64

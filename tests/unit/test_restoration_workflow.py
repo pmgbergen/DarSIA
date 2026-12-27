@@ -343,7 +343,7 @@ def test_build_restoration_volume_averaging_after_a_resize_uses_the_coarse_grid(
     averaging = restoration.models[1]
     assert averaging.weight.shape == (10, 20)
     # 0.2 m are 2 pixels of 0.1 m on the coarse grid (not 4 of the rig grid)
-    assert averaging.rev_size == 2
+    assert averaging.size == 2
 
 
 # ! ---- Inpainting ----

@@ -85,6 +85,25 @@ def test_windows_without_pores_grow_the_rest_gets_zero():
     assert np.all(result[median.zero_indices] == 0)
 
 
+def test_the_growth_is_the_growth_of_the_volume_average():
+    """Both find the windows without weight alike (`WindowRestoration`): few scattered
+    pores and an empty corner grow the window twice and leave pixels at 0."""
+    pores = WEIGHTS["few pores"].copy()
+    pores[20:, 30:] = False
+
+    median = darsia.Median(REV, weight=pores, max_doublings=2)
+    average = darsia.VolumeAveraging(REV, weight=pores, max_doublings=2)
+
+    assert [size for size, _ in median.growth] == [10, 20]
+    assert len(median.zero_indices[0]) > 0
+    assert [size for size, _ in median.growth] == [size for size, _ in average.growth]
+    for (_, mine), (_, theirs) in zip(median.growth, average.growth):
+        assert all(np.array_equal(a, b) for a, b in zip(mine, theirs))
+    assert all(
+        np.array_equal(a, b) for a, b in zip(median.zero_indices, average.zero_indices)
+    )
+
+
 def test_outside_the_mask_the_signal_is_kept():
     result = darsia.Median(REV, weight=PORES, mask=~PORES)(SIGNAL)
 
