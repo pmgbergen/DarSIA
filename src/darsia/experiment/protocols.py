@@ -19,31 +19,92 @@ import darsia
 logger = logging.getLogger(__name__)
 
 
-TIME_COLUMNS: dict[str, tuple[float, ...] | None] = {
-    "datetime": None,
-    "time_s": (1.0,),
-    "time_min": (60.0,),
-    "time_h": (3600.0,),
-    "time_hh:mm": (3600.0, 60.0),
-    "time_hh:mm:ss": (3600.0, 60.0, 1.0),
-    "time_dd:hh:mm:ss": (86400.0, 3600.0, 60.0, 1.0),
+_FORMATS: dict[str, tuple[float, ...]] = {
+    "s": (1.0,),
+    "min": (60.0,),
+    "h": (3600.0,),
+    "hh:mm": (3600.0, 60.0),
+    "hh:mm:ss": (3600.0, 60.0, 1.0),
+    "dd:hh:mm:ss": (86400.0, 3600.0, 60.0, 1.0),
 }
-"""Headers of the time column of a protocol, which name the format of its values: the
-seconds of each part of a value, separated by colons; None for dates."""
+"""Formats of times since the start of the experiment: the seconds of each part of a
+value, separated by colons."""
 
 _UNITS = {1.0: "seconds", 60.0: "minutes", 3600.0: "hours"}
-"""Units of the formats of a single number (`TIME_COLUMNS`)."""
+"""Units of the formats of a single number (`_FORMATS`)."""
+
+
+def time_columns(
+    name: str = "time", dated: str = "datetime"
+) -> dict[str, tuple[float, ...] | None]:
+    """Headers of a time column of a protocol, which name the format of its values.
+
+    Dates are under the header `dated`; times since the start of the experiment under
+    `<name>_<format>`, e.g. `time_h` or `start_hh:mm:ss` (formats: `s`, `min`, `h`,
+    `hh:mm`, `hh:mm:ss`, `dd:hh:mm:ss`).
+
+    Parameters
+    ----------
+    name : str
+        Name of the time column, e.g. "time", or "start" and "end" of an injection.
+    dated : str
+        Header of the column with dates.
+
+    Returns
+    -------
+    dict[str, tuple[float, ...] | None]
+        Each header with the seconds of each part of its values, separated by colons;
+        None for dates.
+    """
+    relative = {f"{name}_{form}": weights for form, weights in _FORMATS.items()}
+    return {dated: None, **relative}
+
+
+TIME_COLUMNS = time_columns()
+"""Headers of the time column of a protocol with one time column, such as the
+pressure/temperature protocol (`time_columns`)."""
+
+_RELATIVE_COLUMNS = {
+    header: weights
+    for name in ("time", "start", "end")
+    for header, weights in time_columns(name).items()
+    if weights is not None
+}
+"""Headers of times since the start in all protocols: `time` of a protocol with one
+time column, `start` and `end` of an injection (`time_cells_as_text`)."""
 
 _SHOWN_BAD_ROWS = 10
 """Bad rows listed by name in the message of `protocol_times`."""
 
 
-def protocol_times(
-    df: pd.DataFrame, start: datetime | None, protocol: str
-) -> np.ndarray:
-    """Seconds since the start of the experiment, from the time column of a protocol.
+def _time_column(
+    df: pd.DataFrame, protocol: str, columns: dict[str, tuple[float, ...] | None]
+) -> str:
+    """Header of the one time column of `columns` in the protocol.
 
-    The header of the column names the format of its values (`TIME_COLUMNS`): dates
+    Raises
+    ------
+    ValueError
+        If the protocol has none of the headers, or more than one.
+    """
+    found = [column for column in df.columns if column in columns]
+    if len(found) != 1:
+        raise ValueError(
+            f"The {protocol} needs exactly one time column, one of "
+            f"{', '.join(columns)}; found {', '.join(found) if found else 'none'}."
+        )
+    return found[0]
+
+
+def protocol_times(
+    df: pd.DataFrame,
+    start: datetime | None,
+    protocol: str,
+    columns: dict[str, tuple[float, ...] | None] = TIME_COLUMNS,
+) -> np.ndarray:
+    """Seconds since the start of the experiment, from a time column of a protocol.
+
+    The header of the column names the format of its values (`time_columns`): dates
     (`datetime`), a number of seconds, minutes or hours (`time_s`, `time_min`,
     `time_h`), or parts separated by colons (`time_hh:mm`, `time_hh:mm:ss`,
     `time_dd:hh:mm:ss`; the last part may be fractional, a leading minus counts
@@ -61,6 +122,9 @@ def protocol_times(
         Start of the experiment; needed for dates only.
     protocol : str
         Name of the protocol, for the messages.
+    columns : dict[str, tuple[float, ...] | None]
+        Headers of the time column (`time_columns`), by default `time` with dates
+        under `datetime`.
 
     Returns
     -------
@@ -74,30 +138,68 @@ def protocol_times(
         start; if times are missing or do not match the format of the header, listing
         their rows.
     """
-    columns = [column for column in df.columns if column in TIME_COLUMNS]
-    if len(columns) != 1:
-        found = ", ".join(columns) if columns else "none"
-        raise ValueError(
-            f"The {protocol} needs exactly one time column, one of "
-            f"{', '.join(TIME_COLUMNS)}; found {found}."
-        )
-    column = columns[0]
-    weights = TIME_COLUMNS[column]
-    values = df[column]
+    column = _time_column(df, protocol, columns)
+    weights = columns[column]
     if weights is None:
         if start is None:
             raise ValueError(
-                f"The {protocol} has dated times (column 'datetime'), which need a "
+                f"The {protocol} has dated times (column {column!r}), which need a "
                 "dated start of the experiment."
             )
-        dates = pd.to_datetime(values, errors="coerce")
-        seconds = (dates - pd.Timestamp(start)).dt.total_seconds().to_numpy(float)
-    else:
-        seconds = np.array([_time_in_seconds(v, weights) for v in values], dtype=float)
+        dates = protocol_dates(df, protocol, columns)
+        return (dates - pd.Timestamp(start)).dt.total_seconds().to_numpy(float)
+    values = df[column]
+    seconds = np.array([_time_in_seconds(v, weights) for v in values], dtype=float)
     bad = np.flatnonzero(~np.isfinite(seconds))
     if bad.size:
-        raise ValueError(_bad_times_message(values, bad, column, protocol))
+        raise ValueError(_bad_times_message(values, bad, column, weights, protocol))
     return seconds
+
+
+def protocol_dates(
+    df: pd.DataFrame,
+    protocol: str,
+    columns: dict[str, tuple[float, ...] | None] = TIME_COLUMNS,
+) -> pd.Series:
+    """Dates of a time column of a protocol, e.g. to define the start of the
+    experiment from it.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The protocol, with lowercase headers.
+    protocol : str
+        Name of the protocol, for the messages.
+    columns : dict[str, tuple[float, ...] | None]
+        Headers of the time column (`time_columns`), by default `time` with dates
+        under `datetime`.
+
+    Returns
+    -------
+    pd.Series
+        The dates, one per row.
+
+    Raises
+    ------
+    ValueError
+        If the protocol has no time column or more than one, or times since the start
+        of the experiment, which count from the start and cannot define it; if dates
+        are missing or cannot be read, listing their rows.
+    """
+    column = _time_column(df, protocol, columns)
+    if columns[column] is not None:
+        dated = next(header for header, weights in columns.items() if weights is None)
+        raise ValueError(
+            f"The {protocol} has times since the start of the experiment (column "
+            f"{column!r}), which cannot define the start: give dates (column "
+            f"{dated!r})."
+        )
+    values = df[column]
+    dates = pd.to_datetime(values, errors="coerce")
+    bad = np.flatnonzero(dates.isna().to_numpy())
+    if bad.size:
+        raise ValueError(_bad_times_message(values, bad, column, None, protocol))
+    return dates
 
 
 def _time_in_seconds(value: object, weights: tuple[float, ...]) -> float:
@@ -152,10 +254,11 @@ def time_cells_as_text(df: pd.DataFrame) -> pd.DataFrame:
     """The protocol with the time cells of a spreadsheet written as text.
 
     A spreadsheet turns a typed time such as 1:30 into a time cell (`datetime.time`,
-    or `timedelta` for a duration), which a CSV holds as 01:30:00. In each relative
-    time column (`TIME_COLUMNS`), these cells are written in the format of the header
-    (01:30 under `time_hh:mm`), so the CSV reads back to the same times. Other cells
-    and columns are kept.
+    or `timedelta` for a duration), which a CSV holds as 01:30:00. In each column of
+    times since the start (`time_*`, and `start_*` and `end_*` of an injection;
+    `time_columns`), these cells are written in the format of the header (01:30 under
+    `time_hh:mm`), so the CSV reads back to the same times. Other cells and columns
+    are kept.
 
     Parameters
     ----------
@@ -175,7 +278,7 @@ def time_cells_as_text(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = df.copy()
     for column in df.columns:
-        weights = TIME_COLUMNS.get(str(column).lower())
+        weights = _RELATIVE_COLUMNS.get(str(column).lower())
         if weights is not None:
             df[column] = [
                 (
@@ -189,18 +292,22 @@ def time_cells_as_text(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _bad_times_message(
-    values: pd.Series, bad: np.ndarray, column: str, protocol: str
+    values: pd.Series,
+    bad: np.ndarray,
+    column: str,
+    weights: tuple[float, ...] | None,
+    protocol: str,
 ) -> str:
     """Message of `protocol_times` for times that are missing or out of format: the
     rows of the file (the header is row 1) with their values, and the right form."""
-    weights = TIME_COLUMNS[column]
     if weights is None:
         form = "a date, e.g. 2026-01-01 13:30:00"
     elif len(weights) == 1:
         form = f"a number of {_UNITS[weights[0]]}, e.g. {_time_text(5400, weights)}"
         form += " for 1 h 30 min"
     else:
-        form = f"of the form {column.removeprefix('time_')} with all parts, e.g. "
+        name = next(key for key, parts in _FORMATS.items() if parts == weights)
+        form = f"of the form {name} with all parts, e.g. "
         form += f"{_time_text(5400, weights)} for 1 h 30 min"
 
     def shown(index: int) -> str:
@@ -216,6 +323,30 @@ def _bad_times_message(
         f"{rows} {', '.join(shown(index) for index in bad[:_SHOWN_BAD_ROWS])}{more} "
         "(the header is row 1)."
     )
+
+
+def _read_table(path: Path | tuple[Path, str]) -> pd.DataFrame:
+    """Table of a protocol, from a CSV or (file, sheet) of a spreadsheet, with
+    lowercase headers.
+
+    Raises
+    ------
+    ValueError
+        If the file is neither a CSV nor an Excel file.
+    """
+    if isinstance(path, (list, tuple)):
+        protocol_path, sheet = Path(path[0]), path[1]
+    else:
+        protocol_path, sheet = Path(path), None
+    if protocol_path.suffix == ".csv":
+        assert sheet is None, "Sheet name should not be provided for CSV files."
+        df = pd.read_csv(protocol_path)
+    elif protocol_path.suffix in [".xls", ".xlsx"]:
+        df = pd.read_excel(protocol_path, sheet_name=sheet)
+    else:
+        raise ValueError("Unsupported file format. Use CSV or Excel files.")
+    df.columns = [str(column).lower() for column in df.columns]
+    return df
 
 
 @dataclass
@@ -445,23 +576,7 @@ class ImagingProtocol:
         )
 
     def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
-        if isinstance(path, list) or isinstance(path, tuple):
-            protocol_path = path[0]
-            sheet = path[1]
-        else:
-            protocol_path = path
-            sheet = None
-
-        if protocol_path.suffix == ".csv":
-            assert sheet is None, "Sheet name should not be provided for CSV files."
-            df = pd.read_csv(protocol_path)
-        elif protocol_path.suffix in [".xls", ".xlsx"]:
-            df = pd.read_excel(protocol_path, sheet_name=sheet)
-        else:
-            raise ValueError("Unsupported file format. Use CSV or Excel files.")
-
-        # Make all columns lowercase
-        df.columns = [col.lower() for col in df.columns]
+        df = _read_table(path)
 
         # Associate path and time
         assert "path" in df.columns, "Column 'Path' not found in the protocol file."
@@ -480,20 +595,7 @@ class ImagingProtocol:
         return pd.DataFrame({"path": paths, "datetime": datetimes})
 
     def _load_blacklist(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
-        if isinstance(path, list) or isinstance(path, tuple):
-            protocol_path = path[0]
-            sheet = path[1]
-        else:
-            protocol_path = path
-            sheet = None
-
-        if protocol_path.suffix == ".csv":
-            assert sheet is None, "Sheet name should not be provided for CSV files."
-            df = pd.read_csv(protocol_path)
-        elif protocol_path.suffix in [".xls", ".xlsx"]:
-            df = pd.read_excel(protocol_path, sheet_name=sheet)
-        else:
-            raise ValueError("Unsupported file format. Use CSV or Excel files.")
+        df = _read_table(path)
 
         # Expect only one column without any header, listing image paths
         assert (
@@ -794,23 +896,7 @@ class InjectionProtocol:
         return total
 
     def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
-        if isinstance(path, list) or isinstance(path, tuple):
-            protocol_path = path[0]
-            sheet = path[1]
-        else:
-            protocol_path = path
-            sheet = None
-
-        if protocol_path.suffix == ".csv":
-            assert sheet is None, "Sheet name should not be provided for CSV files."
-            df = pd.read_csv(protocol_path)
-        elif protocol_path.suffix in [".xls", ".xlsx"]:
-            df = pd.read_excel(protocol_path, sheet_name=sheet)
-        else:
-            raise ValueError("Unsupported file format. Use CSV or Excel files.")
-
-        # Make columns all lowercase
-        df.columns = [col.lower() for col in df.columns]
+        df = _read_table(path)
 
         # Expect columns 'id', 'start', 'end', 'rate_mass'
         assert "id" in df.columns, "Column 'ID' not found in the protocol file."
@@ -1120,23 +1206,8 @@ class PressureTemperatureProtocol:
     def _load_protocol(
         self, path: Path | tuple[Path, str], start: datetime | None
     ) -> pd.DataFrame:
-        if isinstance(path, list) or isinstance(path, tuple):
-            protocol_path = Path(path[0])
-            sheet = path[1]
-        else:
-            protocol_path = Path(path)
-            sheet = None
-
-        if protocol_path.suffix == ".csv":
-            assert sheet is None, "Sheet name should not be provided for CSV files."
-            df = pd.read_csv(protocol_path)
-        elif protocol_path.suffix in [".xls", ".xlsx"]:
-            df = pd.read_excel(protocol_path, sheet_name=sheet)
-        else:
-            raise ValueError("Unsupported file format. Use CSV or Excel files.")
-
-        # Make columns all lowercase
-        df.columns = [str(col).lower() for col in df.columns]
+        protocol_path = Path(path[0] if isinstance(path, (list, tuple)) else path)
+        df = _read_table(path)
         missing = [column for column in self._COLUMNS if column not in df.columns]
         if missing:
             raise ValueError(
