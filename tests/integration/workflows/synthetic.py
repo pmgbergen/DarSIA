@@ -49,9 +49,15 @@ AQUEOUS_CONCENTRATION = 0.8
 """Fraction of the aqueous colour in the halo."""
 
 START = datetime(2026, 1, 1, 10, 0, 0)
-"""Date of the baseline and start of the injection."""
+"""Date of the baseline and start of the first injection."""
 STEP = timedelta(minutes=10)
 """Time between images."""
+INJECTIONS = (
+    (timedelta(0), timedelta(minutes=10)),
+    (timedelta(minutes=15), timedelta(minutes=25)),
+)
+"""Injections as (start, end) since `START`: two with a pause, both ending before the
+last image (30 min with the default 3 images)."""
 
 
 def illumination_gain(shape: tuple[int, int]) -> np.ndarray:
@@ -164,6 +170,11 @@ def _toml_path(path: Path) -> str:
     return path.as_posix()
 
 
+def _hh_mm_ss(delta: timedelta) -> str:
+    seconds = int(delta.total_seconds())
+    return f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+
+
 def make_synthetic_experiment(
     folder: Path,
     shape: tuple[int, int] = (64, 128),
@@ -174,7 +185,7 @@ def make_synthetic_experiment(
     crop: bool = True,
     fluid: str = "co2",
     pressure_temperature: str = "constant",
-    injection: bool = True,
+    injection: str = "dated",
     illumination: bool = False,
     checker: bool = False,
     quantiles: tuple[float, ...] | None = None,
@@ -206,11 +217,13 @@ def make_synthetic_experiment(
         "constant" (1.013 bar, 20 C in the config), "changing" (a dated protocol file
         from 1.0 bar, 20 C at the start to 1.2 bar, 30 C at the last image) or
         "changing relative" (the same, in time since the start, `time_hh:mm:ss`).
-    injection : bool
-        Whether the experiment has an injection protocol, and time zero is its
-        start; without one, the config keeps the defaults (no injection, time
-        zero is the baseline, here also the start of the injection: the same
-        time axis).
+    injection : str
+        The injection protocol of `INJECTIONS`: "dated" (dates under `start` and
+        `end`; time zero is the start of the first injection), "relative" (the same,
+        in time since the start, `start_hh:mm:ss` and `end_hh:mm:ss`; time zero is
+        the baseline, the default) or "none" (no protocol; the config keeps the
+        defaults). The baseline is also the start of the first injection: the same
+        time axis in all three.
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
@@ -319,31 +332,45 @@ def make_synthetic_experiment(
         )
     )
     end = START + num_images * STEP
-    if injection:
+    if injection == "none":
+        injection_config = ""
+    else:
         injection_csv = meta / "injection.csv"
         # A mass rate for CO2; a volume rate for the tracer (its mass is matched by
-        # volume), about the pore volume the painted dye fills per image.
+        # volume), about the pore volume the painted dye fills per 10 minutes.
         rate = "rate_g/min\n0.1" if fluid == "co2" else "rate_ml/min\n40.0"
         rate_column, rate_value = rate.split("\n")
+        if injection == "dated":
+            columns = "start,end"
+            times = [
+                ((START + a).strftime(stamp), (START + b).strftime(stamp))
+                for a, b in INJECTIONS
+            ]
+            rule = 'experiment_start = "injection start"\n'
+        else:
+            columns = "start_hh:mm:ss,end_hh:mm:ss"
+            times = [(_hh_mm_ss(a), _hh_mm_ss(b)) for a, b in INJECTIONS]
+            # The default rule, the baseline: also the start of the first injection
+            rule = ""
         injection_csv.write_text(
-            f"id,location_x,location_y,start,end,{rate_column}\n"
-            f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},{rate_value}\n"
+            f"id,location_x,location_y,{columns},{rate_column}\n"
+            + "".join(
+                f"{i},1.0,0.1,{a},{b},{rate_value}\n"
+                for i, (a, b) in enumerate(times, start=1)
+            )
         )
         injection_config = (
             'injection_mode = "Load from CSV"\n'
-            'experiment_start = "injection start"\n'
-            f'injection = "{_toml_path(injection_csv)}"'
+            + rule
+            + f'injection = "{_toml_path(injection_csv)}"'
         )
-    else:
-        injection_config = ""
     if pressure_temperature in ("changing", "changing relative"):
         if pressure_temperature == "changing":
             header, first = "datetime", START.strftime(stamp)
             last = end.strftime(stamp)
         else:
-            seconds = int((end - START).total_seconds())
             header, first = "time_hh:mm:ss", "00:00:00"
-            last = f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+            last = _hh_mm_ss(end - START)
         protocol = meta / "pressure_temperature.csv"
         protocol.write_text(
             f"{header},pressure_bar,temperature_celsius,pressure_gradient_bar,"

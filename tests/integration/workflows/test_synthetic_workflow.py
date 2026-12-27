@@ -4,8 +4,8 @@ Setup (depth, labels, facies, rig, image porosity) -> colour calibration (automa
 paths, default mass calibration) -> analysis (mass, thresholding), through the same entry
 points as the CLI and the GUI, on 64 x 128 pixel images (`synthetic.py`), for CO2
 (with a constant and with a changing pressure/temperature, dated and in time since the
-start), for a tracer, and for CO2
-under uneven light. The results are compared with the painted ground truth, and the
+start; with the injection dated, in time since the start, and without), for a tracer,
+and for CO2 under uneven light. The results are compared with the painted ground truth, and the
 integrated masses with reference values.
 
 Run alone with `uv run pytest -m workflow`. With the environment variable
@@ -65,8 +65,11 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
 
 SCENARIOS = {
     "co2": dict(crop=True, fluid="co2", pressure_temperature="constant"),
+    "co2_relative_injection": dict(
+        crop=True, fluid="co2", pressure_temperature="constant", injection="relative"
+    ),
     "co2_without_injection": dict(
-        crop=True, fluid="co2", pressure_temperature="constant", injection=False
+        crop=True, fluid="co2", pressure_temperature="constant", injection="none"
     ),
     "co2_changing": dict(crop=False, fluid="co2", pressure_temperature="changing"),
     "co2_changing_relative": dict(
@@ -78,8 +81,9 @@ SCENARIOS = {
     "illumination_quantiles": dict(illumination=True, quantiles=(10, 50, 90)),
     "illumination_axis": dict(illumination=True, axis=True),
 }
-"""Synthetic experiments: CO2 with a curvature crop of the full image, also without an
-injection protocol (time zero is then the baseline); CO2 without a
+"""Synthetic experiments: CO2 with a curvature crop of the full image, also with the
+injection protocol in time since the start or without an injection protocol (time zero
+is then the baseline); CO2 without a
 crop (the physical size then comes from `[rig]` alone) and with a pressure/temperature
 protocol that changes over time; a tracer without a crop; CO2 (with crop) under uneven
 light and the illumination correction from colour statistics, also with a red block in
@@ -92,8 +96,8 @@ def _fluid(scenario: str) -> str:
     return SCENARIOS[scenario].get("fluid", "co2")
 
 
-def _injection(scenario: str) -> bool:
-    return SCENARIOS[scenario].get("injection", True)
+def _injection(scenario: str) -> str:
+    return SCENARIOS[scenario].get("injection", "dated")
 
 
 @pytest.fixture(scope="module", params=list(SCENARIOS))
@@ -176,9 +180,9 @@ def analysed(experiment, calibrated) -> Path:
 
 
 def test_start_of_the_experiment(scenario, results):
-    """The protocol setup stores the start with its rule: the injection start, or
-    without an injection protocol the baseline (the default, at the same date)."""
-    rule = "injection start" if _injection(scenario) else "baseline"
+    """The protocol setup stores the start with its rule: the injection start of a
+    dated injection protocol, else the baseline (the default, at the same date)."""
+    rule = "injection start" if _injection(scenario) == "dated" else "baseline"
     stored = json.loads(experiment_json(results).read_text())
     assert stored == {"start": START.isoformat(), "defined_by": rule}
 
@@ -354,12 +358,13 @@ def test_gas_extent_in_metres(scenario, experiment, analysed):
 
 
 def test_mass_grows_with_the_injection(scenario, experiment, analysed):
-    """No mass in the baseline; the detected mass grows with the injected one.
+    """No mass in the baseline; the detected mass grows, as the painted plume does in
+    every image, while the injection pauses and stops before the last image.
 
     The default mass calibration is not fitted, so the amount is only checked to the
     order of magnitude (catches unit errors), not quantitatively.
     """
-    if not _injection(scenario):
+    if _injection(scenario) == "none":
         pytest.skip("No injection protocol; the reference pins the detected masses.")
     mass = pd.read_csv(analysed / "sparse_data" / "integrated_mass.csv")
     assert len(mass) == len(experiment.images)
@@ -377,7 +382,7 @@ REFERENCE = {
             0, 0.0006487756349, 0.001142229965, 0.001657523047,
         ],
         "exact_mass_total": [
-            0, 0.001, 0.002, 0.003,
+            0, 0.001, 0.0015, 0.002,
         ],
         "rig_detected_mass_g": [
             0, 0.0002611175634, 0.0005112504481, 0.0007599636457,
@@ -391,7 +396,7 @@ REFERENCE = {
             0, 0.0006131465737, 0.001035939619, 0.001421768013,
         ],
         "exact_mass_total": [
-            0, 0.001, 0.002, 0.003,
+            0, 0.001, 0.0015, 0.002,
         ],
         "rig_detected_mass_g": [
             0, 0.0002711889054, 0.0005562343687, 0.0008632589407,
@@ -405,7 +410,7 @@ REFERENCE = {
             0, 0.3966648188, 0.690461887, 1.00144086,
         ],
         "exact_mass_total": [
-            0, 0.399284, 0.798568, 1.197852,
+            0, 0.399284, 0.598926, 0.798568,
         ],
         "rig_detected_mass_aq": [
             0, 0.3966648188, 0.690461887, 1.00144086,
@@ -423,6 +428,8 @@ REFERENCE["co2_without_injection"] = {
     for column, values in REFERENCE["co2"].items()
     if not column.startswith("exact")
 }
+# The same injections in time since the start give the same masses
+REFERENCE["co2_relative_injection"] = REFERENCE["co2"]
 # The same protocol in time since the start gives the same masses
 REFERENCE["co2_changing_relative"] = REFERENCE["co2_changing"]
 
@@ -430,7 +437,7 @@ REFERENCE["co2_changing_relative"] = REFERENCE["co2_changing"]
 def test_detected_amounts_only_without_injection(scenario, analysed):
     """Without an injection protocol, the mass analysis writes the detected amounts
     only: no exact amounts and no rescaling."""
-    if _injection(scenario):
+    if _injection(scenario) != "none":
         pytest.skip("With an injection protocol.")
     columns = pd.read_csv(analysed / "sparse_data" / "integrated_mass.csv").columns
     found = [c for c in columns if "exact" in c or "rescaled" in c or "scaling" in c]
@@ -444,7 +451,8 @@ def test_masses_match_the_reference(scenario, analysed):
     calibration, mass analysis), including the gas/aqueous split of CO2 (ROI "rig")
     and a pressure/temperature protocol that changes over time ("co2_changing"; same
     colour paths as "co2"; dated, and in time since the start in
-    "co2_changing_relative"). Change it only for a deliberate change of the numbers,
+    "co2_changing_relative"); "co2_relative_injection" has the injections of "co2"
+    in time since the start. Change it only for a deliberate change of the numbers,
     named in the commit: run with
     `DARSIA_SYNTHETIC_KEEP=<folder>` and copy the columns from
     `<folder>/<scenario>/results/sparse_data/integrated_mass.csv`.
