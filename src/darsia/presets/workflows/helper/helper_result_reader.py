@@ -234,7 +234,7 @@ def helper_result_reader(
                 result_path,
                 delimiter=format_spec.delimiter,
                 date=date,
-                reference_date=getattr(fluidflower, "reference_date", None),
+                reference_date=experiment.experiment_start,
                 name=source_path.name,
                 extensive="extensive" in str(result_path).lower(),
             )

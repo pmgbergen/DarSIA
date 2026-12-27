@@ -62,25 +62,21 @@ BASELINE_DATE = datetime(2026, 1, 1, 11, 0, 0)
 """Date of the baseline photograph, before the experiment."""
 
 
-def test_without_experiment_time_counts_from_the_baseline(image_file: Path) -> None:
+@pytest.mark.parametrize("dated_baseline", [True, False])
+def test_without_experiment_a_date_gives_no_time(
+    image_file: Path, dated_baseline: bool
+) -> None:
+    """Time counts only from the start of an experiment, not from the baseline."""
     reader = rig(with_experiment=False)
-    reader.baseline = darsia.OpticalImage(
-        np.zeros((6, 8, 3)), date=BASELINE_DATE, color_space="RGB"
-    )
+    if dated_baseline:
+        reader.baseline = darsia.OpticalImage(
+            np.zeros((6, 8, 3)), date=BASELINE_DATE, color_space="RGB"
+        )
     date = datetime(2026, 1, 1, 13, 0, 0)
     for source in (image_file, image_file.read_bytes()):
         image = reader.read(source, date=date)
         assert image.date == date
-        assert image.time == (date - BASELINE_DATE).total_seconds()
-
-
-def test_without_experiment_and_dated_baseline_a_date_gives_no_time(
-    image_file: Path,
-) -> None:
-    date = datetime(2026, 1, 1, 13, 0, 0)
-    image = rig(with_experiment=False).read(image_file, date=date)
-    assert image.date == date
-    assert image.time is None
+        assert image.time is None
 
 
 def test_given_date_comes_before_the_protocol(image_file: Path) -> None:
@@ -88,6 +84,40 @@ def test_given_date_comes_before_the_protocol(image_file: Path) -> None:
     image = rig(with_experiment=True).read(image_file, date=date)
     assert image.date == date
     assert image.time == (date - START).total_seconds()
+
+
+TIME = 1800.0
+"""Time of a live image in seconds since the start (e.g. its delay)."""
+
+
+def experiment_without_protocol() -> SimpleNamespace:
+    """An experiment whose imaging protocol must not be read."""
+
+    def get_datetime(path: Path) -> datetime:
+        raise AssertionError(f"The imaging protocol was read for {path}.")
+
+    return SimpleNamespace(
+        get_datetime=get_datetime, experiment_start=START, injection_protocol=None
+    )
+
+
+@pytest.mark.parametrize("with_experiment", [False, True])
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_given_time_is_the_time_of_the_image(
+    image_file: Path, with_experiment: bool, as_bytes: bool
+) -> None:
+    reader = Rig()
+    if with_experiment:
+        reader.load_experiment(experiment_without_protocol())
+    source = image_file.read_bytes() if as_bytes else image_file
+    image = reader.read(source, time=TIME)
+    assert image.time == TIME
+    assert image.date is None
+
+
+def test_date_and_time_together_are_refused(image_file: Path) -> None:
+    with pytest.raises(ValueError, match="not both"):
+        rig(with_experiment=True).read(image_file, date=PROTOCOL_DATE, time=TIME)
 
 
 @pytest.mark.parametrize("with_experiment", [False, True])
