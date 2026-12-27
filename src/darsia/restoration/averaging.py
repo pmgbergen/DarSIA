@@ -1,7 +1,5 @@
 """Module with tools for volume averaging."""
 
-from typing import Optional, Union
-
 import numpy as np
 import scipy.ndimage
 import skimage
@@ -14,7 +12,7 @@ from darsia.restoration.window import WindowRestoration
 class REV:
     """Class defining an representative elementary volume."""
 
-    def __init__(self, size: Union[float, tuple[float]], img: darsia.Image) -> None:
+    def __init__(self, size: float | tuple[float], img: darsia.Image) -> None:
         """Initialization of a REV.
 
         Parameters
@@ -45,6 +43,8 @@ class VolumeAveraging(WindowRestoration):
     (see :class:`~darsia.restoration.window.WindowRestoration`). With a mask, only the
     pixels of the mask get the average; elsewhere the input is kept. A boolean weight
     with its holes as the mask (``mask=~weight``) fills the holes from the weight.
+    Without a weight (None) every pixel counts: the plain mean, as with a weight of ones,
+    without the array; nothing grows.
 
     Compiled kernels (:mod:`darsia.restoration.window_kernels`) keep running sums over
     the windows, so the time does not grow with the REV; a grown REV is one more pass at
@@ -58,10 +58,10 @@ class VolumeAveraging(WindowRestoration):
     def __init__(
         self,
         rev: REV,
-        weight: Union[darsia.Image, np.ndarray],
-        labels: Optional[darsia.Image] = None,
+        weight: darsia.Image | np.ndarray | None = None,
+        labels: darsia.Image | None = None,
         max_doublings: int = 4,
-        mask: Optional[Union[darsia.Image, np.ndarray]] = None,
+        mask: darsia.Image | np.ndarray | None = None,
     ) -> None:
         """Set up the volume averaging.
 
@@ -69,9 +69,9 @@ class VolumeAveraging(WindowRestoration):
         ----------
         rev : REV
             Representative elementary volume.
-        weight : Image or array
+        weight : Image or array, optional
             Two-dimensional weight of the pixels in the average; a boolean weight counts
-            as 0 and 1.
+            as 0 and 1. None counts every pixel (unit weight).
         labels : Image
             Labels; activating heterogeneous analysis, if not None.
         max_doublings : int
@@ -83,15 +83,13 @@ class VolumeAveraging(WindowRestoration):
         Raises
         ------
         ValueError
-            If the weight is missing or not two-dimensional.
+            If the weight is not two-dimensional.
         NotImplementedError
             For labels (heterogeneous analysis).
 
         """
         if labels is not None:
             raise NotImplementedError("Heterogeneous analysis is not yet implemented.")
-        if weight is None:
-            raise ValueError("VolumeAveraging: a weight is required.")
         super().__init__(rev, weight=weight, mask=mask, max_doublings=max_doublings)
         self.labels = labels
         """Labels."""
@@ -112,10 +110,10 @@ class VolumeAveraging(WindowRestoration):
         Raises
         ------
         ValueError
-            If the array and the weight differ in shape.
+            If the array and the weight (if any) differ in shape.
 
         """
-        if arr.shape != self.weight.shape:
+        if self.weight is not None and arr.shape != self.weight.shape:
             raise ValueError(
                 f"VolumeAveraging: the signal of shape {arr.shape} does not match the "
                 f"weight of shape {self.weight.shape}."
@@ -150,9 +148,21 @@ class VolumeAveraging(WindowRestoration):
         """Weighted mean over windows of `size` pixels clipped at the border (float64).
 
         Zeros outside the image (``mode="constant"``) add to neither sum; windows
-        without weight give nan or inf (overwritten by the caller).
+        without weight give nan or inf (overwritten by the caller). Without a weight the
+        sum is divided by the share of the window inside the image, per axis (the box
+        filter is separable), so no array of ones is needed.
 
         """
+        if self.weight is None:
+            total = scipy.ndimage.uniform_filter(
+                np.asarray(arr, dtype=np.float64), size=size, mode="constant"
+            )
+            for axis, length in enumerate(arr.shape):
+                share = scipy.ndimage.uniform_filter1d(
+                    np.ones(length), size=size, mode="constant"
+                )
+                total /= np.expand_dims(share, 1 - axis)
+            return total
         weight = self.weight.astype(np.float64)
         total = scipy.ndimage.uniform_filter(
             np.multiply(arr, weight, dtype=np.float64), size=size, mode="constant"

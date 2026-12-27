@@ -23,15 +23,15 @@ over the window splits into sums per column: per strip of rows the kernels keep 
 of each column over the rows of the window, and slide along each row over these column
 sums, so the time does not grow with the window. Strips run on all cores. The mean
 equals :func:`scipy.ndimage.uniform_filter` with ``mode="constant"`` of ``w s`` over
-that of ``w`` (zeros outside the image add to neither sum) up to rounding; the empty
-test counts the pixels with weight, exactly.
+that of ``w`` (zeros outside the image add to neither sum) up to rounding; without a
+weight every pixel counts (the sum of the signal over the part of the window inside
+the image, divided by its area; no array of ones). The empty test counts the pixels
+with weight, exactly.
 
 The kernels require numba; without it `NUMBA_AVAILABLE` is False and the public
 functions return None (callers use skimage or scipy).
 
 """
-
-from typing import Optional
 
 import numpy as np
 
@@ -201,6 +201,54 @@ if NUMBA_AVAILABLE:
                     out[i, j] = sws / sw if n > 0 else 0.0
 
     @njit(cache=True, parallel=True, nogil=True)
+    def _plain_mean_kernel(
+        signal, size, height, use_where, where, out
+    ):  # pragma: no cover
+        rows, cols = signal.shape
+        half = size // 2
+        lead = min(size - half, cols)
+        for k in prange((rows + height - 1) // height):
+            i0 = k * height
+            i1 = min(i0 + height, rows)
+            if use_where and not _any_in_rows(where, i0, i1):
+                continue
+            # Per column, the sum of the signal over the rows of the window
+            col_s = np.zeros(cols)
+            for r in range(max(i0 - half, 0), min(i0 - half + size, rows)):
+                for c in range(cols):
+                    col_s[c] += signal[r, c]
+            for i in range(i0, i1):
+                if i > i0:
+                    r_in = i - half + size - 1
+                    r_out = i - half - 1
+                    if r_in < rows:
+                        for c in range(cols):
+                            col_s[c] += signal[r_in, c]
+                    if r_out >= 0:
+                        for c in range(cols):
+                            col_s[c] -= signal[r_out, c]
+                if use_where and not _any_in_rows(where, i, i + 1):
+                    continue
+                # Rows of the window inside the image
+                height_in = min(i - half + size, rows) - max(i - half, 0)
+                # Slide along the row over the column sums
+                s = 0.0
+                for c in range(lead):
+                    s += col_s[c]
+                for j in range(cols):
+                    if j > 0:
+                        c_in = j - half + size - 1
+                        c_out = j - half - 1
+                        if c_in < cols:
+                            s += col_s[c_in]
+                        if c_out >= 0:
+                            s -= col_s[c_out]
+                    if use_where and not where[i, j]:
+                        continue
+                    width_in = min(j - half + size, cols) - max(j - half, 0)
+                    out[i, j] = s / (height_in * width_in)
+
+    @njit(cache=True, parallel=True, nogil=True)
     def _empty_kernel(weight, size, height, use_where, where, out):  # pragma: no cover
         rows, cols = weight.shape
         half = size // 2
@@ -247,7 +295,7 @@ if NUMBA_AVAILABLE:
 
 
 def _prepare(
-    levels: np.ndarray, weight: Optional[np.ndarray]
+    levels: np.ndarray, weight: np.ndarray | None
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Levels and weight as contiguous arrays, and the number of histogram bins."""
     levels = np.ascontiguousarray(levels)
@@ -258,8 +306,8 @@ def _prepare(
 
 
 def masked_median(
-    levels: np.ndarray, weight: Optional[np.ndarray], size: int
-) -> Optional[np.ndarray]:
+    levels: np.ndarray, weight: np.ndarray | None, size: int
+) -> np.ndarray | None:
     """Median of the levels over square windows, of the pixels the weight selects.
 
     Parameters
@@ -288,10 +336,10 @@ def masked_median(
 
 def masked_median_at(
     levels: np.ndarray,
-    weight: Optional[np.ndarray],
+    weight: np.ndarray | None,
     size: int,
     indices: tuple[np.ndarray, ...],
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     """Median as `masked_median`, at the listed pixels only.
 
     For few pixels with a large window (e.g. where a window of the REV size holds no
@@ -339,9 +387,7 @@ def _as_weight(weight: np.ndarray) -> np.ndarray:
     return weight
 
 
-def _where(
-    where: Optional[np.ndarray], shape: tuple[int, ...]
-) -> tuple[bool, np.ndarray]:
+def _where(where: np.ndarray | None, shape: tuple[int, ...]) -> tuple[bool, np.ndarray]:
     """Whether only some pixels are written, and the pixels as a contiguous array."""
     if where is None:
         return False, np.zeros((1, 1), dtype=bool)
@@ -353,24 +399,27 @@ def _where(
 
 def window_mean(
     signal: np.ndarray,
-    weight: np.ndarray,
+    weight: np.ndarray | None,
     size: int,
-    out: Optional[np.ndarray] = None,
-    where: Optional[np.ndarray] = None,
-) -> Optional[np.ndarray]:
+    out: np.ndarray | None = None,
+    where: np.ndarray | None = None,
+) -> np.ndarray | None:
     """Weighted mean of the signal over square windows, ``sum(w s) / sum(w)``.
 
     The kernel keeps, per strip of rows, the sums of the weight and of the weighted
     signal per column over the rows of the window (adding the row that enters, removing
     the one that leaves), and slides along each row over these column sums. Its time
-    does not grow with the window. The sums run in float64.
+    does not grow with the window. The sums run in float64. Without a weight the kernel
+    keeps the sums of the signal only and divides by the area of the window inside the
+    image: the same means as a weight of ones, bit for bit, without the array.
 
     Parameters
     ----------
     signal : np.ndarray
         Two-dimensional array.
-    weight : np.ndarray
+    weight : np.ndarray or None
         Weight of the pixels, of the shape of `signal`; boolean counts as 0 and 1.
+        None counts every pixel (unit weight).
     size : int
         Size of the square window in pixels.
     out : np.ndarray, optional
@@ -396,11 +445,12 @@ def window_mean(
     signal = np.ascontiguousarray(signal)
     if signal.dtype not in (np.float32, np.float64):
         signal = signal.astype(np.float64)
-    weight = _as_weight(weight)
-    if signal.ndim != 2 or weight.shape != signal.shape:
+    if weight is not None:
+        weight = _as_weight(weight)
+    if signal.ndim != 2 or (weight is not None and weight.shape != signal.shape):
         raise ValueError(
-            f"window_mean: a 2D signal and a weight of its shape, not {signal.shape} "
-            f"and {weight.shape}."
+            f"window_mean: a 2D signal and a weight of its shape (or None), not "
+            f"{signal.shape} and {None if weight is None else weight.shape}."
         )
     use_where, where = _where(where, signal.shape)
     if out is None:
@@ -409,13 +459,17 @@ def window_mean(
         raise ValueError(
             f"out of shape {out.shape} for a signal of shape {signal.shape}."
         )
-    _mean_kernel(signal, weight, size, max(STRIP, size), use_where, where, out)
+    height = max(STRIP, size)
+    if weight is None:
+        _plain_mean_kernel(signal, size, height, use_where, where, out)
+    else:
+        _mean_kernel(signal, weight, size, height, use_where, where, out)
     return out
 
 
 def window_empty(
-    weight: np.ndarray, size: int, where: Optional[np.ndarray] = None
-) -> Optional[np.ndarray]:
+    weight: np.ndarray, size: int, where: np.ndarray | None = None
+) -> np.ndarray | None:
     """Pixels whose square window holds no pixel with weight > 0 (exact counts).
 
     Parameters

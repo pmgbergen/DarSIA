@@ -179,6 +179,28 @@ def test_window_is_clipped_at_the_border(route):
         assert averaged[index] == pytest.approx(expected, rel=1e-12)
 
 
+def test_without_weight_it_is_the_mean_with_unit_weight(route):
+    """None counts every pixel, as a weight of ones (bit for bit on the kernels), border
+    included; nothing grows. The kernel also writes only the pixels asked for."""
+    signal = np.random.default_rng(3).random(POROSITY.shape)
+    ones = np.ones_like(POROSITY)
+    rev = darsia.REV(size=float(PERIOD), img=_image(ones))
+
+    plain = darsia.VolumeAveraging(rev)
+    averaged = plain(signal)
+
+    with_ones = _averaging(ones)(signal)
+    assert plain.weight is None and plain.growth == []
+    if route == "kernel":
+        np.testing.assert_array_equal(averaged, with_ones)
+        where = np.random.default_rng(4).random(signal.shape) < 0.3
+        written = window_kernels.window_mean(signal, None, PERIOD, where=where)
+        np.testing.assert_array_equal(written[where], with_ones[where])
+        assert np.all(written[~where] == 0)
+    else:
+        assert np.allclose(averaged, with_ones, rtol=1e-12, atol=0)
+
+
 def test_float32_in_float32_out(route):
     """The sums run in float64; a float32 signal comes back as float32."""
     weight = POROSITY > 0.9
