@@ -3,12 +3,13 @@
 All windows follow one convention: the window of pixel ``i`` spans ``i - size // 2`` to
 ``i - size // 2 + size - 1`` in each direction, clipped at the borders.
 
-**Median.** `skimage.filters.rank.median` updates a histogram of the window as it moves and, at
-each pixel, counts through it from the lowest level, so its time grows with the window
-and with the level of the median (more levels are slower). The kernels slide a histogram along
-each row (Huang) and keep the median and the count below it while they slide, so the
-median moves by a few levels per step instead of being counted again. Rows run on all
-cores. The time grows with the window height, not with the number of levels.
+**Median** (`masked_median`, `masked_median_at`). `skimage.filters.rank.median` updates
+a histogram of the window as it moves and, at each pixel, counts through it from the
+lowest level, so its time grows with the window and with the level of the median (more
+levels are slower). The kernels slide a histogram along each row (Huang) and keep the
+median and the count below it while they slide, so the median moves by a few levels per
+step instead of being counted again. Rows run on all cores. The time grows with the
+window height, not with the number of levels.
 
 The median is the one of skimage:
 
@@ -17,8 +18,16 @@ The median is the one of skimage:
   pixels in the window;
 - a window without a selected pixel gives 0.
 
-The kernels require numba; without it `NUMBA_AVAILABLE` is False and `masked_median`
-and `masked_median_at` return None (callers use skimage).
+**Mean and empty windows** (`window_mean`, `window_empty`). Unlike a histogram, a sum
+over the window splits into sums per column: per strip of rows the kernels keep the sum
+of each column over the rows of the window, and slide along each row over these column
+sums, so the time does not grow with the window. Strips run on all cores. The mean
+equals :func:`scipy.ndimage.uniform_filter` with ``mode="constant"`` of ``w s`` over
+that of ``w`` (zeros outside the image add to neither sum) up to rounding; the empty
+test counts the pixels with weight, exactly.
+
+The kernels require numba; without it `NUMBA_AVAILABLE` is False and the public
+functions return None (callers use skimage or scipy).
 
 """
 
@@ -33,7 +42,13 @@ try:
 except ImportError:  # pragma: no cover
     NUMBA_AVAILABLE = False
 
-__all__ = ["NUMBA_AVAILABLE", "masked_median", "masked_median_at"]
+__all__ = [
+    "NUMBA_AVAILABLE",
+    "masked_median",
+    "masked_median_at",
+    "window_empty",
+    "window_mean",
+]
 
 if NUMBA_AVAILABLE:
 
@@ -110,6 +125,125 @@ if NUMBA_AVAILABLE:
                 below += hist[m]
                 m += 1
             out[k] = m
+
+    @njit(cache=True, nogil=True)
+    def _any_in_rows(where, i0, i1):  # pragma: no cover
+        for i in range(i0, i1):
+            for j in range(where.shape[1]):
+                if where[i, j]:
+                    return True
+        return False
+
+    @njit(cache=True, parallel=True, nogil=True)
+    def _mean_kernel(
+        signal, weight, size, height, use_where, where, out
+    ):  # pragma: no cover
+        rows, cols = signal.shape
+        half = size // 2
+        lead = min(size - half, cols)
+        for k in prange((rows + height - 1) // height):
+            i0 = k * height
+            i1 = min(i0 + height, rows)
+            if use_where and not _any_in_rows(where, i0, i1):
+                continue
+            # Per column, over the rows of the window: the pixels with weight (exact,
+            # so that an empty window gives 0, not the rounding left in the sums), the
+            # sum of the weight and of the weighted signal
+            col_n = np.zeros(cols, np.int32)
+            col_w = np.zeros(cols)
+            col_ws = np.zeros(cols)
+            for r in range(max(i0 - half, 0), min(i0 - half + size, rows)):
+                for c in range(cols):
+                    if weight[r, c] > 0:
+                        col_n[c] += 1
+                        col_w[c] += weight[r, c]
+                        col_ws[c] += weight[r, c] * signal[r, c]
+            for i in range(i0, i1):
+                if i > i0:
+                    r_in = i - half + size - 1
+                    r_out = i - half - 1
+                    if r_in < rows:
+                        for c in range(cols):
+                            if weight[r_in, c] > 0:
+                                col_n[c] += 1
+                                col_w[c] += weight[r_in, c]
+                                col_ws[c] += weight[r_in, c] * signal[r_in, c]
+                    if r_out >= 0:
+                        for c in range(cols):
+                            if weight[r_out, c] > 0:
+                                col_n[c] -= 1
+                                col_w[c] -= weight[r_out, c]
+                                col_ws[c] -= weight[r_out, c] * signal[r_out, c]
+                if use_where and not _any_in_rows(where, i, i + 1):
+                    continue
+                # Slide along the row over the column sums
+                n = 0
+                sw = 0.0
+                sws = 0.0
+                for c in range(lead):
+                    n += col_n[c]
+                    sw += col_w[c]
+                    sws += col_ws[c]
+                for j in range(cols):
+                    if j > 0:
+                        c_in = j - half + size - 1
+                        c_out = j - half - 1
+                        if c_in < cols:
+                            n += col_n[c_in]
+                            sw += col_w[c_in]
+                            sws += col_ws[c_in]
+                        if c_out >= 0:
+                            n -= col_n[c_out]
+                            sw -= col_w[c_out]
+                            sws -= col_ws[c_out]
+                    if use_where and not where[i, j]:
+                        continue
+                    out[i, j] = sws / sw if n > 0 else 0.0
+
+    @njit(cache=True, parallel=True, nogil=True)
+    def _empty_kernel(weight, size, height, use_where, where, out):  # pragma: no cover
+        rows, cols = weight.shape
+        half = size // 2
+        lead = min(size - half, cols)
+        for k in prange((rows + height - 1) // height):
+            i0 = k * height
+            i1 = min(i0 + height, rows)
+            if use_where and not _any_in_rows(where, i0, i1):
+                continue
+            # Pixels with weight per column, over the rows of the window
+            col_n = np.zeros(cols, np.int32)
+            for r in range(max(i0 - half, 0), min(i0 - half + size, rows)):
+                for c in range(cols):
+                    if weight[r, c] > 0:
+                        col_n[c] += 1
+            for i in range(i0, i1):
+                if i > i0:
+                    r_in = i - half + size - 1
+                    r_out = i - half - 1
+                    if r_in < rows:
+                        for c in range(cols):
+                            if weight[r_in, c] > 0:
+                                col_n[c] += 1
+                    if r_out >= 0:
+                        for c in range(cols):
+                            if weight[r_out, c] > 0:
+                                col_n[c] -= 1
+                if use_where and not _any_in_rows(where, i, i + 1):
+                    continue
+                n = 0
+                for c in range(lead):
+                    n += col_n[c]
+                for j in range(cols):
+                    if j > 0:
+                        c_in = j - half + size - 1
+                        c_out = j - half - 1
+                        if c_in < cols:
+                            n += col_n[c_in]
+                        if c_out >= 0:
+                            n -= col_n[c_out]
+                    if use_where and not where[i, j]:
+                        continue
+                    out[i, j] = n == 0
 
 
 def _prepare(
@@ -188,4 +322,122 @@ def masked_median_at(
     pixel_cols = np.ascontiguousarray(indices[1], dtype=np.int64)
     out = np.empty(pixel_rows.shape, dtype=levels.dtype)
     _at_pixels_kernel(levels, weight, size, nbins, pixel_rows, pixel_cols, out)
+    return out
+
+
+STRIP = 64
+"""Rows per strip of the window sums, at least the window size. Strips run in parallel;
+their height depends on the window only, so the order of the sums, and the result, do
+not depend on the number of threads."""
+
+
+def _as_weight(weight: np.ndarray) -> np.ndarray:
+    """The weight as a contiguous array of a compiled type (bool, float32, float64)."""
+    weight = np.ascontiguousarray(weight)
+    if weight.dtype not in (np.bool_, np.float32, np.float64):
+        weight = weight.astype(np.float64)
+    return weight
+
+
+def _where(
+    where: Optional[np.ndarray], shape: tuple[int, ...]
+) -> tuple[bool, np.ndarray]:
+    """Whether only some pixels are written, and the pixels as a contiguous array."""
+    if where is None:
+        return False, np.zeros((1, 1), dtype=bool)
+    where = np.ascontiguousarray(where, dtype=bool)
+    if where.shape != shape:
+        raise ValueError(f"where of shape {where.shape} for an array of shape {shape}.")
+    return True, where
+
+
+def window_mean(
+    signal: np.ndarray,
+    weight: np.ndarray,
+    size: int,
+    out: Optional[np.ndarray] = None,
+    where: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """Weighted mean of the signal over square windows, ``sum(w s) / sum(w)``.
+
+    The kernel keeps, per strip of rows, the sums of the weight and of the weighted
+    signal per column over the rows of the window (adding the row that enters, removing
+    the one that leaves), and slides along each row over these column sums. Its time
+    does not grow with the window. The sums run in float64.
+
+    Parameters
+    ----------
+    signal : np.ndarray
+        Two-dimensional array.
+    weight : np.ndarray
+        Weight of the pixels, of the shape of `signal`; boolean counts as 0 and 1.
+    size : int
+        Size of the square window in pixels.
+    out : np.ndarray, optional
+        Array to write the means into, of the shape of `signal`. By default a new
+        array: float32 and float64 signals keep their type, others give float64.
+    where : np.ndarray, optional
+        Boolean, of the shape of `signal`; the pixels to write (others in `out` are
+        kept, or 0 in a new array). None writes every pixel.
+
+    Returns
+    -------
+    np.ndarray | None
+        The means (`out`); 0 where the window holds no weight. None without numba.
+
+    Raises
+    ------
+    ValueError
+        If the shapes do not match.
+
+    """
+    if not NUMBA_AVAILABLE:
+        return None
+    signal = np.ascontiguousarray(signal)
+    if signal.dtype not in (np.float32, np.float64):
+        signal = signal.astype(np.float64)
+    weight = _as_weight(weight)
+    if signal.ndim != 2 or weight.shape != signal.shape:
+        raise ValueError(
+            f"window_mean: a 2D signal and a weight of its shape, not {signal.shape} "
+            f"and {weight.shape}."
+        )
+    use_where, where = _where(where, signal.shape)
+    if out is None:
+        out = (np.zeros if use_where else np.empty)(signal.shape, dtype=signal.dtype)
+    elif out.shape != signal.shape:
+        raise ValueError(
+            f"out of shape {out.shape} for a signal of shape {signal.shape}."
+        )
+    _mean_kernel(signal, weight, size, max(STRIP, size), use_where, where, out)
+    return out
+
+
+def window_empty(
+    weight: np.ndarray, size: int, where: Optional[np.ndarray] = None
+) -> Optional[np.ndarray]:
+    """Pixels whose square window holds no pixel with weight > 0 (exact counts).
+
+    Parameters
+    ----------
+    weight : np.ndarray
+        Two-dimensional weight; boolean counts as 0 and 1.
+    size : int
+        Size of the square window in pixels.
+    where : np.ndarray, optional
+        Boolean, of the shape of `weight`; the pixels to test (False elsewhere). None
+        tests every pixel.
+
+    Returns
+    -------
+    np.ndarray | None
+        Boolean, of the shape of `weight`; None without numba.
+
+    """
+    if not NUMBA_AVAILABLE:
+        return None
+    weight = _as_weight(weight)
+    use_where, where = _where(where, weight.shape)
+    out = np.zeros(weight.shape, dtype=bool)
+    _empty_kernel(weight, size, max(STRIP, size), use_where, where, out)
     return out

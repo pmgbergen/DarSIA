@@ -8,6 +8,7 @@ import scipy.ndimage
 import skimage
 
 import darsia
+from darsia.restoration import window_kernels
 from darsia.restoration.restoration import Restoration
 
 logger = logging.getLogger(__name__)
@@ -41,11 +42,20 @@ class VolumeAveraging(Restoration):
     """Average a field over representative elementary volumes (:class:`REV`).
 
     Each pixel gets the mean of the field over the REV around it, weighted:
-    ``sum(weight * field) / sum(weight)`` over the window. Where the window holds no
-    weight (a hole larger than the REV), the REV doubles there until it does, at most
-    `max_doublings` times; pixels still without weight get 0. With a mask, only the
-    pixels of the mask get the average; elsewhere the input is kept. A boolean weight
-    with its holes as the mask (``mask=~weight``) fills the holes from the weight.
+    ``sum(weight * field) / sum(weight)`` over the window, a square of the REV size,
+    clipped at the image border (the mean over the part of the REV inside the image).
+    Where the window holds no weight (a hole larger than the REV), the REV doubles there
+    until it does, at most `max_doublings` times; pixels still without weight get 0.
+    With a mask, only the pixels of the mask get the average; elsewhere the input is
+    kept. A boolean weight with its holes as the mask (``mask=~weight``) fills the holes
+    from the weight.
+
+    Compiled kernels (:mod:`darsia.restoration.window_kernels`) keep running sums over
+    the windows, so the time does not grow with the REV; a grown REV is one more pass at
+    its size, written at its pixels only. Without numba,
+    :func:`scipy.ndimage.uniform_filter` gives the same means up to rounding, slower.
+    The sums run in float64; float32 and float64 fields keep their type, other types
+    give float64.
 
     """
 
@@ -64,7 +74,8 @@ class VolumeAveraging(Restoration):
         rev : REV
             Representative elementary volume.
         weight : Image or array
-            Weight of the pixels in the average; a boolean weight counts as 0 and 1.
+            Two-dimensional weight of the pixels in the average; a boolean weight counts
+            as 0 and 1.
         labels : Image
             Labels; activating heterogeneous analysis, if not None.
         max_doublings : int
@@ -72,36 +83,42 @@ class VolumeAveraging(Restoration):
             REV everywhere (such pixels get 0).
         mask : Image or array, optional
             Boolean; the pixels that get the average (see :class:`Restoration`).
+
+        Raises
+        ------
+        ValueError
+            If the weight is not two-dimensional.
+        NotImplementedError
+            For labels (heterogeneous analysis).
+
         """
         super().__init__(weight=weight, mask=mask)
-        if self.weight.dtype == bool:
-            self.weight = self.weight.astype(float)
+        if labels is not None:
+            raise NotImplementedError("Heterogeneous analysis is not yet implemented.")
+        self.weight = np.asarray(self.weight)
+        if self.weight.ndim != 2:
+            raise ValueError(
+                f"VolumeAveraging: the weight must be two-dimensional, not of shape "
+                f"{self.weight.shape}."
+            )
         self.rev_size = rev.size
         """Size of the REV."""
         self.labels = labels
         """Labels."""
-        weight = np.asarray(self.weight, dtype=float)
-        self.mean_pore_volume = self._heterogeneous_uniform_filter(weight)
-        """Mean pore volume."""
-        tol = 1e-12
-        empty = self.mean_pore_volume < tol
-        num_empty = int(np.count_nonzero(empty))
 
         # Where the window holds no weight, double it until it does.
-        self.growth: list[tuple[int, tuple[np.ndarray, ...], np.ndarray]] = []
-        """Per doubling of the REV: its size, the pixels it fills, and their mean
-        weights."""
+        empty = self._empty(self.rev_size)
+        num_empty = int(np.count_nonzero(empty))
+        self.growth: list[tuple[int, tuple[np.ndarray, ...]]] = []
+        """Per doubling of the REV: its size and the pixels it fills."""
         size = self.rev_size
         for _ in range(max_doublings):
             if not empty.any():
                 break
             size *= 2
-            indices = np.nonzero(empty)
-            mean_weight = self._heterogeneous_uniform_filter(weight, size)[indices]
-            filled = mean_weight >= tol
-            filled_indices = tuple(index[filled] for index in indices)
-            self.growth.append((size, filled_indices, mean_weight[filled]))
-            empty[filled_indices] = False
+            still = self._empty(size, where=empty)
+            self.growth.append((size, np.nonzero(empty & ~still)))
+            empty = still
         self.zero_indices = np.nonzero(empty)
         """Pixels without weight in the largest REV; they get 0."""
 
@@ -109,9 +126,24 @@ class VolumeAveraging(Restoration):
         logger.info(
             f"Volume averaging: {num_empty} pixels without weight in the REV "
             f"({self.rev_size} px); filled by doubling the REV: "
-            f"{[len(indices[0]) for _, indices, _ in self.growth]}; left at 0: "
+            f"{[len(indices[0]) for _, indices in self.growth]}; left at 0: "
             f"{len(self.zero_indices[0])}"
         )
+
+    def _empty(self, size: int, where: Optional[np.ndarray] = None) -> np.ndarray:
+        """Pixels whose window of `size` pixels holds no weight (among `where`)."""
+        empty = window_kernels.window_empty(self.weight, size, where)
+        if empty is None:
+            # One pixel with weight makes the window mean 1 / size**2; half of it is the
+            # bound.
+            with_weight = (self.weight > 0).astype(np.float64)
+            empty = (
+                scipy.ndimage.uniform_filter(with_weight, size=size, mode="constant")
+                < 0.5 / size**2
+            )
+            if where is not None:
+                empty &= where
+        return empty
 
     def _restore(self, arr: np.ndarray) -> np.ndarray:
         """Application of volume averaging to numpy array.
@@ -150,48 +182,59 @@ class VolumeAveraging(Restoration):
         -------
         np.ndarray
             Two-dimensional volume averaged array.
+
+        Raises
+        ------
+        ValueError
+            If the array and the weight differ in shape.
+
         """
-        masked_data = np.multiply(arr, self.weight)
-        # The averages over the grown REVs first, at their pixels only (one full
-        # filtered array at a time).
-        grown = [
-            self._heterogeneous_uniform_filter(masked_data, size)[indices] / mean_weight
-            for size, indices, mean_weight in self.growth
-        ]
-        result = self._heterogeneous_uniform_filter(masked_data)
-        del masked_data
-        # Pixels without weight in the REV are overwritten below.
-        with np.errstate(divide="ignore", invalid="ignore"):
-            if result.dtype == np.result_type(result, self.mean_pore_volume):
-                np.divide(result, self.mean_pore_volume, out=result)
-            else:
-                result = np.divide(result, self.mean_pore_volume)
-        for (_, indices, _), values in zip(self.growth, grown):
-            result[indices] = values
+        if arr.shape != self.weight.shape:
+            raise ValueError(
+                f"VolumeAveraging: the signal of shape {arr.shape} does not match the "
+                f"weight of shape {self.weight.shape}."
+            )
+        result = window_kernels.window_mean(arr, self.weight, self.rev_size)
+        if result is None:
+            return self._scipy_average(arr)
+        # The grown REVs, written at their pixels only.
+        where = np.zeros(arr.shape, dtype=bool)
+        for size, indices in self.growth:
+            where[indices] = True
+            window_kernels.window_mean(arr, self.weight, size, out=result, where=where)
+            where[indices] = False
         result[self.zero_indices] = 0
         return result
 
-    def _heterogeneous_uniform_filter(
-        self, data: np.ndarray, size: Optional[int] = None
-    ) -> np.ndarray:
-        """Application of a uniform filter to heterogeneous data.
+    def _scipy_average(self, arr: np.ndarray) -> np.ndarray:
+        """Volume averaging without numba (`_average_array_single`), by scipy."""
+        dtype = arr.dtype if arr.dtype in (np.float32, np.float64) else np.float64
+        # The averages over the grown REVs first, at their pixels only (one full
+        # filtered array at a time).
+        grown = [
+            self._clipped_mean(arr, size)[indices] for size, indices in self.growth
+        ]
+        result = self._clipped_mean(arr, self.rev_size)
+        for (_, indices), values in zip(self.growth, grown):
+            result[indices] = values
+        result[self.zero_indices] = 0
+        return result.astype(dtype, copy=False)
 
-        Parameters
-        ----------
-        data : np.ndarray
-            Data.
-        size : int, optional
-            Size of the window in pixels; the REV size by default.
+    def _clipped_mean(self, arr: np.ndarray, size: int) -> np.ndarray:
+        """Weighted mean over windows of `size` pixels clipped at the border (float64).
 
-        Returns
-        -------
-        np.ndarray
-            Filtered data.
+        Zeros outside the image (``mode="constant"``) add to neither sum; windows
+        without weight give nan or inf (overwritten by the caller).
+
         """
-        if self.labels is None:
-            return scipy.ndimage.uniform_filter(data, size=size or self.rev_size)
-        else:
-            raise NotImplementedError("Heterogeneous analysis is not yet implemented.")
+        weight = self.weight.astype(np.float64)
+        total = scipy.ndimage.uniform_filter(
+            np.multiply(arr, weight, dtype=np.float64), size=size, mode="constant"
+        )
+        norm = scipy.ndimage.uniform_filter(weight, size=size, mode="constant")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            np.divide(total, norm, out=total)
+        return total
 
 
 def volume_average(
