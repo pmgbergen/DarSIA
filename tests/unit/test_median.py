@@ -122,9 +122,11 @@ def test_the_weight_must_be_boolean():
 @pytest.mark.parametrize("dtype, num_levels", [(np.uint8, 256), (np.uint16, 4096)])
 def test_the_kernels_give_the_median_of_skimage(dtype, num_levels, size, weight):
     """8 and 16 bit levels (the median uses 4096 levels in 16 bit); odd and even
-    windows; 40 pixels reach over the borders of the 40 x 50 array."""
+    windows; 40 pixels reach over the borders of the 40 x 50 array. At scattered pixels
+    only (`where`) the window slides over short gaps and is counted again after long
+    ones; `out` keeps the other pixels."""
     levels = RNG.integers(0, num_levels, size=SHAPE).astype(dtype)
-    pixels = np.nonzero(RNG.random(SHAPE) < 0.2)
+    pixels = RNG.random(SHAPE) < 0.2
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Bad rank filter performance")
         expected = skimage.filters.rank.median(
@@ -132,11 +134,16 @@ def test_the_kernels_give_the_median_of_skimage(dtype, num_levels, size, weight)
         )
 
     medians = window_kernels.masked_median(levels, weight, size)
-    at_pixels = window_kernels.masked_median_at(levels, weight, size, pixels)
+    at_pixels = window_kernels.masked_median(levels, weight, size, where=pixels)
+    kept = np.full(SHAPE, 7, dtype=dtype)
+    window_kernels.masked_median(levels, weight, size, out=kept, where=pixels)
 
     assert medians.dtype == dtype and at_pixels.dtype == dtype
     np.testing.assert_array_equal(medians, expected)
-    np.testing.assert_array_equal(at_pixels, expected[pixels])
+    np.testing.assert_array_equal(at_pixels[pixels], expected[pixels])
+    assert np.all(at_pixels[~pixels] == 0)
+    np.testing.assert_array_equal(kept[pixels], expected[pixels])
+    assert np.all(kept[~pixels] == 7)
 
 
 @needs_numba

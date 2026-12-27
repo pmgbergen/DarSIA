@@ -3,13 +3,15 @@
 All windows follow one convention: the window of pixel ``i`` spans ``i - size // 2`` to
 ``i - size // 2 + size - 1`` in each direction, clipped at the borders.
 
-**Median** (`masked_median`, `masked_median_at`). `skimage.filters.rank.median` updates
-a histogram of the window as it moves and, at each pixel, counts through it from the
-lowest level, so its time grows with the window and with the level of the median (more
-levels are slower). The kernels slide a histogram along each row (Huang) and keep the
-median and the count below it while they slide, so the median moves by a few levels per
-step instead of being counted again. Rows run on all cores. The time grows with the
-window height, not with the number of levels.
+**Median** (`masked_median`). `skimage.filters.rank.median` updates a histogram of the
+window as it moves and, at each pixel, counts through it from the lowest level, so its
+time grows with the window and with the level of the median (more levels are slower).
+The kernels slide a histogram along each row (Huang) and keep the median and the count
+below it while they slide, so the median moves by a few levels per step instead of
+being counted again. Rows run on all cores. The time grows with the window height, not
+with the number of levels. For some pixels only (`where`, e.g. those of a grown window)
+the histogram slides along their rows from one to the next and is counted again after
+a gap of more than half the window.
 
 The median is the one of skimage:
 
@@ -45,7 +47,6 @@ except ImportError:  # pragma: no cover
 __all__ = [
     "NUMBA_AVAILABLE",
     "masked_median",
-    "masked_median_at",
     "window_empty",
     "window_mean",
 ]
@@ -101,30 +102,67 @@ if NUMBA_AVAILABLE:
                 out[i, j] = m
 
     @njit(cache=True, parallel=True, nogil=True)
-    def _at_pixels_kernel(
-        levels, weight, size, nbins, pixel_rows, pixel_cols, out
+    def _sliding_where_kernel(
+        levels, weight, size, nbins, row_list, where, limit, out
     ):  # pragma: no cover
         rows, cols = levels.shape
         half = size // 2
-        for k in prange(pixel_rows.shape[0]):
-            i = pixel_rows[k]
-            j = pixel_cols[k]
+        for t in prange(row_list.shape[0]):
+            i = row_list[t]
+            r0 = max(i - half, 0)
+            r1 = min(i - half + size, rows)
             hist = np.zeros(nbins, np.int32)
             pop = 0
-            for r in range(max(i - half, 0), min(i - half + size, rows)):
-                for c in range(max(j - half, 0), min(j - half + size, cols)):
-                    if weight[r, c]:
-                        hist[levels[r, c]] += 1
-                        pop += 1
-            if pop == 0:
-                out[k] = 0
-                continue
             m = 0
             below = 0
-            while 2 * (below + hist[m]) <= pop:
-                below += hist[m]
-                m += 1
-            out[k] = m
+            # Column of the histogram; -1 before the first pixel of the row
+            current = -1
+            for j in range(cols):
+                if not where[i, j]:
+                    continue
+                if current < 0 or j - current > limit:
+                    # A long gap: count the window again
+                    hist[:] = 0
+                    pop = 0
+                    for r in range(r0, r1):
+                        for c in range(max(j - half, 0), min(j - half + size, cols)):
+                            if weight[r, c]:
+                                hist[levels[r, c]] += 1
+                                pop += 1
+                    m = 0
+                    below = 0
+                else:
+                    # A short gap: slide the window over it
+                    for p in range(current + 1, j + 1):
+                        c_in = p - half + size - 1
+                        c_out = p - half - 1
+                        if c_in < cols:
+                            for r in range(r0, r1):
+                                if weight[r, c_in]:
+                                    v = levels[r, c_in]
+                                    hist[v] += 1
+                                    pop += 1
+                                    if v < m:
+                                        below += 1
+                        if c_out >= 0:
+                            for r in range(r0, r1):
+                                if weight[r, c_out]:
+                                    v = levels[r, c_out]
+                                    hist[v] -= 1
+                                    pop -= 1
+                                    if v < m:
+                                        below -= 1
+                current = j
+                if pop == 0:
+                    out[i, j] = 0
+                    continue
+                while 2 * (below + hist[m]) <= pop:
+                    below += hist[m]
+                    m += 1
+                while m > 0 and 2 * below > pop:
+                    m -= 1
+                    below -= hist[m]
+                out[i, j] = m
 
     @njit(cache=True, nogil=True)
     def _any_in_rows(where, i0, i1):  # pragma: no cover
@@ -306,44 +344,17 @@ def _prepare(
 
 
 def masked_median(
-    levels: np.ndarray, weight: np.ndarray | None, size: int
-) -> np.ndarray | None:
-    """Median of the levels over square windows, of the pixels the weight selects.
-
-    Parameters
-    ----------
-    levels : np.ndarray
-        Two-dimensional array of 8-bit or 16-bit unsigned integers.
-    weight : np.ndarray, optional
-        Boolean, of the shape of `levels`; the pixels that enter the median. None
-        selects every pixel.
-    size : int
-        Size of the square window in pixels.
-
-    Returns
-    -------
-    np.ndarray | None
-        Medians, of the shape and type of `levels`; None without numba.
-
-    """
-    if not NUMBA_AVAILABLE:
-        return None
-    levels, weight, nbins = _prepare(levels, weight)
-    out = np.empty_like(levels)
-    _sliding_kernel(levels, weight, size, nbins, out)
-    return out
-
-
-def masked_median_at(
     levels: np.ndarray,
     weight: np.ndarray | None,
     size: int,
-    indices: tuple[np.ndarray, ...],
+    out: np.ndarray | None = None,
+    where: np.ndarray | None = None,
 ) -> np.ndarray | None:
-    """Median as `masked_median`, at the listed pixels only.
+    """Median of the levels over square windows, of the pixels the weight selects.
 
-    For few pixels with a large window (e.g. where a window of the REV size holds no
-    pore and grows), counting the window of each pixel is faster than sliding over all.
+    With `where` (e.g. the pixels a grown window serves) the histogram slides only along
+    the rows that hold such pixels, from one to the next; after a gap of more than half
+    the window it is counted again, which is then cheaper than sliding over the gap.
 
     Parameters
     ----------
@@ -354,22 +365,42 @@ def masked_median_at(
         selects every pixel.
     size : int
         Size of the square window in pixels.
-    indices : tuple of np.ndarray
-        Rows and columns of the pixels, as from `np.nonzero`.
+    out : np.ndarray, optional
+        Array to write the medians into, of the shape and type of `levels`. By default
+        a new array.
+    where : np.ndarray, optional
+        Boolean, of the shape of `levels`; the pixels to write (others in `out` are
+        kept, or 0 in a new array). None writes every pixel.
 
     Returns
     -------
     np.ndarray | None
-        Medians at the pixels, of the type of `levels`; None without numba.
+        Medians (`out`); None without numba.
+
+    Raises
+    ------
+    ValueError
+        If `out` or `where` does not match `levels`.
 
     """
     if not NUMBA_AVAILABLE:
         return None
     levels, weight, nbins = _prepare(levels, weight)
-    pixel_rows = np.ascontiguousarray(indices[0], dtype=np.int64)
-    pixel_cols = np.ascontiguousarray(indices[1], dtype=np.int64)
-    out = np.empty(pixel_rows.shape, dtype=levels.dtype)
-    _at_pixels_kernel(levels, weight, size, nbins, pixel_rows, pixel_cols, out)
+    use_where, where = _where(where, levels.shape)
+    if out is None:
+        out = (np.zeros_like if use_where else np.empty_like)(levels)
+    elif out.shape != levels.shape or out.dtype != levels.dtype:
+        raise ValueError(
+            f"out of shape {out.shape} and type {out.dtype} for levels of shape "
+            f"{levels.shape} and type {levels.dtype}."
+        )
+    if use_where:
+        row_list = np.flatnonzero(where.any(axis=1))
+        _sliding_where_kernel(
+            levels, weight, size, nbins, row_list, where, size // 2, out
+        )
+    else:
+        _sliding_kernel(levels, weight, size, nbins, out)
     return out
 
 

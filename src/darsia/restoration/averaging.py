@@ -121,12 +121,15 @@ class VolumeAveraging(WindowRestoration):
         result = window_kernels.window_mean(arr, self.weight, self.size)
         if result is None:
             return self._scipy_average(arr)
-        # The grown REVs, written at their pixels only.
-        where = np.zeros(arr.shape, dtype=bool)
-        for size, indices in self.growth:
-            where[indices] = True
-            window_kernels.window_mean(arr, self.weight, size, out=result, where=where)
-            where[indices] = False
+        # The grown REVs, written at their pixels only; no buffer if none grows.
+        if self.growth:
+            where = np.zeros(arr.shape, dtype=bool)
+            for size, indices in self.growth:
+                where[indices] = True
+                window_kernels.window_mean(
+                    arr, self.weight, size, out=result, where=where
+                )
+                where[indices] = False
         result[self.zero_indices] = 0
         return result
 
