@@ -19,8 +19,53 @@ from darsia.presets.workflows.results_folder import (
     experiment_json,
     protocol_csv,
 )
+from darsia.presets.workflows.setup.setup_protocols import experiment_start_by_rule
 
 logger = logging.getLogger(__name__)
+
+
+def _check_stored_start(
+    config: FluidFlowerConfig, start: datetime, defined_by: str
+) -> None:
+    """Warn if the stored start of the experiment no longer follows the config.
+
+    The start is worked out again by the rule of the config
+    (`experiment_start_by_rule`) and compared with the stored start and its rule;
+    a difference, or a check that cannot run, is logged as a warning. The stored
+    start stays in use.
+
+    Notes
+    -----
+    A stored start that no longer follows the config shifts every relative time
+    without an error, for instance after a results folder is copied from another
+    experiment.
+    """
+    stored = f"{start} ({defined_by})"
+    fix = (
+        "Relative times count from the stored start; store it again with "
+        "user_interface_preprocessing --experiment-start."
+    )
+    try:
+        expected, rule = experiment_start_by_rule(config)
+    except Exception as error:
+        logger.warning(
+            "The stored start of the experiment, %s, could not be checked against "
+            "the config: %s %s",
+            stored,
+            error,
+            fix,
+        )
+        return
+    if (expected, rule) != (start, defined_by):
+        logger.warning(
+            "The stored start of the experiment, %s, differs from the start by the "
+            "config, %s (%s): the config, the protocols or the results folder "
+            "changed since the protocol setup. %s",
+            stored,
+            expected,
+            rule,
+            fix,
+        )
 
 
 # TODO rm.
@@ -52,8 +97,8 @@ class ProtocolledExperiment:
     """An experiment described by its start and its imaging, injection and PT
     protocol files.
 
-    Relative times count from the start: the selection of images by time
-    (`[[data_interval]]`) and the time of the images read.
+    Relative times count from the start: the pressure/temperature protocol, the
+    selection of images by time (`[[data_interval]]`) and the time of the images read.
 
     Parameters
     ----------
@@ -113,6 +158,8 @@ class ProtocolledExperiment:
             self.imaging_protocols = None
             self._resolved_protocol_folders = []
         """Imaging protocol(s)."""
+        self.experiment_start = start
+        """Start of the experiment; relative times count from it."""
         self.injection_protocol: darsia.InjectionProtocol | None = (
             None
             if injection_protocol is None
@@ -120,12 +167,10 @@ class ProtocolledExperiment:
         )
         """Injection protocol; None for an experiment without injection."""
         self.pressure_temperature_protocol = darsia.PressureTemperatureProtocol(
-            pressure_temperature_protocol
+            pressure_temperature_protocol, start
         )
-        """Pressure and temperature protocol."""
+        """Pressure and temperature protocol, in seconds since the start."""
 
-        self.experiment_start = start
-        """Start of the experiment; relative times count from it."""
         self._path_protocol_cache: dict[Path, darsia.ImagingProtocol] = {}
         self._parent_protocol_cache: dict[Path, darsia.ImagingProtocol] = {}
         self._available_timeline_cache: dict[
@@ -169,10 +214,9 @@ class ProtocolledExperiment:
                 )
         stored_start = json.loads(start_file.read_text(encoding="utf-8"))
         start = datetime.fromisoformat(stored_start["start"])
-        logger.info(
-            "Start of the experiment: %s (%s).", start, stored_start["defined_by"]
-        )
-        return cls(
+        defined_by = stored_start["defined_by"]
+        logger.info("Start of the experiment: %s (%s).", start, defined_by)
+        experiment = cls(
             data=config.data.data,
             imaging_protocol=config.protocols.imaging,
             start=start,
@@ -180,6 +224,8 @@ class ProtocolledExperiment:
             pressure_temperature_protocol=pressure_temperature,
             blacklist_protocol=config.protocols.blacklist,
         )
+        _check_stored_start(config, start, defined_by)
+        return experiment
 
     def time_since_start(self, date: datetime) -> float:
         """Hours since start of the experiment.

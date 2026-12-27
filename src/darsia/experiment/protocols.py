@@ -4,7 +4,9 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
+from datetime import time as time_of_day
+from datetime import timedelta
 from pathlib import Path
 from typing import Optional
 from warnings import warn
@@ -15,6 +17,205 @@ import pandas as pd
 import darsia
 
 logger = logging.getLogger(__name__)
+
+
+TIME_COLUMNS: dict[str, tuple[float, ...] | None] = {
+    "datetime": None,
+    "time_s": (1.0,),
+    "time_min": (60.0,),
+    "time_h": (3600.0,),
+    "time_hh:mm": (3600.0, 60.0),
+    "time_hh:mm:ss": (3600.0, 60.0, 1.0),
+    "time_dd:hh:mm:ss": (86400.0, 3600.0, 60.0, 1.0),
+}
+"""Headers of the time column of a protocol, which name the format of its values: the
+seconds of each part of a value, separated by colons; None for dates."""
+
+_UNITS = {1.0: "seconds", 60.0: "minutes", 3600.0: "hours"}
+"""Units of the formats of a single number (`TIME_COLUMNS`)."""
+
+_SHOWN_BAD_ROWS = 10
+"""Bad rows listed by name in the message of `protocol_times`."""
+
+
+def protocol_times(
+    df: pd.DataFrame, start: datetime | None, protocol: str
+) -> np.ndarray:
+    """Seconds since the start of the experiment, from the time column of a protocol.
+
+    The header of the column names the format of its values (`TIME_COLUMNS`): dates
+    (`datetime`), a number of seconds, minutes or hours (`time_s`, `time_min`,
+    `time_h`), or parts separated by colons (`time_hh:mm`, `time_hh:mm:ss`,
+    `time_dd:hh:mm:ss`; the last part may be fractional, a leading minus counts
+    before the start). Time cells of a spreadsheet (`datetime.time`, `timedelta`) are
+    durations in every relative format. Relative times count from the start of the
+    experiment; dates are converted with it. A value with fewer parts than its
+    header names is refused, not guessed: `01:30` in `time_hh:mm:ss` may lack the
+    hours or the seconds.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The protocol, with lowercase headers.
+    start : datetime, optional
+        Start of the experiment; needed for dates only.
+    protocol : str
+        Name of the protocol, for the messages.
+
+    Returns
+    -------
+    np.ndarray
+        Seconds since the start of the experiment, one per row.
+
+    Raises
+    ------
+    ValueError
+        If the protocol has no time column or more than one, or dates without a
+        start; if times are missing or do not match the format of the header, listing
+        their rows.
+    """
+    columns = [column for column in df.columns if column in TIME_COLUMNS]
+    if len(columns) != 1:
+        found = ", ".join(columns) if columns else "none"
+        raise ValueError(
+            f"The {protocol} needs exactly one time column, one of "
+            f"{', '.join(TIME_COLUMNS)}; found {found}."
+        )
+    column = columns[0]
+    weights = TIME_COLUMNS[column]
+    values = df[column]
+    if weights is None:
+        if start is None:
+            raise ValueError(
+                f"The {protocol} has dated times (column 'datetime'), which need a "
+                "dated start of the experiment."
+            )
+        dates = pd.to_datetime(values, errors="coerce")
+        seconds = (dates - pd.Timestamp(start)).dt.total_seconds().to_numpy(float)
+    else:
+        seconds = np.array([_time_in_seconds(v, weights) for v in values], dtype=float)
+    bad = np.flatnonzero(~np.isfinite(seconds))
+    if bad.size:
+        raise ValueError(_bad_times_message(values, bad, column, protocol))
+    return seconds
+
+
+def _time_in_seconds(value: object, weights: tuple[float, ...]) -> float:
+    """Seconds of one value of a relative time column (see `protocol_times`); NaN if
+    it is missing or does not have the parts of the format."""
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, time_of_day):
+        return (
+            3600.0 * value.hour
+            + 60.0 * value.minute
+            + value.second
+            + value.microsecond / 1e6
+        )
+    if pd.isna(value):
+        return np.nan
+    text = str(value).strip()
+    sign = -1.0 if text.startswith("-") else 1.0
+    parts = text.lstrip("+-").split(":")
+    if len(parts) != len(weights):
+        return np.nan
+    try:
+        return sign * sum(float(part) * weight for part, weight in zip(parts, weights))
+    except ValueError:
+        return np.nan
+
+
+def _time_text(seconds: float, weights: tuple[float, ...]) -> str:
+    """Text of a time in a relative format, the inverse of `_time_in_seconds`: parts
+    of at least two digits, the last part fractional if needed (to 9 decimals), a
+    minus before the start.
+
+    Notes
+    -----
+    Excel turns a typed time such as 1:30 into a time cell, so a protocol from Excel
+    gets its times back as text here, with exactly the parts the header names, as
+    the reader requires (`protocol_times`).
+    """
+    sign = "-" if seconds < 0 else ""
+    rest = abs(seconds)
+    parts = []
+    for weight in weights[:-1]:
+        parts.append(f"{int(rest // weight):02d}")
+        rest %= weight
+    last = f"{rest / weights[-1]:.9f}".rstrip("0").rstrip(".")
+    if parts and len(last.partition(".")[0]) < 2:
+        last = "0" + last
+    return sign + ":".join(parts + [last])
+
+
+def time_cells_as_text(df: pd.DataFrame) -> pd.DataFrame:
+    """The protocol with the time cells of a spreadsheet written as text.
+
+    A spreadsheet turns a typed time such as 1:30 into a time cell (`datetime.time`,
+    or `timedelta` for a duration), which a CSV holds as 01:30:00. In each relative
+    time column (`TIME_COLUMNS`), these cells are written in the format of the header
+    (01:30 under `time_hh:mm`), so the CSV reads back to the same times. Other cells
+    and columns are kept.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The protocol as read from the file, with the headers of the user.
+
+    Returns
+    -------
+    pd.DataFrame
+        A copy with the time cells as text.
+
+    Notes
+    -----
+    Excel turns a typed 1:30 into a time cell, which a CSV would hold as 01:30:00
+    whatever the header, so a protocol from Excel that the setup accepts would be
+    refused when the analyses load it under `time_hh:mm`.
+    """
+    df = df.copy()
+    for column in df.columns:
+        weights = TIME_COLUMNS.get(str(column).lower())
+        if weights is not None:
+            df[column] = [
+                (
+                    _time_text(_time_in_seconds(value, weights), weights)
+                    if isinstance(value, (time_of_day, timedelta))
+                    else value
+                )
+                for value in df[column]
+            ]
+    return df
+
+
+def _bad_times_message(
+    values: pd.Series, bad: np.ndarray, column: str, protocol: str
+) -> str:
+    """Message of `protocol_times` for times that are missing or out of format: the
+    rows of the file (the header is row 1) with their values, and the right form."""
+    weights = TIME_COLUMNS[column]
+    if weights is None:
+        form = "a date, e.g. 2026-01-01 13:30:00"
+    elif len(weights) == 1:
+        form = f"a number of {_UNITS[weights[0]]}, e.g. {_time_text(5400, weights)}"
+        form += " for 1 h 30 min"
+    else:
+        form = f"of the form {column.removeprefix('time_')} with all parts, e.g. "
+        form += f"{_time_text(5400, weights)} for 1 h 30 min"
+
+    def shown(index: int) -> str:
+        value = values.iloc[index]
+        return f"{index + 2} ({'empty' if pd.isna(value) else repr(str(value))})"
+
+    more = (
+        f" and {bad.size - _SHOWN_BAD_ROWS} more" if bad.size > _SHOWN_BAD_ROWS else ""
+    )
+    rows = "row" if bad.size == 1 else "rows"
+    return (
+        f"The {protocol} has times in the column {column!r} that are not {form}: "
+        f"{rows} {', '.join(shown(index) for index in bad[:_SHOWN_BAD_ROWS])}{more} "
+        "(the header is row 1)."
+    )
 
 
 @dataclass
@@ -687,10 +888,11 @@ class InjectionProtocol:
 
 
 class ThermodynamicState(ABC):
-    """Pressure and temperature conditions of an experiment, at the current date.
+    """Pressure and temperature conditions of an experiment, at the current time.
 
-    The current values are attributes; `update` sets them for a date. Fluid models
-    hold a state and are updated with the date of each analyzed image.
+    The current values are attributes; `update` sets them for a time in seconds since
+    the start of the experiment. Fluid models hold a state and are updated with the
+    time of each analyzed image.
 
     Parameters
     ----------
@@ -733,16 +935,17 @@ class ThermodynamicState(ABC):
     @property
     @abstractmethod
     def is_constant(self) -> bool:
-        """Whether the state is the same for every date."""
+        """Whether the state is the same at every time."""
 
     @abstractmethod
-    def update(self, date: datetime | None = None) -> None:
-        """Set the state for a date.
+    def update(self, time: float | None = None) -> None:
+        """Set the state for a time.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the state; not needed for a constant state.
+        time : float, optional
+            Time of the state in seconds since the start of the experiment; not needed
+            for a constant state.
         """
 
 
@@ -759,12 +962,12 @@ class ConstantThermodynamicState(ThermodynamicState):
         """Always true."""
         return True
 
-    def update(self, date: datetime | None = None) -> None:
-        """Nothing to do: the state is the same for every date.
+    def update(self, time: float | None = None) -> None:
+        """Nothing to do: the state is the same at every time.
 
         Parameters
         ----------
-        date : datetime, optional
+        time : float, optional
             Ignored.
         """
 
@@ -776,62 +979,71 @@ class ProtocolledThermodynamicState(ThermodynamicState):
     ----------
     protocol : PressureTemperatureProtocol
         Protocol of the conditions.
-    date : datetime, optional
-        Date of the initial state; not needed for a constant protocol.
+    time : float, optional
+        Time of the initial state in seconds since the start of the experiment; not
+        needed for a constant protocol.
     """
 
     def __init__(
-        self, protocol: "PressureTemperatureProtocol", date: datetime | None = None
+        self, protocol: "PressureTemperatureProtocol", time: float | None = None
     ) -> None:
         self.protocol = protocol
         """Protocol of the conditions."""
-        super().__init__(*self._state(date).key)
+        super().__init__(*self._state(time).key)
 
     @property
     def is_constant(self) -> bool:
         """Whether the protocol is constant (a single row)."""
         return self.protocol.is_constant
 
-    def update(self, date: datetime | None = None) -> None:
-        """Set the state of the protocol at a date.
+    def update(self, time: float | None = None) -> None:
+        """Set the state of the protocol at a time.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the state; not needed for a constant protocol.
+        time : float, optional
+            Time of the state in seconds since the start of the experiment; not needed
+            for a constant protocol.
 
         Raises
         ------
         ValueError
-            If the protocol is not constant and no date is given.
+            If the protocol is not constant and no time is given.
         """
         (
             self.pressure,
             self.temperature,
             self.pressure_gradient,
             self.temperature_gradient,
-        ) = self._state(date).key
+        ) = self._state(time).key
 
-    def _state(self, date: datetime | None) -> "ConstantThermodynamicState":
-        if date is None and not self.is_constant:
+    def _state(self, time: float | None) -> "ConstantThermodynamicState":
+        if time is None and not self.is_constant:
             raise ValueError(
                 "The thermodynamic state follows a pressure and temperature protocol, "
-                "but no date is given. For images: read them with a loaded experiment "
-                "(Rig.load_experiment) or give their date (Rig.read(..., date=...))."
+                "but no time is given. For images: read them with a loaded experiment "
+                "(Rig.load_experiment), which gives each image its time since the "
+                "start of the experiment."
             )
-        return self.protocol.state(date)
+        return self.protocol.state(time)
 
 
 class PressureTemperatureProtocol:
-    """Pressure/temperature protocol, queried for a :class:`ThermodynamicState`.
+    """Pressure/temperature protocol over the time of the experiment, queried for a
+    :class:`ThermodynamicState`.
 
-    A protocol of a single row is constant: it gives the same state for every date,
-    and no date is needed.
+    The protocol has the columns of the state (`_COLUMNS`) and one time column, in a
+    format named by its header (`TIME_COLUMNS`: dates, or times since the start of the
+    experiment). It is converted to seconds since the start when it is read. A
+    protocol of a single row is constant: it gives the same state at every time, and
+    no time is needed.
 
     Parameters
     ----------
     path : Path | tuple[Path, str]
         Protocol file (CSV or Excel), or (file, sheet).
+    start : datetime, optional
+        Start of the experiment; needed for a protocol with dates.
     """
 
     _COLUMNS = (
@@ -842,61 +1054,62 @@ class PressureTemperatureProtocol:
     )
     """Columns of the state, in the order of `ThermodynamicState.key`."""
 
-    def __init__(self, path: Path | tuple[Path, str]) -> None:
-        self.df = self._load_protocol(path)
-        """DataFrame containing the protocol."""
+    def __init__(
+        self, path: Path | tuple[Path, str], start: datetime | None = None
+    ) -> None:
+        self.df = self._load_protocol(path, start)
+        """The protocol: `time_s` (seconds since the start of the experiment, in
+        increasing order) and the columns of the state."""
 
     @property
     def is_constant(self) -> bool:
-        """Whether the state is the same for every date (a single row)."""
+        """Whether the state is the same at every time (a single row)."""
         return len(self.df) == 1
 
-    def state(self, date: datetime | None = None) -> ConstantThermodynamicState:
-        """Pressure, temperature and their gradients at a date.
+    def state(self, time: float | None = None) -> ConstantThermodynamicState:
+        """Pressure, temperature and their gradients at a time.
 
         Between two rows the values are interpolated linearly; before the first and
         after the last row, the values of that row hold.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the state; not needed for a constant protocol.
+        time : float, optional
+            Time in seconds since the start of the experiment; not needed for a
+            constant protocol.
 
         Returns
         -------
         ConstantThermodynamicState
-            The state at the date.
+            The state at the time.
 
         Raises
         ------
         ValueError
-            If the protocol is not constant and no date is given.
+            If the protocol is not constant and no time is given.
         """
         if self.is_constant:
             values = self.df.iloc[0]
-        elif date is None:
-            raise ValueError("The pressure/temperature protocol needs a date.")
+        elif time is None:
+            raise ValueError("The pressure/temperature protocol needs a time.")
         else:
-            values = self._interpolate(date)
+            values = self._interpolate(time)
         return ConstantThermodynamicState(*(float(values[c]) for c in self._COLUMNS))
 
-    def _interpolate(self, date: datetime) -> pd.Series:
-        """Values of the state at a date, from the two rows surrounding it."""
-        earlier = self.df[self.df["datetime"] <= date]
-        later = self.df[self.df["datetime"] >= date]
-        if earlier.empty and later.empty:
-            raise ValueError("Date is outside the range of the protocol.")
+    def _interpolate(self, time: float) -> pd.Series:
+        """Values of the state at a time, from the two rows surrounding it."""
+        earlier = self.df[self.df["time_s"] <= time]
+        later = self.df[self.df["time_s"] >= time]
         if earlier.empty:
             return later.iloc[0]
         if later.empty:
             return earlier.iloc[-1]
         before = earlier.iloc[-1]
         after = later.iloc[0]
-        if before["datetime"] == after["datetime"]:
+        if before["time_s"] == after["time_s"]:
             return before
         # Linear interpolation
-        total_seconds = (after["datetime"] - before["datetime"]).total_seconds()
-        weight = (date - before["datetime"]).total_seconds() / total_seconds
+        weight = (time - before["time_s"]) / (after["time_s"] - before["time_s"])
         return pd.Series(
             {
                 column: before[column] + weight * (after[column] - before[column])
@@ -904,12 +1117,14 @@ class PressureTemperatureProtocol:
             }
         )
 
-    def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
+    def _load_protocol(
+        self, path: Path | tuple[Path, str], start: datetime | None
+    ) -> pd.DataFrame:
         if isinstance(path, list) or isinstance(path, tuple):
-            protocol_path = path[0]
+            protocol_path = Path(path[0])
             sheet = path[1]
         else:
-            protocol_path = path
+            protocol_path = Path(path)
             sheet = None
 
         if protocol_path.suffix == ".csv":
@@ -921,38 +1136,23 @@ class PressureTemperatureProtocol:
             raise ValueError("Unsupported file format. Use CSV or Excel files.")
 
         # Make columns all lowercase
-        df.columns = [col.lower() for col in df.columns]
+        df.columns = [str(col).lower() for col in df.columns]
+        missing = [column for column in self._COLUMNS if column not in df.columns]
+        if missing:
+            raise ValueError(
+                f"The pressure/temperature protocol {protocol_path} lacks the columns "
+                f"{missing}."
+            )
+        if df.empty:
+            raise ValueError(
+                f"The pressure/temperature protocol {protocol_path} has no rows."
+            )
 
-        # Expect columns 'datetime', 'pressure_bar, 'temperature_celsius'
-        assert (
-            "datetime" in df.columns
-        ), "Column 'Datetime' not found in the protocol file."
-        assert (
-            "pressure_bar" in df.columns
-        ), "Column 'Pressure_Bar' not found in the protocol file."
-        assert (
-            "temperature_celsius" in df.columns
-        ), "Column 'Temperature_Celsius' not found in the protocol file."
-        assert (
-            "pressure_gradient_bar" in df.columns
-        ), "Column 'Pressure_Gradient_Bar' not found in the protocol file."
-        assert (
-            "temperature_gradient_celsius" in df.columns
-        ), "Column 'Temperature_Gradient_Celsius' not found in the protocol file."
-
-        # Generate a new dataframe with correct types
-        datetimes = pd.to_datetime(df["datetime"])
-        pressure_bars = df["pressure_bar"].astype(float)
-        temperature_celsius = df["temperature_celsius"].astype(float)
-        pressure_gradient_bars = df["pressure_gradient_bar"].astype(float)
-        temperature_gradient_celsius = df["temperature_gradient_celsius"].astype(float)
-
-        return pd.DataFrame(
+        times = protocol_times(df, start, "pressure/temperature protocol")
+        protocol = pd.DataFrame(
             {
-                "datetime": datetimes,
-                "pressure_bar": pressure_bars,
-                "temperature_celsius": temperature_celsius,
-                "pressure_gradient_bar": pressure_gradient_bars,
-                "temperature_gradient_celsius": temperature_gradient_celsius,
+                "time_s": times,
+                **{column: df[column].astype(float) for column in self._COLUMNS},
             }
         )
+        return protocol.sort_values("time_s", kind="stable", ignore_index=True)

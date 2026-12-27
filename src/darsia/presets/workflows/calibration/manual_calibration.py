@@ -571,14 +571,14 @@ class CalibrationState:
     def compute_maps(self) -> dict:
         """Analyze the current image at the current resolution, resized for display.
 
-        The thermodynamic state is set for the date of the current image. The analysis
+        The thermodynamic state is set for the time of the current image. The analysis
         is reused if the image was just analyzed with the same parameters, and the
         display maps are coarsened when they are first shown.
 
         """
         analysis = self.level.analysis
         image_idx = self.image_idx
-        analysis.update_state(self.images[image_idx].date)
+        analysis.update_state(self.images[image_idx].time)
         key = (self.level.factor, image_idx, self._parameter_key())
         if self._analyzed is None or self._analyzed["key"] != key:
             pH = analysis.call_pH_analysis(self.color_interpretation_of(image_idx))
@@ -772,7 +772,7 @@ class CalibrationState:
             color_interpretation = self.color_interpretation_of(idx)
 
             # Update thermodynamic state
-            analysis.update_state(img.date)
+            analysis.update_state(img.time)
 
             # Signal analysis
             pH = analysis.call_pH_analysis(color_interpretation)

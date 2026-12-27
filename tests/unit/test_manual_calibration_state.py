@@ -91,7 +91,7 @@ def _fake_analysis(shape, functions, flash, has_gas, calls, states, reducible):
         fluid_model=SimpleNamespace(density_gas=2.0, aqueous_capacity=1.5),
         expert_knowledge_adapter=None,
         contour_smoother=None,
-        update_state=lambda date: states.append(date),
+        update_state=lambda time: states.append(time),
         supports_reduction=reducible,
         reduced=reduced,
     )
@@ -105,7 +105,8 @@ def _make_state(
     images=None,
     stored=False,
 ):
-    """State for two labels (left: 1, right: 2) and images of uniform brightness."""
+    """State for two labels (left: 1, right: 2) and images of uniform brightness, 10
+    minutes apart."""
     functions = {
         1: FakeSignalFunction([0.0, 0.5, 1.0]),
         2: FakeSignalFunction([0.0, 1.0, 2.0]),
@@ -116,7 +117,7 @@ def _make_state(
     )
     if images is None:
         images = [
-            darsia.Image(np.full((*SHAPE, 3), 0.25 * (i + 1)), **META)
+            darsia.Image(np.full((*SHAPE, 3), 0.25 * (i + 1)), time=600.0 * i, **META)
             for i in range(num_images)
         ]
     experiment = SimpleNamespace()
@@ -203,7 +204,7 @@ def test_compute_maps_of_current_image():
     state.next_image()  # brightness 0.5
     maps = state.compute_maps()
     assert maps is state.maps and maps["image_idx"] == 1
-    assert len(states) == 1  # thermodynamic state set for the image
+    assert states == [600.0]  # thermodynamic state set for the time of the image
     # Signal: brightness times the last value of the label (1 and 2)
     signal = maps["signals"]["pH"].img
     assert np.isclose(signal[:, :100], 0.5).all()
@@ -337,6 +338,8 @@ def test_starts_at_the_requested_resolution_level():
     assert state.resolution_level == 2
     assert state.labels.img.shape == (4, 6)
     assert list(state._levels) == [2]  # full resolution is not prepared
+    # The reduced images keep the time of the images (for the thermodynamic state)
+    assert [image.time for image in state.level.images] == [0.0, 600.0, 1200.0]
     maps = state.compute_maps()
     assert analysis.calls == [(4, 6)]
     # The display keeps its size and the values are those of full resolution

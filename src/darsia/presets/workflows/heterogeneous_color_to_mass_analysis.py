@@ -1,7 +1,6 @@
 # TODO review noqa F824 usage
 
 import logging
-from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -594,28 +593,29 @@ class HeterogeneousColorToMassAnalysis:
         )
         return mass_analysis_result
 
-    def update_state(self, date: datetime | None) -> None:
-        """Set the thermodynamic state of the fluid model at a date.
+    def update_state(self, time: float | None) -> None:
+        """Set the thermodynamic state of the fluid model at a time.
 
         Densities and solubility depend on the state, which may change during the
         experiment (weather, room temperature); see `FluidMassAnalysis.update`.
 
         Parameters
         ----------
-        date : datetime, optional
-            Date of the image; not needed for a constant state.
+        time : float, optional
+            Time of the image in seconds since the start of the experiment; not needed
+            for a constant state.
 
         Raises
         ------
         ValueError
-            If the state follows a protocol that is not constant, and there is no date.
+            If the state follows a protocol that is not constant, and there is no time.
         """
-        self.fluid_model.update(date)
+        self.fluid_model.update(time)
 
     @darsia.timing_decorator
     def __call__(self, image: darsia.Image) -> SimpleMassAnalysisResults:
-        """Run the analysis on a single image, at the state of its date."""
-        self.update_state(image.date)
+        """Run the analysis on a single image, at the state of its time."""
+        self.update_state(image.time)
         color_interpretation = self.call_color_interpretation(image)
         pH = self.call_pH_analysis(color_interpretation)
         mass_analysis_result = self.call_flash_and_mass_analysis(pH)

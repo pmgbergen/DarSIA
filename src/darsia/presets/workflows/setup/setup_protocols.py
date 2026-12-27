@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -14,6 +13,7 @@ import pandas as pd
 from natsort import natsorted, ns
 
 import darsia
+from darsia.experiment.protocols import time_cells_as_text
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.protocols import _parse_experiment_start_date
 from darsia.presets.workflows.config.sections import (
@@ -45,18 +45,18 @@ def _extract_exif_datetime(path: Path) -> datetime | None:
     return date
 
 
-def _protocol_path(
-    protocol: Path | tuple[Path, str] | None,
-    key: str,
-) -> Path | None:
-    """Resolve protocol path from config entry."""
+def _protocol_path(protocol: Path | tuple[Path, str] | None) -> Path | None:
+    """The file of a protocol entry of the config, a path or (file, sheet); None
+    without an entry.
+
+    Notes
+    -----
+    Only the file is needed here (to check it exists, or is a CSV); the protocols
+    are read with their sheet.
+    """
     if protocol is None:
         return None
     if isinstance(protocol, tuple):
-        logger.warning(
-            "Protocol '%s' is configured with sheet tuple; only the file path is used.",
-            key,
-        )
         return Path(protocol[0])
     return Path(protocol)
 
@@ -68,8 +68,7 @@ def _imaging_protocol_paths(
     if protocol is None:
         return {}
     protocol_map = {
-        Path(folder): _protocol_path(value, "imaging")
-        for folder, value in protocol.items()
+        Path(folder): _protocol_path(value) for folder, value in protocol.items()
     }
     missing = [folder for folder in folders if folder not in protocol_map]
     extra = [folder for folder in protocol_map if folder not in folders]
@@ -257,6 +256,24 @@ def _write_csv(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index=False)
 
 
+def _store_user_table(source: Path | tuple[Path, str], path: Path) -> None:
+    """Store a protocol of the user, a CSV or (file, sheet) of a spreadsheet, as CSV
+    as given: a CSV with its text, a sheet with its time cells written in the format
+    of their header (`time_cells_as_text`).
+
+    Notes
+    -----
+    The analyses read one CSV in the format of the user, so a protocol from Excel is
+    converted, with the times typed in Excel written as typed, and a CSV is kept as
+    written, read as text.
+    """
+    if isinstance(source, tuple):
+        df = pd.read_excel(source[0], sheet_name=source[1])
+    else:
+        df = pd.read_csv(source, dtype=str, keep_default_na=False)
+    _write_csv(time_cells_as_text(df), path)
+
+
 # Volumetric rate units. DarSIA's read side keeps the volume rate; a paired
 # "density kg/m3" column is optional and only needed for a mass (see
 # InjectionProtocol._load_protocol in experiment/protocols.py).
@@ -336,7 +353,7 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
         )
     injection = config.protocols.injection_protocol()
     assert injection is not None
-    path = _protocol_path(injection, "injection")
+    path = _protocol_path(injection)
     if not path.exists():
         raise ValueError(
             "The start of the experiment is the earliest injection start, but the "
@@ -361,7 +378,7 @@ def _imaging_protocols(config: FluidFlowerConfig) -> list[darsia.ImagingProtocol
         If an imaging protocol does not exist yet.
     """
     values = list((config.protocols.imaging or {}).values())
-    files = [_protocol_path(value, "imaging") for value in values]
+    files = [_protocol_path(value) for value in values]
     missing = [str(file) for file in files if file is not None and not file.exists()]
     if missing:
         raise FileNotFoundError(
@@ -393,14 +410,26 @@ def _date_in_imaging_protocols(
     )
 
 
-def _experiment_start(config: FluidFlowerConfig) -> tuple[datetime, str]:
+def experiment_start_by_rule(config: FluidFlowerConfig) -> tuple[datetime, str]:
     """Start of the experiment by the rule [protocols].experiment_start, and the rule.
 
     The rules are: the earliest start of the injection protocol ("injection start");
     the earliest date in the imaging protocols ("first image"); the date of the
     baseline or of [protocols].experiment_start_image in the imaging protocols
     ("baseline", "image"); [protocols].experiment_start_date ("date"). Dates of
-    images come from the imaging protocols, which the protocol setup writes.
+    images come from the imaging protocols, which the protocol setup writes. The
+    setup of the start stores it (`setup_experiment_start`); the experiment checks
+    the stored start against it when it loads.
+
+    Parameters
+    ----------
+    config : FluidFlowerConfig
+        The config, with [data] and [protocols].
+
+    Returns
+    -------
+    tuple[datetime, str]
+        The start of the experiment and the rule that defines it.
 
     Raises
     ------
@@ -457,9 +486,9 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
 
     In mode 'constant' it is a single row of the values in [protocols], from the
     start of the experiment to the last image in the imaging protocols; in mode
-    'Load from CSV' a copy of the user's file, after it is checked; in mode 'none' no
-    protocol, and a stored one is removed. Always rewritten: the stored protocol is a
-    product of the setup, not input.
+    'Load from CSV' the user's table as given (`_store_user_table`), after it is
+    checked; in mode 'none' no protocol, and a stored one is removed. Always
+    rewritten: the stored protocol is a product of the setup, not input.
 
     Raises
     ------
@@ -497,7 +526,7 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
         )
     else:
         injection = protocols.injection_protocol()
-        user_file = _protocol_path(injection, "injection")
+        user_file = _protocol_path(injection)
         assert injection is not None and user_file is not None
         if not user_file.exists():
             raise ValueError(
@@ -506,8 +535,7 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
             )
         # Checked, then kept in the format of the user
         darsia.InjectionProtocol(injection)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(user_file, path)
+        _store_user_table(injection, path)
     logger.info("Saved injection protocol to %s", path)
 
 
@@ -549,7 +577,7 @@ def setup_experiment_start(path: Path | list[Path]) -> datetime:
     assert config.data is not None
     assert config.protocols is not None
 
-    start, defined_by = _experiment_start(config)
+    start, defined_by = experiment_start_by_rule(config)
     _store_injection_protocol(config, start)
     _store_experiment_start(config, start, defined_by)
     return start
@@ -560,24 +588,27 @@ def _store_pressure_temperature_protocol(
 ) -> None:
     """Store the pressure-temperature protocol the analyses use (`protocol_csv`).
 
-    In mode 'constant' it is a single row of the values in [protocols], dated at the
-    start of the experiment; in mode 'Load from CSV' the checked content of the
-    user's file. Always rewritten: the stored protocol is a product of the setup, not
-    input.
+    In mode 'constant' it is a single row of the values in [protocols], at time zero;
+    in mode 'Load from CSV' the user's table as given (`_store_user_table`), after it
+    is checked. The experiment converts its times when it loads, so a dated protocol
+    follows a start stored again. Always rewritten: the stored protocol is a product
+    of the setup, not input.
 
     Raises
     ------
     ValueError
-        If the mode is unknown.
+        If the mode is unknown, or the user's table is not a pressure-temperature
+        protocol.
     """
     assert config.data is not None
     assert config.protocols is not None
     protocols = config.protocols
+    path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
     mode = protocols.pressure_temperature_mode
     if mode == "constant":
         df = pd.DataFrame(
             {
-                "datetime": [start],
+                "time_s": [0.0],
                 "pressure_bar": [protocols.pressure_bar],
                 "temperature_celsius": [protocols.temperature_celsius],
                 "pressure_gradient_bar": [protocols.pressure_gradient_bar],
@@ -586,13 +617,15 @@ def _store_pressure_temperature_protocol(
                 ],
             }
         )
+        _write_csv(df, path)
     elif mode == "Load from CSV":
-        assert protocols.pressure_temperature is not None
-        df = darsia.PressureTemperatureProtocol(protocols.pressure_temperature).df
+        source = protocols.pressure_temperature
+        assert source is not None
+        # Checked, then kept in the format of the user
+        darsia.PressureTemperatureProtocol(source, start)
+        _store_user_table(source, path)
     else:
         raise ValueError(f"Unknown pressure-temperature mode: {mode!r}.")
-    path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
-    _write_csv(df, path)
     logger.info("Saved pressure-temperature protocol to %s", path)
 
 
@@ -636,7 +669,7 @@ def setup_imaging_protocol(
     imaging_targets = _imaging_protocol_paths(
         config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocols.injection_protocol(), "injection")
+    injection_path = _protocol_path(config.protocols.injection_protocol())
 
     for imaging_path in imaging_targets.values():
         _assert_csv(imaging_path, "imaging")

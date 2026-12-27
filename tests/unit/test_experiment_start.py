@@ -5,6 +5,7 @@ experiment."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -178,9 +179,42 @@ def test_injection_from_csv_is_stored(tmp_path: Path) -> None:
     path = _config(tmp_path, _injection(tmp_path, [INJECTION_START]))
     setup_imaging_protocol(path)
     user_file = tmp_path / "injection.csv"
-    assert protocol_csv(tmp_path / "results", INJECTION).read_bytes() == (
-        user_file.read_bytes()
+    assert protocol_csv(tmp_path / "results", INJECTION).read_text() == (
+        user_file.read_text()
     )
+    user_file.unlink()
+    assert _experiment(path).injection_protocol.start == INJECTION_START
+
+
+def test_injection_from_an_excel_sheet_is_stored_as_csv(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Storing the start stores the sheet (the protocol setup generates CSV only),
+    with no warning that the sheet is not used."""
+    path = _config(tmp_path, "")
+    setup_imaging_protocol(path)
+    _injection(tmp_path, [INJECTION_START])
+    user_file = tmp_path / "injection.xlsx"
+    pd.read_csv(tmp_path / "injection.csv", parse_dates=["start", "end"]).to_excel(
+        user_file, sheet_name="injection", index=False
+    )
+    keys = (
+        'injection_mode = "Load from CSV"\n'
+        f'injection = ["{user_file.as_posix()}", "injection"]\n'
+    )
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "[protocols]\n", "[protocols]\n" + keys
+        ),
+        encoding="utf-8",
+    )
+    with caplog.at_level(logging.WARNING):
+        setup_experiment_start(path)
+
+    assert caplog.records == []
+    assert pd.to_datetime(_stored_injection(tmp_path)["start"]).tolist() == [
+        INJECTION_START
+    ]
     user_file.unlink()
     assert _experiment(path).injection_protocol.start == INJECTION_START
 
@@ -235,6 +269,102 @@ def test_experiment_uses_the_stored_start(tmp_path: Path) -> None:
         json.dumps({"start": stored.isoformat(), "defined_by": "injection start"})
     )
     assert _experiment(path).experiment_start == stored
+
+
+def _add_keys(path: Path, keys: str) -> None:
+    """Add keys to [protocols] of the config."""
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "[protocols]\n", "[protocols]\n" + keys + "\n"
+        ),
+        encoding="utf-8",
+    )
+
+
+def _start_warnings(caplog: pytest.LogCaptureFixture, path: Path) -> list[str]:
+    """Warnings of the experiment while it loads."""
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="darsia.experiment.experiment"):
+        _experiment(path)
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "darsia.experiment.experiment"
+    ]
+
+
+def test_stored_start_that_follows_the_config_gives_no_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = _config(tmp_path, "")
+    setup_imaging_protocol(path)
+    assert _start_warnings(caplog, path) == []
+
+
+LATER = FIRST_IMAGE + timedelta(hours=1)
+"""Another start of the experiment."""
+
+
+@pytest.mark.parametrize(
+    "keys, by_config",
+    [
+        # Another rule with the same start
+        ('experiment_start = "first image"', f"{FIRST_IMAGE} (first image)"),
+        (
+            f'experiment_start = "date"\nexperiment_start_date = "{LATER}"',
+            f"{LATER} (date)",
+        ),
+    ],
+)
+def test_changed_rule_or_input_warns_at_load(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, keys: str, by_config: str
+) -> None:
+    """The warning names both starts and the fix; the stored start stays in use."""
+    path = _config(tmp_path, "")
+    setup_imaging_protocol(path)
+    _add_keys(path, keys)
+
+    (warning,) = _start_warnings(caplog, path)
+    assert f"stored start of the experiment, {FIRST_IMAGE} (baseline), differs" in (
+        warning
+    )
+    assert f"by the config, {by_config}" in warning
+    assert "--experiment-start" in warning
+    assert _experiment(path).experiment_start == FIRST_IMAGE
+
+
+def test_results_folder_of_another_baseline_warns_at_load(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """As for a results folder copied from another experiment."""
+    path = _config(tmp_path, "")
+    setup_imaging_protocol(path)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("img_0001.JPG", "img_0002.JPG"),
+        encoding="utf-8",
+    )
+    (warning,) = _start_warnings(caplog, path)
+    assert f"by the config, {FIRST_IMAGE + timedelta(minutes=1)} (baseline)" in (
+        warning
+    )
+
+
+def test_start_that_cannot_be_checked_warns_at_load(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without the user's injection file, the stored copy still loads."""
+    path = _config(
+        tmp_path,
+        'experiment_start = "injection start"\n'
+        + _injection(tmp_path, [INJECTION_START]),
+    )
+    setup_imaging_protocol(path)
+    (tmp_path / "injection.csv").unlink()
+
+    (warning,) = _start_warnings(caplog, path)
+    assert "could not be checked against the config" in warning
+    assert "does not exist" in warning
+    assert _experiment(path).experiment_start == INJECTION_START
 
 
 def test_start_is_the_first_image_of_all_folders(tmp_path: Path) -> None:

@@ -203,8 +203,9 @@ def make_synthetic_experiment(
         "co2" (gas cap and aqueous halo, mass rate) or "tracer" (yellow dye over the
         plume region, no gas, volume rate).
     pressure_temperature : str
-        "constant" (1.013 bar, 20 C in the config) or "changing" (a protocol file from
-        1.0 bar, 20 C at the start to 1.2 bar, 30 C at the last image).
+        "constant" (1.013 bar, 20 C in the config), "changing" (a dated protocol file
+        from 1.0 bar, 20 C at the start to 1.2 bar, 30 C at the last image) or
+        "changing relative" (the same, in time since the start, `time_hh:mm:ss`).
     injection : bool
         Whether the experiment has an injection protocol, and time zero is its
         start; without one, the config keeps the defaults (no injection, time
@@ -335,13 +336,20 @@ def make_synthetic_experiment(
         )
     else:
         injection_config = ""
-    if pressure_temperature == "changing":
+    if pressure_temperature in ("changing", "changing relative"):
+        if pressure_temperature == "changing":
+            header, first = "datetime", START.strftime(stamp)
+            last = end.strftime(stamp)
+        else:
+            seconds = int((end - START).total_seconds())
+            header, first = "time_hh:mm:ss", "00:00:00"
+            last = f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
         protocol = meta / "pressure_temperature.csv"
         protocol.write_text(
-            "datetime,pressure_bar,temperature_celsius,pressure_gradient_bar,"
+            f"{header},pressure_bar,temperature_celsius,pressure_gradient_bar,"
             "temperature_gradient_celsius\n"
-            f"{START.strftime(stamp)},1.0,20.0,0.0,0.0\n"
-            f"{end.strftime(stamp)},1.2,30.0,0.0,0.0\n"
+            f"{first},1.0,20.0,0.0,0.0\n"
+            f"{last},1.2,30.0,0.0,0.0\n"
         )
         pressure_temperature_config = (
             'pressure_temperature_mode = "Load from CSV"\n'

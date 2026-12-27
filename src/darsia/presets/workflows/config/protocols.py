@@ -551,7 +551,11 @@ class PressureTemperatureProtocolConfig:
                 "Path to the pressure-temperature protocol file, or [file, sheet] "
                 "(mode 'Load from CSV' only). Used for all fluids: densities (and CO2 "
                 "solubility) depend on pressure and temperature, including their "
-                "gradients."
+                "gradients. Columns pressure_bar, temperature_celsius, "
+                "pressure_gradient_bar, temperature_gradient_celsius, and one time "
+                "column whose header names its format: datetime (dates), or the time "
+                "since the start of the experiment as time_s, time_min, time_h, "
+                "time_hh:mm, time_hh:mm:ss or time_dd:hh:mm:ss."
             ),
             "depends_on": {
                 "field": "pressure_temperature_mode",
