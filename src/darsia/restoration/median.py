@@ -1,7 +1,6 @@
 """Median over representative elementary volumes, of the pixels a boolean weight selects."""
 
 import warnings
-from typing import Optional, Union
 
 import numpy as np
 import skimage
@@ -30,17 +29,17 @@ class Median(WindowRestoration):
     The median is taken on integer levels: the range of each channel is mapped to
     `LEVELS` (4096, 12 bit), so values are resolved to ``(max - min) / 4095``. Compiled
     kernels (:mod:`darsia.restoration.window_kernels`) slide a histogram along each row;
-    their time grows with the window. The grown windows are counted at their pixels
-    only. Without numba, :func:`skimage.filters.rank.median` gives the same median,
-    slower.
+    their time grows with the window. A grown window slides only along the rows of the
+    pixels it serves and writes only them. Without numba,
+    :func:`skimage.filters.rank.median` gives the same median, slower.
 
     """
 
     def __init__(
         self,
         rev: REV,
-        weight: Optional[Union[darsia.Image, np.ndarray]] = None,
-        mask: Optional[Union[darsia.Image, np.ndarray]] = None,
+        weight: darsia.Image | np.ndarray | None = None,
+        mask: darsia.Image | np.ndarray | None = None,
         max_doublings: int = 4,
     ) -> None:
         """Set up the median.
@@ -107,10 +106,15 @@ class Median(WindowRestoration):
         """Median of the levels, with the grown windows where they serve."""
         medians = window_kernels.masked_median(levels, self.weight, self.size)
         if medians is not None:
-            for size, indices in self.growth:
-                medians[indices] = window_kernels.masked_median_at(
-                    levels, self.weight, size, indices
-                )
+            # The grown windows, written at their pixels only; no buffer if none grows.
+            if self.growth:
+                where = np.zeros(levels.shape, dtype=bool)
+                for size, indices in self.growth:
+                    where[indices] = True
+                    window_kernels.masked_median(
+                        levels, self.weight, size, out=medians, where=where
+                    )
+                    where[indices] = False
             return medians
         # Without numba: skimage; the grown windows on the bounding box of their pixels.
         medians = self._rank_median(levels, self.weight, self.size)
@@ -126,7 +130,7 @@ class Median(WindowRestoration):
 
     @staticmethod
     def _rank_median(
-        levels: np.ndarray, weight: Optional[np.ndarray], size: int
+        levels: np.ndarray, weight: np.ndarray | None, size: int
     ) -> np.ndarray:
         """Median of the levels over square windows, of the pixels the weight selects."""
         with warnings.catch_warnings():
