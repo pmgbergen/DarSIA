@@ -216,7 +216,8 @@ def _volume_average(
         # Read only by the average, so the stored image porosity is not copied.
         weight = _required(image_porosity).map_on(grid)
     elif options.weight == "boolean_porosity":
-        weight = _required(image_porosity).boolean_on(grid).astype(float)
+        # Boolean: no float copy of the frame (the kernels take it as 0 and 1).
+        weight = _required(image_porosity).boolean_on(grid).img.astype(bool)
     else:
         weight = darsia.ones_like(grid, mode="voxels", dtype=float)
     return darsia.VolumeAveraging(
