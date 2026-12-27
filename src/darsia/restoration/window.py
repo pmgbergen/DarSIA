@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import abc
 import logging
-from typing import Optional, Union
 
 import numpy as np
 import scipy.ndimage
@@ -37,8 +36,8 @@ class WindowRestoration(Restoration):
     def __init__(
         self,
         rev: darsia.REV,
-        weight: Optional[Union[darsia.Image, np.ndarray]] = None,
-        mask: Optional[Union[darsia.Image, np.ndarray]] = None,
+        weight: darsia.Image | np.ndarray | None = None,
+        mask: darsia.Image | np.ndarray | None = None,
         max_doublings: int = 4,
     ) -> None:
         """Set up the window and its growth.
@@ -111,7 +110,7 @@ class WindowRestoration(Restoration):
                 f"shape {weight.shape}."
             )
 
-    def _empty(self, size: int, where: Optional[np.ndarray] = None) -> np.ndarray:
+    def _empty(self, size: int, where: np.ndarray | None = None) -> np.ndarray:
         """Pixels whose window of `size` pixels holds no weight (among `where`)."""
         empty = window_kernels.window_empty(self.weight, size, where)
         if empty is None:
