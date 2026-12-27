@@ -68,8 +68,8 @@ def test_analysis_mass_writes_default_artifacts_only(
     image_path = tmp_path / "img001.png"
 
     class _FakeInjectionProtocol:
-        def injected_mass(self, *, date: datetime | None, roi: Any = None) -> float:
-            _ = (date, roi)
+        def injected_mass(self, *, time: float | None, roi: Any = None) -> float:
+            _ = (time, roi)
             return injected_mass
 
     class _FakeFluidFlower:
@@ -177,8 +177,8 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
     ]
 
     class _FakeInjectionProtocol:
-        def injected_mass(self, *, date: datetime | None, roi: Any = None) -> float:
-            _ = (date, roi)
+        def injected_mass(self, *, time: float | None, roi: Any = None) -> float:
+            _ = (time, roi)
             return injected_mass
 
     class _FakeFluidFlower:
@@ -283,8 +283,8 @@ def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
     )
 
     class _FakeInjectionProtocol:
-        def injected_mass(self, *, date: datetime | None, roi: Any = None) -> float:
-            _ = (date, roi)
+        def injected_mass(self, *, time: float | None, roi: Any = None) -> float:
+            _ = (time, roi)
             return injected_mass
 
     class _FakeFluidFlower:
@@ -382,8 +382,8 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
     ]
 
     class _FakeInjectionProtocol:
-        def injected_mass(self, *, date: datetime | None, roi: Any = None) -> float:
-            _ = (date, roi)
+        def injected_mass(self, *, time: float | None, roi: Any = None) -> float:
+            _ = (time, roi)
             return injected_mass
 
     class _FakeFluidFlower:

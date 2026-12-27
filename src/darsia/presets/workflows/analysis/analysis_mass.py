@@ -332,7 +332,7 @@ def analysis_mass_from_context(
             geometry=fluidflower.geometry,
             injection_protocol=experiment.injection_protocol,
             fluid_model=fluid_model,
-            date=img.date,
+            time=img.time,
             expert_knowledge_adapter=ctx.expert_knowledge_adapter,
         )
         mass = products["mass_total"]
@@ -404,14 +404,14 @@ def analysis_mass_from_context(
             if has_injection:
                 if volume_basis:
                     exact_volume_roi = experiment.injection_protocol.injected_volume(
-                        date=img.date, roi=roi
+                        time=img.time, roi=roi
                     )
                     row_data[f"{key}_exact_volume_m3"] = exact_volume_roi
                     row_data[f"{key}_exact_mass"] = exact_volume_roi * fluid_model.scale
                 else:
                     row_data[f"{key}_exact_mass"] = (
                         experiment.injection_protocol.injected_mass(
-                            date=img.date, roi=roi
+                            time=img.time, roi=roi
                         )
                     )
             if volume_basis:

@@ -140,7 +140,7 @@ def analysis_segmentation_from_context(
                     "geometry": fluidflower.geometry,
                     "injection_protocol": experiment.injection_protocol,
                     "fluid_model": fluid_model,
-                    "date": img.date,
+                    "time": img.time,
                 }
             scalar_products, _ = analysis_scalar_products(
                 mass_analysis_result=mass_analysis_result,

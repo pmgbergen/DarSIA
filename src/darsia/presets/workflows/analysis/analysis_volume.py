@@ -221,7 +221,7 @@ def analysis_volume_from_context(
             # Store
             if has_exact_volume:
                 row_data[f"{key}_exact_volume{unit}"] = (
-                    injection_protocol.injected_volume(date=img.date, roi=roi)
+                    injection_protocol.injected_volume(time=img.time, roi=roi)
                 )
             row_data[f"{key}_detected_volume{unit}"] = volume_roi
             if has_gas:

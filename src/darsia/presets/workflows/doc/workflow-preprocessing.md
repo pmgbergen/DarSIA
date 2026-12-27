@@ -22,10 +22,12 @@ Runs ahead of, and independently from, the main [Setup workflow](./workflow-setu
   (default: the date of the baseline image), with the rule (`defined_by`); always
   rewritten, and read by the analyses
 - Store the injection protocol the analyses use in
-  `<results>/setup/protocols/injection.csv`: a single row from the start of the
-  experiment to the last image (`injection_mode = "constant"`), or the user's table
-  as given (`"Load from CSV"`, input only; a sheet as CSV); none with `"none"`;
-  always rewritten, also by `--experiment-start`
+  `<results>/setup/protocols/injection.csv`: a single row in time since the start,
+  from time zero to the last image (`injection_mode = "constant"`), or the user's
+  table as given (`"Load from CSV"`, input only; a sheet as CSV, with its time cells
+  in the format of their header); its start and end, dated or since the start of the
+  experiment as their headers name, are converted when the analyses load it; none
+  with `"none"`; always rewritten, also by `--experiment-start`
 - Store the pressure/temperature protocol the analyses use in
   `<results>/setup/protocols/pressure_temperature.csv`: a single row at time zero
   from the constant values in `[protocols]`, or the user's table as given (input

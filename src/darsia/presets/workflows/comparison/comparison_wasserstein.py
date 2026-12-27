@@ -297,10 +297,10 @@ def _compute_wasserstein_distances(
         # Obtain expected mass from injection profile at given time; a single-phase
         # fluid is injected by volume, its mass is the volume times the fluid density
         if single_phase:
-            avg_volume = injection_protocol.injected_volume(time=time)
+            avg_volume = injection_protocol.injected_volume(time=3600 * time)
             exact_mass = avg_volume * fluid_model.scale
         else:
-            exact_mass = injection_protocol.injected_mass(time=time)
+            exact_mass = injection_protocol.injected_mass(time=3600 * time)
             avg_volume = exact_mass / avg_solubility
 
         # Determine refernce distance based on plume expansion
@@ -371,13 +371,13 @@ def _compute_wasserstein_distances(
                     if single_phase:
                         roi_exact_mass = (
                             injection_protocol.injected_volume(
-                                time=time, roi=roi_config.roi
+                                time=3600 * time, roi=roi_config.roi
                             )
                             * fluid_model.scale
                         )
                     else:
                         roi_exact_mass = injection_protocol.injected_mass(
-                            time=time, roi=roi_config.roi
+                            time=3600 * time, roi=roi_config.roi
                         )
 
                     # Check if result already exists

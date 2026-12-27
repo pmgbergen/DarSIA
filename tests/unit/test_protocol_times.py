@@ -12,7 +12,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from darsia.experiment.protocols import protocol_times, time_cells_as_text
+from darsia.experiment.protocols import (
+    TIME_COLUMNS,
+    protocol_dates,
+    protocol_times,
+    time_cells_as_text,
+    time_columns,
+)
 
 START = datetime(2026, 1, 1, 12, 0, 0)
 """Start of the experiment."""
@@ -172,3 +178,69 @@ def test_dates_need_a_start() -> None:
 def test_the_message_names_the_protocol() -> None:
     with pytest.raises(ValueError, match="The pressure/temperature protocol needs"):
         protocol_times(_table("x\n1\n"), START, "pressure/temperature protocol")
+
+
+def test_headers_of_a_time_column() -> None:
+    """Dates under one header, times since the start under `<name>_<format>`."""
+    formats = ["s", "min", "h", "hh:mm", "hh:mm:ss", "dd:hh:mm:ss"]
+    assert list(TIME_COLUMNS) == ["datetime"] + [f"time_{f}" for f in formats]
+    assert list(time_columns("start", dated="start")) == ["start"] + [
+        f"start_{f}" for f in formats
+    ]
+
+
+@pytest.mark.parametrize("name", ["start", "end"])
+def test_the_start_and_end_of_an_injection_name_their_format(name: str) -> None:
+    columns = time_columns(name, dated=name)
+    later = (START + timedelta(hours=1.5)).isoformat()
+    dated = _table(f"{name},rate_g/min\n{later},1.0\n")
+    relative = _table(f"{name}_hh:mm,rate_g/min\n01:30,1.0\n")
+    assert protocol_times(dated, START, "protocol", columns).tolist() == [5400.0]
+    assert protocol_times(relative, None, "protocol", columns).tolist() == [5400.0]
+
+
+def test_the_message_names_the_column_of_an_injection() -> None:
+    columns = time_columns("end", dated="end")
+    with pytest.raises(ValueError, match="one of end, end_s, .*; found none"):
+        protocol_times(_table("start,rate_g/min\n0,1.0\n"), START, "protocol", columns)
+    with pytest.raises(
+        ValueError, match="column 'end_hh:mm:ss' that are not of the form hh:mm:ss"
+    ):
+        protocol_times(_table("end_hh:mm:ss\n01:30\n"), START, "protocol", columns)
+
+
+def test_time_cells_of_an_injection_are_written_as_typed() -> None:
+    sheet = pd.DataFrame(
+        {
+            "start_hh:mm": [time_of_day(1, 30)],
+            "end_hh:mm": [timedelta(hours=2)],
+            "rate_g/min": [1.0],
+        }
+    )
+    stored = time_cells_as_text(sheet)
+    assert stored["start_hh:mm"].tolist() == ["01:30"]
+    assert stored["end_hh:mm"].tolist() == ["02:00"]
+
+
+def test_dates_of_a_time_column() -> None:
+    later = START + timedelta(hours=1.5)
+    df = _table(
+        f"datetime,pressure_bar\n{START.isoformat()},1.0\n{later.isoformat()},1.2\n"
+    )
+    assert protocol_dates(df, "protocol").tolist() == [START, later]
+
+
+def test_unreadable_dates_are_listed() -> None:
+    df = _table(f"datetime,pressure_bar\n{START.isoformat()},1.0\nsoon,1.2\n")
+    with pytest.raises(ValueError, match=r"not a date, e\.g\..*row 3 \('soon'\)"):
+        protocol_dates(df, "protocol")
+
+
+def test_times_since_the_start_cannot_define_it() -> None:
+    columns = time_columns("start", dated="start")
+    with pytest.raises(
+        ValueError,
+        match=r"column 'start_h'\), which cannot define the start: give dates "
+        r"\(column 'start'\)",
+    ):
+        protocol_dates(_table("start_h,rate_g/min\n1.5,1.0\n"), "protocol", columns)

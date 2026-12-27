@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -76,18 +75,14 @@ def test_setup_imaging_protocol_generates_the_csv_templates(tmp_path: Path) -> N
         "id",
         "location_x",
         "location_y",
-        "start",
-        "end",
+        "start_s",
+        "end_s",
         "rate_kg/s",
     }
     assert injection_df["rate_kg/s"].iloc[0] == 0.0
-    # From time zero (the baseline, the default) to the last image
-    assert pd.to_datetime(injection_df["start"]).tolist() == [
-        datetime.fromtimestamp(now)
-    ]
-    assert pd.to_datetime(injection_df["end"]).tolist() == [
-        datetime.fromtimestamp(now + 60)
-    ]
+    # From time zero (the baseline, the default) to the last image, in seconds
+    assert injection_df["start_s"].tolist() == [0.0]
+    assert injection_df["end_s"].tolist() == [60.0]
 
 
 def test_setup_imaging_protocol_requires_force_for_existing_files(

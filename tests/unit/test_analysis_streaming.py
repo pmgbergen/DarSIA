@@ -245,7 +245,7 @@ def test_thresholding_writes_separated_formats_and_streams_layer_keys(
             options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
         ),
         experiment=SimpleNamespace(
-            injection_protocol=SimpleNamespace(injected_mass=lambda date=None, **_: 1.0)
+            injection_protocol=SimpleNamespace(injected_mass=lambda time=None, **_: 1.0)
         ),
         fluidflower=_FakeFluidFlower(),
         image_paths=[image_path],
@@ -351,7 +351,7 @@ def test_thresholding_supports_rescaled_layer_modes(
             options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
         ),
         experiment=SimpleNamespace(
-            injection_protocol=SimpleNamespace(injected_mass=lambda date=None, **_: 1.0)
+            injection_protocol=SimpleNamespace(injected_mass=lambda time=None, **_: 1.0)
         ),
         fluidflower=_FakeFluidFlower(),
         image_paths=[image_path],
@@ -425,7 +425,7 @@ def test_thresholding_applies_expert_knowledge_constraints(
             options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
         ),
         experiment=SimpleNamespace(
-            injection_protocol=SimpleNamespace(injected_mass=lambda date=None, **_: 1.0)
+            injection_protocol=SimpleNamespace(injected_mass=lambda time=None, **_: 1.0)
         ),
         fluidflower=_FakeFluidFlower(),
         image_paths=[image_path],
