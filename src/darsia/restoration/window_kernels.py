@@ -11,7 +11,8 @@ below it while they slide, so the median moves by a few levels per step instead 
 being counted again. Rows run on all cores. The time grows with the window height, not
 with the number of levels. For some pixels only (`where`, e.g. those of a grown window)
 the histogram slides along their rows from one to the next and is counted again after
-a gap of more than half the window.
+a gap of more than half the window. Without a weight every pixel counts; kernels of
+their own read no weight then (no array of ones).
 
 The median is the one of skimage:
 
@@ -152,6 +153,111 @@ if NUMBA_AVAILABLE:
                                     pop -= 1
                                     if v < m:
                                         below -= 1
+                current = j
+                if pop == 0:
+                    out[i, j] = 0
+                    continue
+                while 2 * (below + hist[m]) <= pop:
+                    below += hist[m]
+                    m += 1
+                while m > 0 and 2 * below > pop:
+                    m -= 1
+                    below -= hist[m]
+                out[i, j] = m
+
+    @njit(cache=True, parallel=True, nogil=True)
+    def _plain_sliding_kernel(levels, size, nbins, out):  # pragma: no cover
+        rows, cols = levels.shape
+        half = size // 2
+        for i in prange(rows):
+            r0 = max(i - half, 0)
+            r1 = min(i - half + size, rows)
+            hist = np.zeros(nbins, np.int32)
+            pop = 0
+            for r in range(r0, r1):
+                for c in range(0, min(size - half, cols)):
+                    hist[levels[r, c]] += 1
+                    pop += 1
+            # The median candidate and the number of selected pixels below it
+            m = 0
+            below = 0
+            for j in range(cols):
+                if j > 0:
+                    c_in = j - half + size - 1
+                    c_out = j - half - 1
+                    if c_in < cols:
+                        for r in range(r0, r1):
+                            v = levels[r, c_in]
+                            hist[v] += 1
+                            pop += 1
+                            if v < m:
+                                below += 1
+                    if c_out >= 0:
+                        for r in range(r0, r1):
+                            v = levels[r, c_out]
+                            hist[v] -= 1
+                            pop -= 1
+                            if v < m:
+                                below -= 1
+                if pop == 0:
+                    out[i, j] = 0
+                    continue
+                while 2 * (below + hist[m]) <= pop:
+                    below += hist[m]
+                    m += 1
+                while m > 0 and 2 * below > pop:
+                    m -= 1
+                    below -= hist[m]
+                out[i, j] = m
+
+    @njit(cache=True, parallel=True, nogil=True)
+    def _plain_sliding_where_kernel(
+        levels, size, nbins, row_list, where, limit, out
+    ):  # pragma: no cover
+        rows, cols = levels.shape
+        half = size // 2
+        for t in prange(row_list.shape[0]):
+            i = row_list[t]
+            r0 = max(i - half, 0)
+            r1 = min(i - half + size, rows)
+            hist = np.zeros(nbins, np.int32)
+            pop = 0
+            m = 0
+            below = 0
+            # Column of the histogram; -1 before the first pixel of the row
+            current = -1
+            for j in range(cols):
+                if not where[i, j]:
+                    continue
+                if current < 0 or j - current > limit:
+                    # A long gap: count the window again
+                    hist[:] = 0
+                    pop = 0
+                    for r in range(r0, r1):
+                        for c in range(max(j - half, 0), min(j - half + size, cols)):
+                            hist[levels[r, c]] += 1
+                            pop += 1
+                    m = 0
+                    below = 0
+                else:
+                    # A short gap: slide the window over it
+                    for p in range(current + 1, j + 1):
+                        c_in = p - half + size - 1
+                        c_out = p - half - 1
+                        if c_in < cols:
+                            for r in range(r0, r1):
+                                v = levels[r, c_in]
+                                hist[v] += 1
+                                pop += 1
+                                if v < m:
+                                    below += 1
+                        if c_out >= 0:
+                            for r in range(r0, r1):
+                                v = levels[r, c_out]
+                                hist[v] -= 1
+                                pop -= 1
+                                if v < m:
+                                    below -= 1
                 current = j
                 if pop == 0:
                     out[i, j] = 0
@@ -334,12 +440,16 @@ if NUMBA_AVAILABLE:
 
 def _prepare(
     levels: np.ndarray, weight: np.ndarray | None
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """Levels and weight as contiguous arrays, and the number of histogram bins."""
+) -> tuple[np.ndarray, np.ndarray | None, int]:
+    """Levels and weight as contiguous arrays (None stays None: no array of ones), and
+    the number of histogram bins."""
     levels = np.ascontiguousarray(levels)
-    if weight is None:
-        weight = np.ones(levels.shape, dtype=bool)
-    weight = np.ascontiguousarray(weight, dtype=bool)
+    if weight is not None:
+        weight = np.ascontiguousarray(weight, dtype=bool)
+        if weight.shape != levels.shape:
+            raise ValueError(
+                f"weight of shape {weight.shape} for levels of shape {levels.shape}."
+            )
     return levels, weight, int(levels.max()) + 1
 
 
@@ -362,7 +472,7 @@ def masked_median(
         Two-dimensional array of 8-bit or 16-bit unsigned integers.
     weight : np.ndarray, optional
         Boolean, of the shape of `levels`; the pixels that enter the median. None
-        selects every pixel.
+        selects every pixel (kernels without weight reads, no array of ones).
     size : int
         Size of the square window in pixels.
     out : np.ndarray, optional
@@ -380,7 +490,7 @@ def masked_median(
     Raises
     ------
     ValueError
-        If `out` or `where` does not match `levels`.
+        If the weight, `out` or `where` does not match `levels`.
 
     """
     if not NUMBA_AVAILABLE:
@@ -396,9 +506,16 @@ def masked_median(
         )
     if use_where:
         row_list = np.flatnonzero(where.any(axis=1))
-        _sliding_where_kernel(
-            levels, weight, size, nbins, row_list, where, size // 2, out
-        )
+        if weight is None:
+            _plain_sliding_where_kernel(
+                levels, size, nbins, row_list, where, size // 2, out
+            )
+        else:
+            _sliding_where_kernel(
+                levels, weight, size, nbins, row_list, where, size // 2, out
+            )
+    elif weight is None:
+        _plain_sliding_kernel(levels, size, nbins, out)
     else:
         _sliding_kernel(levels, weight, size, nbins, out)
     return out
