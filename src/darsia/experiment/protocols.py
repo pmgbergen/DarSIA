@@ -726,25 +726,66 @@ class ImagingProtocol:
 
 
 class InjectionProtocol:
-    """Injection protocol: the sequence of injection events and their rates.
+    """Injection protocol: the injections, each from a start to an end at a rate.
 
     The rates are mass rates (kg/s) and/or volume rates (m3/s), depending on the
-    columns of the protocol file.
+    columns of the protocol file. The start and the end of the injections are dates,
+    or times since the start of the experiment, in a format named by their headers
+    (`START_COLUMNS`, `END_COLUMNS`: `start` for dates, `start_s`, `start_h`,
+    `start_hh:mm:ss`, ...; the same for `end`). They are converted to seconds since
+    the start when the protocol is read.
+
+    Parameters
+    ----------
+    path : Path | tuple[Path, str]
+        Protocol file (CSV or Excel), or (file, sheet).
+    start : datetime, optional
+        Start of the experiment; needed for a protocol with dates.
     """
 
-    def __init__(self, path: Path | tuple[Path, str]) -> None:
-        self.df = self._load_protocol(path)
-        """DataFrame containing the protocol."""
+    START_COLUMNS = time_columns("start", dated="start")
+    """Headers of the start of the injections (`time_columns`)."""
+
+    END_COLUMNS = time_columns("end", dated="end")
+    """Headers of the end of the injections (`time_columns`)."""
+
+    def __init__(
+        self, path: Path | tuple[Path, str], start: datetime | None = None
+    ) -> None:
+        self.df = self._load_protocol(path, start)
+        """The protocol: `start_s` and `end_s` (seconds since the start of the
+        experiment), the location and the rates of each injection."""
 
         self.num_injections = len(self.df)
         """Number of injections in the protocol."""
 
-    @property
-    def start(self) -> datetime | None:
-        """Earliest start of the injections; None without injections."""
-        if self.num_injections == 0:
-            return None
-        return self.df["start"].min().to_pydatetime()
+    @classmethod
+    def injection_start(cls, path: Path | tuple[Path, str]) -> datetime | None:
+        """Start of the first injection, a date.
+
+        Read without the start of the experiment, which it may define (the rule
+        "injection start").
+
+        Parameters
+        ----------
+        path : Path | tuple[Path, str]
+            Protocol file (CSV or Excel), or (file, sheet).
+
+        Returns
+        -------
+        datetime or None
+            Earliest start of the injections; None without injections.
+
+        Raises
+        ------
+        ValueError
+            If the starts are times since the start of the experiment, not dates.
+        """
+        protocol_path = Path(path[0] if isinstance(path, (list, tuple)) else path)
+        starts = protocol_dates(
+            _read_table(path), f"injection protocol {protocol_path}", cls.START_COLUMNS
+        )
+        return None if starts.empty else starts.min().to_pydatetime()
 
     @property
     def has_mass(self) -> bool:
@@ -758,25 +799,27 @@ class InjectionProtocol:
 
     def injected_mass(
         self,
-        date: datetime | None = None,
-        time: float | None = None,
+        time: float | None,
         roi: Optional[darsia.Image | darsia.CoordinateArray] = None,
     ) -> float:
-        """Get the cumulative injected mass until the given date.
+        """Cumulative injected mass until a time.
 
         Parameters
         ----------
-        date : datetime
-            Date to get the cumulative injected mass for.
         time : float
-            Time (in hours) to get the cumulative injected mass for.
-        roi : Optional[darsia.Image]
-            Region of interest for the mass calculation.
+            Time in seconds since the start of the experiment, e.g. of an image.
+        roi : darsia.Image or darsia.CoordinateArray, optional
+            Region of interest; only injections located inside are counted.
 
         Returns
         -------
         float
-            Cumulative injected mass [kg] until the given date.
+            Cumulative injected mass [kg] until the time.
+
+        Raises
+        ------
+        ValueError
+            If the protocol has no mass rate, or no time is given.
         """
         if not self.has_mass:
             raise ValueError(
@@ -784,74 +827,82 @@ class InjectionProtocol:
                 "column 'density kg/m3' to give a mass. Use injected_volume or add "
                 "the density column."
             )
-        return self._injected("rate_kg_s", date=date, time=time, roi=roi)
+        return self._injected("rate_kg_s", time, roi)
 
     def injected_volume(
         self,
-        date: datetime | None = None,
-        time: float | None = None,
+        time: float | None,
         roi: Optional[darsia.Image | darsia.CoordinateArray] = None,
     ) -> float:
-        """Get the cumulative injected volume until the given date.
+        """Cumulative injected volume until a time.
 
         Parameters
         ----------
-        date : datetime
-            Date to get the cumulative injected volume for.
         time : float
-            Time (in hours) to get the cumulative injected volume for.
-        roi : Optional[darsia.Image]
-            Region of interest for the volume calculation.
+            Time in seconds since the start of the experiment, e.g. of an image.
+        roi : darsia.Image or darsia.CoordinateArray, optional
+            Region of interest; only injections located inside are counted.
 
         Returns
         -------
         float
-            Cumulative injected volume [m3] until the given date.
+            Cumulative injected volume [m3] until the time.
+
+        Raises
+        ------
+        ValueError
+            If the protocol has no volume rate, or no time is given.
         """
         if not self.has_volume:
             raise ValueError(
                 "The injection protocol has no volume rate: use a volumetric rate "
                 "column (rate_mL/s, rate_mL/min or rate_mL/hr) to get a volume."
             )
-        return self._injected("rate_m3_s", date=date, time=time, roi=roi)
+        return self._injected("rate_m3_s", time, roi)
 
     def _injected(
         self,
         rate_column: str,
-        date: datetime | None = None,
-        time: float | None = None,
+        time: float | None,
         roi: Optional[darsia.Image | darsia.CoordinateArray] = None,
     ) -> float:
-        """Cumulative injected quantity of a rate column until a date or time.
+        """Cumulative injected quantity of a rate column until a time: each injection
+        counts over the part of its interval up to the time, also before time zero.
 
         Parameters
         ----------
         rate_column : str
             Column of the protocol with the rate per second.
-        date : datetime
-            Date to get the cumulative injected quantity for.
         time : float
-            Time (in hours) to get the cumulative injected quantity for.
-        roi : Optional[darsia.Image]
+            Time in seconds since the start of the experiment.
+        roi : darsia.Image or darsia.CoordinateArray, optional
             Region of interest; only injections located inside are counted.
 
         Returns
         -------
         float
-            Cumulative injected quantity until the given date.
+            Cumulative injected quantity until the time.
+
+        Raises
+        ------
+        ValueError
+            If no time is given.
         """
-        if date is None and time is None:
-            raise ValueError("Either date or time must be provided.")
-        if date is not None and time is not None:
-            raise ValueError("Only one of date or time must be provided.")
+        if time is None:
+            raise ValueError(
+                "The injected amount needs a time since the start of the experiment, "
+                "but none is given. For images: read them with a loaded experiment "
+                "(Rig.load_experiment), which gives each image its time since the "
+                "start of the experiment."
+            )
 
         # Loop over all injection intervals and sum up the contributions
         total = 0.0
         for _, row in self.df.iterrows():
             location_x = row["location_x"]
             location_y = row["location_y"]
-            start = row["start"]
-            end = row["end"]
+            start = row["start_s"]
+            end = row["end_s"]
             rate = row[rate_column]
 
             # Check if the injection location is within the ROI
@@ -873,32 +924,20 @@ class InjectionProtocol:
                     "ROI must be either a darsia.Image or darsia.CoordinateArray."
                 )
 
-            # Determine how much time of the interval has passed (between 0 and the full
-            # interval)
-            if date is not None:
-                if date <= start:
-                    # No time has passed in this interval
-                    time_passed = 0.0
-                elif start < date < end:
-                    # Partial time has passed in this interval in
-                    time_passed = (date - start).total_seconds()
-                else:  # date >= end
-                    # Full time has passed in this interval
-                    time_passed = (end - start).total_seconds()
-            elif time is not None:
-                time_in_seconds = time * 3600
-                time_passed = np.clip(
-                    time_in_seconds, 0.0, (end - start).total_seconds()
-                )
+            # Time passed in the interval of the injection, between none and all of it
+            time_passed = np.clip(time - start, 0.0, end - start)
 
             total += time_passed * rate
 
         return total
 
-    def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
+    def _load_protocol(
+        self, path: Path | tuple[Path, str], start: datetime | None
+    ) -> pd.DataFrame:
         df = _read_table(path)
 
-        # Expect columns 'id', 'start', 'end', 'rate_mass'
+        # Expect columns 'id', 'location_x', 'location_y' and a rate; the start and the
+        # end are checked when they are read
         assert "id" in df.columns, "Column 'ID' not found in the protocol file."
         assert (
             "location_x" in df.columns
@@ -906,8 +945,6 @@ class InjectionProtocol:
         assert (
             "location_y" in df.columns
         ), "Column 'Location_Y' not found in the protocol file."
-        assert "start" in df.columns, "Column 'Start' not found in the protocol."
-        assert "end" in df.columns, "Column 'End' not found in the protocol file."
         # Mass rate in kg/s and volume rate in m3/s. Volumetric rates give a mass rate
         # only if the density is provided (column 'density kg/m3'); mass rates give no
         # volume rate. Missing rates are NaN.
@@ -957,16 +994,16 @@ class InjectionProtocol:
         ids = df["id"].astype(int)
         location_x = df["location_x"].astype(float)
         location_y = df["location_y"].astype(float)
-        starts = pd.to_datetime(df["start"])
-        ends = pd.to_datetime(df["end"])
+        starts = protocol_times(df, start, "injection protocol", self.START_COLUMNS)
+        ends = protocol_times(df, start, "injection protocol", self.END_COLUMNS)
 
         return pd.DataFrame(
             {
                 "id": ids,
                 "location_x": location_x,
                 "location_y": location_y,
-                "start": starts,
-                "end": ends,
+                "start_s": starts,
+                "end_s": ends,
                 "rate_kg_s": mass_rate_kg_s,
                 "rate_m3_s": volume_rate_m3_s,
             }

@@ -57,7 +57,7 @@ def _scalar_image_for_mode(
     fluidflower: Rig,
     experiment: darsia.ProtocolledExperiment,
     color_to_mass_analysis: HeterogeneousColorToMassAnalysis,
-    img_date: Any,
+    img_time: float | None,
 ) -> darsia.Image:
     normalized_mode = _normalize_mode(mode)
     requested_modes = {normalized_mode}
@@ -67,7 +67,7 @@ def _scalar_image_for_mode(
             "geometry": fluidflower.geometry,
             "injection_protocol": experiment.injection_protocol,
             "fluid_model": color_to_mass_analysis.fluid_model,
-            "date": img_date,
+            "time": img_time,
         }
     mode_images, _ = analysis_scalar_products(
         mass_analysis_result=result,
@@ -298,7 +298,7 @@ def helper_roi(cls: type[Rig], path: Path | list[Path], show: bool = False) -> N
                 fluidflower=fluidflower,
                 experiment=experiment,
                 color_to_mass_analysis=color_to_mass_analysis,
-                img_date=img.date,
+                img_time=img.time,
             )
             display_images.append(
                 darsia.ScalarImage(

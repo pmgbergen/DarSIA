@@ -326,14 +326,14 @@ def _write_empty_injection_template(path: Path) -> None:
 
 
 def _injection_start(config: FluidFlowerConfig) -> datetime:
-    """The earliest start of the injection protocol (`darsia.InjectionProtocol.start`).
+    """Start of the first injection (`darsia.InjectionProtocol.injection_start`).
 
     Raises
     ------
     ValueError
         If the experiment has no injection protocol of the user (injection_mode
-        'none' or 'constant'), the protocol file is missing, or it has no
-        injections.
+        'none' or 'constant'), the protocol file is missing, it has no injections,
+        or their starts are not dates (times since the start cannot define it).
     """
     mode = config.protocols.injection_mode
     other_rule = "or choose another rule in [protocols].experiment_start"
@@ -360,7 +360,13 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
             f"injection protocol {path} does not exist: run the protocol setup "
             f"(user_interface_preprocessing --protocol), {other_rule}."
         )
-    start = darsia.InjectionProtocol(injection).start
+    try:
+        start = darsia.InjectionProtocol.injection_start(injection)
+    except ValueError as error:
+        raise ValueError(
+            f"The start of the experiment is the earliest injection start. {error} "
+            "Or choose another rule in [protocols].experiment_start."
+        ) from error
     if start is None:
         raise ValueError(
             "The start of the experiment is the earliest injection start, but the "
@@ -534,7 +540,7 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
                 "setup (user_interface_preprocessing --protocol)."
             )
         # Checked, then kept in the format of the user
-        darsia.InjectionProtocol(injection)
+        darsia.InjectionProtocol(injection, start)
         _store_user_table(injection, path)
     logger.info("Saved injection protocol to %s", path)
 

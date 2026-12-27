@@ -274,7 +274,7 @@ def analysis_thresholding_from_context(
                     "geometry": fluidflower.geometry,
                     "injection_protocol": experiment.injection_protocol,
                     "fluid_model": fluid_model,
-                    "date": img.date,
+                    "time": img.time,
                 }
             mode_images, _ = analysis_scalar_products(
                 mass_analysis_result=result,

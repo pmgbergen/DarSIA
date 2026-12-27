@@ -125,6 +125,23 @@ def test_injection_start_of_a_constant_injection_is_refused(tmp_path: Path) -> N
     assert not experiment_json(tmp_path / "results").exists()
 
 
+def test_injection_start_needs_dates(tmp_path: Path) -> None:
+    """Times since the start of the experiment count from the start they would
+    define: circular."""
+    injection = tmp_path / "injection.csv"
+    injection.write_text(
+        "id,location_x,location_y,start_h,end_h,rate_g/min\n1,0.5,0.5,0.5,1.5,1\n"
+    )
+    path = _config(
+        tmp_path,
+        'experiment_start = "injection start"\ninjection_mode = "Load from CSV"\n'
+        f'injection = "{injection.as_posix()}"',
+    )
+    with pytest.raises(ValueError, match="cannot define the start.*another rule"):
+        setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()
+
+
 def _stored_injection(tmp_path: Path) -> pd.DataFrame:
     return pd.read_csv(protocol_csv(tmp_path / "results", INJECTION))
 
@@ -138,7 +155,7 @@ def test_constant_injection_follows_the_start(tmp_path: Path) -> None:
     stored = _stored_injection(tmp_path)
     assert pd.to_datetime(stored["start"]).tolist() == [FIRST_IMAGE]
     assert pd.to_datetime(stored["end"]).tolist() == [last_image]
-    assert _experiment(path).injection_protocol.start == FIRST_IMAGE
+    assert _experiment(path).injection_protocol.df["start_s"].tolist() == [0.0]
 
     date = FIRST_IMAGE + timedelta(seconds=30)
     rule = f'experiment_start = "date"\nexperiment_start_date = "{date}"\n'
@@ -183,7 +200,7 @@ def test_injection_from_csv_is_stored(tmp_path: Path) -> None:
         user_file.read_text()
     )
     user_file.unlink()
-    assert _experiment(path).injection_protocol.start == INJECTION_START
+    assert _experiment(path).injection_protocol.df["start_s"].tolist() == [1800.0]
 
 
 def test_injection_from_an_excel_sheet_is_stored_as_csv(
@@ -216,7 +233,7 @@ def test_injection_from_an_excel_sheet_is_stored_as_csv(
         INJECTION_START
     ]
     user_file.unlink()
-    assert _experiment(path).injection_protocol.start == INJECTION_START
+    assert _experiment(path).injection_protocol.df["start_s"].tolist() == [1800.0]
 
 
 def test_start_needs_injections(tmp_path: Path) -> None:
@@ -454,9 +471,7 @@ def test_start_is_a_given_date(tmp_path: Path, value: str) -> None:
         ('experiment_start = "last image"', "must be one of"),
     ],
 )
-def test_rule_without_a_start_is_refused(
-    tmp_path: Path, keys: str, match: str
-) -> None:
+def test_rule_without_a_start_is_refused(tmp_path: Path, keys: str, match: str) -> None:
     path = _config(tmp_path, keys)
     with pytest.raises(ValueError, match=match):
         setup_imaging_protocol(path)

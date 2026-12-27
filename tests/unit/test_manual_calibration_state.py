@@ -394,7 +394,7 @@ def test_mass_series_with_and_without_injection(injected):
     state.experiment.injection_protocol = (
         None
         if injected is None
-        else SimpleNamespace(injected_mass=lambda date, roi: injected)
+        else SimpleNamespace(injected_mass=lambda time, roi: injected)
     )
     state.update_mass_analysis()
     assert state.times["full"] == [1.0] * 3

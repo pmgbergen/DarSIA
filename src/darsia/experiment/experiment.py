@@ -163,7 +163,7 @@ class ProtocolledExperiment:
         self.injection_protocol: darsia.InjectionProtocol | None = (
             None
             if injection_protocol is None
-            else darsia.InjectionProtocol(injection_protocol)
+            else darsia.InjectionProtocol(injection_protocol, start)
         )
         """Injection protocol; None for an experiment without injection."""
         self.pressure_temperature_protocol = darsia.PressureTemperatureProtocol(

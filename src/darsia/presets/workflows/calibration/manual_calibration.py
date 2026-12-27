@@ -731,7 +731,7 @@ class CalibrationState:
                 exact_mass=(
                     None
                     if injection_protocol is None
-                    else injection_protocol.injected_mass(date=img.date, roi=roi)
+                    else injection_protocol.injected_mass(time=img.time, roi=roi)
                 ),
             )
         return True
@@ -806,7 +806,7 @@ class CalibrationState:
                     series["time"].append(roi_mass_analysis_result.time)
                     if injection_protocol is not None:
                         series["exact"].append(
-                            injection_protocol.injected_volume(date=img.date, roi=roi)
+                            injection_protocol.injected_volume(time=img.time, roi=roi)
                         )
                     series["detected"].append(
                         run_analysis[roi_key].geometry.integrate(
@@ -819,7 +819,7 @@ class CalibrationState:
                 roi_exact_mass = (
                     None
                     if injection_protocol is None
-                    else injection_protocol.injected_mass(date=img.date, roi=roi)
+                    else injection_protocol.injected_mass(time=img.time, roi=roi)
                 )
 
                 # Track result

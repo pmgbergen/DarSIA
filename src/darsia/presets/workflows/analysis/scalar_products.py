@@ -162,7 +162,7 @@ def compute_rescaled_mass_products(
     geometry: darsia.Geometry,
     injection_protocol: Any,
     fluid_model: darsia.FluidMassAnalysis,
-    date: Any = None,
+    time: float | None = None,
     epsilon: float = EPSILON,
     basis: str | None = None,
     phase_masses: bool = False,
@@ -176,6 +176,9 @@ def compute_rescaled_mass_products(
 
     Parameters
     ----------
+    time : float, optional
+        Time of the image in seconds since the start of the experiment, for the
+        injected amount.
     basis : str, optional
         "mass" or "volume"; by default derived from the fluid model.
     phase_masses : bool
@@ -189,13 +192,13 @@ def compute_rescaled_mass_products(
     detected_volume_total = None
     exact_volume_total = None
     if basis == "mass":
-        exact_mass_total = injection_protocol.injected_mass(date=date)
+        exact_mass_total = injection_protocol.injected_mass(time=time)
         detected_total, exact_total = detected_mass_total, exact_mass_total
     else:
         detected_volume_total = float(
             geometry.integrate(mass_analysis_result.concentration_aq)
         )
-        exact_volume_total = float(injection_protocol.injected_volume(date=date))
+        exact_volume_total = float(injection_protocol.injected_volume(time=time))
         exact_mass_total = exact_volume_total * fluid_model.scale
         detected_total, exact_total = detected_volume_total, exact_volume_total
 
@@ -242,7 +245,7 @@ def analysis_scalar_products(
     geometry: darsia.Geometry | None = None,
     injection_protocol: Any | None = None,
     fluid_model: darsia.FluidMassAnalysis | None = None,
-    date: Any = None,
+    time: float | None = None,
     expert_knowledge_adapter: "ExpertKnowledgeAdapter | None" = None,
     basis: str | None = None,
 ) -> tuple[dict[str, darsia.Image], RescaledMassProducts | None]:
@@ -281,7 +284,7 @@ def analysis_scalar_products(
         geometry=geometry,
         injection_protocol=injection_protocol,
         fluid_model=fluid_model,
-        date=date,
+        time=time,
         basis=basis,
         phase_masses=bool(requested_modes & {"rescaled_mass_g", "rescaled_mass_aq"}),
     )
