@@ -1,4 +1,5 @@
-"""Preprocessing workflow tab for DarSIA GUI: protocols, crop correction.
+"""Preprocessing workflow tab for DarSIA GUI: protocols, the start of the experiment,
+crop correction.
 
 These are preparation steps that run ahead of, and independently from, the
 main Setup tab's routines (depth map, segmentation, facies, rig).
@@ -114,6 +115,7 @@ class PreprocessingTab:
         options = {
             "all": selected_id == "all",
             "protocols": selected_id == "protocols",
+            "experiment_start": selected_id == "experiment_start",
             "crop": selected_id == "crop",
             "show": show_plots,
             "force": False,
@@ -144,6 +146,8 @@ class PreprocessingTab:
             argv.append("--all")
         if options["protocols"]:
             argv.append("--protocol")
+        if options["experiment_start"]:
+            argv.append("--experiment-start")
         if options["crop"]:
             argv.append("--crop")
         if options["force"]:
@@ -178,6 +182,16 @@ class PreprocessingTab:
                         "protocols",
                         "fa5s.circle",
                         get_help_text("preprocessing", "protocols", "Protocols"),
+                    ),
+                    (
+                        "Start of the experiment",
+                        "experiment_start",
+                        "fa5s.circle",
+                        get_help_text(
+                            "preprocessing",
+                            "experiment_start",
+                            "Start of the experiment",
+                        ),
                     ),
                     (
                         "Crop correction",

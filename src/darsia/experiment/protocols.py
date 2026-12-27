@@ -174,6 +174,13 @@ class ImagingProtocol:
             if key not in self.datetime_by_path_key:
                 self.datetime_by_path_key[key] = dt
 
+    @property
+    def start(self) -> datetime | None:
+        """Earliest date of the images; None without images."""
+        if len(self.df) == 0:
+            return None
+        return self.df["datetime"].min().to_pydatetime()
+
     def is_blacklisted(self, file_name: Path) -> bool:
         """Check if the image is blacklisted based on its path.
 
@@ -428,6 +435,13 @@ class InjectionProtocol:
 
         self.num_injections = len(self.df)
         """Number of injections in the protocol."""
+
+    @property
+    def start(self) -> datetime | None:
+        """Earliest start of the injections; None without injections."""
+        if self.num_injections == 0:
+            return None
+        return self.df["start"].min().to_pydatetime()
 
     @property
     def has_mass(self) -> bool:

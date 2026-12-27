@@ -19,10 +19,14 @@ logger = logging.getLogger(__name__)
 # Composite entries: list of (action, checkbox_id) keys — union of those checkboxes'
 #   sections (in order, deduplicated)
 CHECKBOX_TO_SECTIONS = {
-    # Preprocessing leaf mappings — protocols, crop.
+    # Preprocessing leaf mappings — protocols, the start of the experiment, crop.
     ("preprocessing", "protocols"): (
         "darsia.presets.workflows.setup.setup_protocols",
         "setup_imaging_protocol",
+    ),
+    ("preprocessing", "experiment_start"): (
+        "darsia.presets.workflows.setup.setup_protocols",
+        "setup_experiment_start",
     ),
     ("preprocessing", "crop"): (
         "darsia.presets.workflows.setup.setup_crop",
@@ -144,10 +148,13 @@ CHECKBOX_TO_SECTIONS = {
 # Tab visibility override: limit which sections are shown for specific workflows.
 # If a (action, checkbox_id) key is absent, all required sections are shown.
 # Used for workflows where some required sections are always pre-populated by
-# an earlier step (e.g., Setup) and would just add visual clutter here.
+# an earlier step (e.g., Setup) and would just add visual clutter here. An entry
+# "<section>.<part>" shows only that part of the section (see SECTION_PARTS in
+# dataclass_introspection).
 TAB_VISIBILITY = {
     # Preprocessing
     ("preprocessing", "protocols"): ("data", "protocols"),
+    ("preprocessing", "experiment_start"): ("protocols.experiment_start",),
     ("preprocessing", "crop"): ("rig", "corrections", "options"),
     # Setup > Full setup
     ("setup", "all"): (
@@ -301,7 +308,8 @@ def filter_visible_sections(
     Ensures no required section is hidden if it's not yet satisfied in the
     config. When TAB_VISIBILITY is defined, its tuple order determines display
     order; only displays sections listed in TAB_VISIBILITY unless they are
-    currently unsatisfied (missing/empty).
+    currently unsatisfied (missing/empty). A listed part of a section
+    ("<section>.<part>") replaces the whole section once it is satisfied.
 
     Parameters
     ----------
@@ -326,19 +334,29 @@ def filter_visible_sections(
     if wanted is None:
         return required_sections
 
+    wanted_bases = {entry.split(".")[0] for entry in wanted}
+
     def _include(section: str) -> bool:
         base = section.split(".")[0]
-        return base in wanted or not _is_section_satisfied(config_dict, section)
+        return base in wanted_bases or not _is_section_satisfied(config_dict, section)
 
     visible: list[str] = []
     seen: set[str] = set()
 
-    # Pass 1: order by `wanted`'s declared sequence, matching sections by base
-    for base in wanted:
+    # Pass 1: order by `wanted`'s declared sequence, matching sections by base. A
+    # dotted entry (e.g. "protocols.experiment_start") shows only that part of a
+    # required section, once the section is satisfied.
+    for entry in wanted:
+        base = entry.split(".")[0]
         for section in required_sections:
             section_base = section.split(".")[0]
             if section_base == base and section not in seen and _include(section):
-                visible.append(section)
+                narrow = (
+                    entry != base
+                    and section == base
+                    and _is_section_satisfied(config_dict, section)
+                )
+                visible.append(entry if narrow else section)
                 seen.add(section)
 
     # Pass 2: append any remaining sections not yet added (preserve original order)

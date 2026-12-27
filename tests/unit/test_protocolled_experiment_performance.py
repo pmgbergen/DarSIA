@@ -116,6 +116,7 @@ def test_find_images_for_times_uses_deepest_folder_mapping_and_deduplicates(
     )
 
     experiment = ProtocolledExperiment(
+        start=start,
         data=root_images + sub_images,
         imaging_protocol={folder_root: root_protocol, folder_sub: sub_protocol},
         injection_protocol=injection_path,
@@ -151,6 +152,7 @@ def test_find_images_for_times_reuses_cached_timeline_for_same_data_pool(
     )
 
     experiment = ProtocolledExperiment(
+        start=start,
         data=image_paths,
         imaging_protocol=protocol_path,
         injection_protocol=injection_path,
@@ -215,6 +217,7 @@ def test_iter_available_resolves_protocol_once_per_path(
     )
 
     experiment = ProtocolledExperiment(
+        start=start,
         data=all_images,
         imaging_protocol={folder_root: root_protocol, folder_sub: sub_protocol},
         injection_protocol=injection_path,

@@ -20,7 +20,7 @@ class SimpleMassAnalysisResults:
     date: datetime | None
     """Date of the mass analysis result."""
     time: float | None
-    """Relative time (e.g., since injection start) of the mass analysis result."""
+    """Time since the start of the experiment of the mass analysis result."""
     mass: darsia.Image
     """Total mass of phase."""
     mass_g: darsia.Image

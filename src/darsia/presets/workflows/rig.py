@@ -1430,10 +1430,10 @@ class Rig:
         The date of the image is, in this order: the given `date`; for a file, the date
         of the imaging protocol if an experiment is loaded (see `load_experiment`; a
         file missing from the protocol raises); otherwise none. The time of the image
-        counts from the start of the loaded experiment (the first injection); without
-        an experiment, from the date of the baseline. Without a date or such a
-        reference, the image has no time. Analyses which need the date or the time check
-        for it themselves.
+        counts from the start of the loaded experiment (stored by the protocol setup,
+        see `[protocols].experiment_start`); without an experiment, from the date of
+        the baseline. Without a date or such a reference, the image has no time.
+        Analyses which need the date or the time check for it themselves.
 
         Parameters
         ----------

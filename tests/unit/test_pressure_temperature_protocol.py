@@ -16,6 +16,7 @@ from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.results_folder import (
     PRESSURE_TEMPERATURE,
     _has_configured_protocol_files,
+    experiment_json,
     protocol_csv,
 )
 from darsia.presets.workflows.setup.setup_protocols import setup_imaging_protocol
@@ -173,7 +174,7 @@ def test_analysis_needs_the_protocol_setup(tmp_path: Path) -> None:
         _protocol(path)
 
 
-def test_protocol_status_follows_the_stored_protocol(tmp_path: Path) -> None:
+def test_protocol_status_follows_the_stored_protocols(tmp_path: Path) -> None:
     injection = tmp_path / "injection.csv"
     injection.touch()
     merged = {
@@ -184,4 +185,7 @@ def test_protocol_status_follows_the_stored_protocol(tmp_path: Path) -> None:
     stored = protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE)
     stored.parent.mkdir(parents=True)
     stored.touch()
+    # The stored start of the experiment is needed as well
+    assert not _has_configured_protocol_files(merged)
+    experiment_json(tmp_path / "results").touch()
     assert _has_configured_protocol_files(merged)

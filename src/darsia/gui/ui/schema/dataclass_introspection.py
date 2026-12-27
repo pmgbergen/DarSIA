@@ -25,7 +25,10 @@ from darsia.presets.workflows.config.labeling import LabelingConfig
 from darsia.presets.workflows.config.multi_fluidflower_config import EventsConfig
 from darsia.presets.workflows.config.options import OptionsConfig
 from darsia.presets.workflows.config.physics import PhysicsConfig
-from darsia.presets.workflows.config.protocols import ProtocolsConfig
+from darsia.presets.workflows.config.protocols import (
+    ExperimentStartConfig,
+    ProtocolsConfig,
+)
 from darsia.presets.workflows.config.restoration import RestorationConfig
 from darsia.presets.workflows.config.rig import RigConfig
 from darsia.presets.workflows.config.roi_registry import RoiRegistry
@@ -59,6 +62,12 @@ SECTION_TO_DATACLASS = {
     "video": VideoConfig,
     "wasserstein": WassersteinDistancesConfig,
     "workflow_utils": WorkflowUtilsConfig,
+}
+
+# Parts of a section that a sub-config mixes in flat (the TOML stays flat): the
+# dotted name "<section>.<part>" shows only the fields that sub-config declares.
+SECTION_PARTS = {
+    "protocols.experiment_start": ExperimentStartConfig,
 }
 
 # Ordered list of all fixed-schema sections for full-config view.
@@ -421,7 +430,9 @@ def get_section_fields(
     only_group : str | None
         Optional filter to show only one nested-dataclass group by name
         (e.g., "setup" to show only the setup group in the options section).
-        If provided, returns only the group field matching this name.
+        If provided, returns only the group field matching this name, or the
+        fields of a part mixed in flat (see SECTION_PARTS, e.g. "experiment_start"
+        in the protocols section).
 
     Returns
     -------
@@ -446,9 +457,16 @@ def get_section_fields(
     # Build the normal field list (already excludes hidden fields like section_active=True)
     field_list = _build_fields(dataclass_type, section)
 
-    # If only_group is specified, filter to just that nested dataclass group
+    # If only_group is specified, filter to just that nested dataclass group, or to
+    # the fields of a part mixed in flat
     if only_group is not None:
-        field_list = [f for f in field_list if f["key"] == f"{section}.{only_group}"]
+        part = SECTION_PARTS.get(f"{section}.{only_group}")
+        if part is not None:
+            field_list = get_part_fields(section, part)
+        else:
+            field_list = [
+                f for f in field_list if f["key"] == f"{section}.{only_group}"
+            ]
 
     # If a section_active field exists, wrap the entire field list in a checkable group
     if active_field is not None:
@@ -468,3 +486,26 @@ def get_section_fields(
         return [group_dict]
 
     return field_list
+
+
+def get_part_fields(section: str, part: type) -> list[dict[str, Any]]:
+    """Get GUI widget schema for only the fields of a section that a sub-config,
+    mixed in flat into the section's dataclass, declares.
+
+    Parameters
+    ----------
+    section : str
+        Section name (e.g., "protocols").
+    part : type
+        The mixed-in dataclass (e.g., ExperimentStartConfig).
+
+    Returns
+    -------
+        List of setting dicts as from get_section_fields, in the section's order.
+    """
+    names = {f.name for f in fields(part)}
+    return [
+        setting
+        for setting in get_section_fields(section) or []
+        if setting["key"].rsplit(".", 1)[-1] in names
+    ]
