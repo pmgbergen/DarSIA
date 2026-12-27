@@ -1175,9 +1175,6 @@ class Rig:
         # Cache baseline path - TODO: Really needed?
         self.baseline_path = baseline_path
 
-        # Cache reference date
-        self.reference_date = experiment.experiment_start
-
         # Initialize the rig - responsible for reading/preprocessing photographs
         self.setup_reading(
             baseline_path,
@@ -1422,18 +1419,16 @@ class Rig:
         source: Path | bytes,
         *,
         date: datetime | None = None,
+        time: float | None = None,
         native: bool = False,
     ) -> darsia.Image:
         """Read an image, given as a file or as the bytes of a file, and apply the
         corrections of the rig.
 
-        The date of the image is, in this order: the given `date`; for a file, the date
-        of the imaging protocol if an experiment is loaded (see `load_experiment`; a
-        file missing from the protocol raises); otherwise none. The time of the image
-        counts from the start of the loaded experiment (stored by the protocol setup,
-        see `[protocols].experiment_start`); without an experiment, from the date of
-        the baseline. Without a date or such a reference, the image has no time.
-        Analyses which need the date or the time check for it themselves.
+        The date and the time of the image are selected from the inputs: a given
+        `date` or `time`, or for a file the imaging protocol of the loaded experiment
+        (see `load_experiment`). They are checked for compatibility; a date and a time
+        together are refused. The time counts from the start of the experiment.
 
         Parameters
         ----------
@@ -1441,6 +1436,9 @@ class Rig:
             Image file, or the bytes of an image file (e.g. received over a network).
         date : datetime, optional
             Date of the image, instead of the one of the imaging protocol.
+        time : float, optional
+            Time of the image in seconds since the start of the experiment, instead
+            of a time from its date.
         native : bool
             Keep the data type resulting from the corrections (the integers of the
             file without a type correction) instead of converting to float in the
@@ -1452,15 +1450,22 @@ class Rig:
         darsia.Image
             Image with the corrections of the rig applied.
 
+        Raises
+        ------
+        ValueError
+            If both a date and a time are given.
+
         """
+        if date is not None and time is not None:
+            raise ValueError("Give the date or the time of an image, not both.")
         experiment = getattr(self, "experiment", None)
-        if date is None and experiment is not None and not isinstance(source, bytes):
-            date = experiment.get_datetime(source)
-        if experiment is not None:
-            reference_date = self.reference_date
-        else:
-            baseline = getattr(self, "baseline", None)
-            reference_date = None if baseline is None else baseline.date
+        # A file has a name and may be in the imaging protocol; bytes have neither
+        name = {}
+        if not isinstance(source, bytes):
+            name = {"name": source.name}
+            if date is None and time is None and experiment is not None:
+                date = experiment.get_datetime(source)
+        reference_date = None if experiment is None else experiment.experiment_start
 
         # Physical size of the baseline (from `[rig]` or a crop correction, which sets
         # it again after reading)
@@ -1473,9 +1478,10 @@ class Rig:
             transformations=self.corrections,
             date=date,
             reference_date=reference_date,
+            time=time,
             native=native,
             **size,
-            **({} if isinstance(source, bytes) else {"name": source.name}),
+            **name,
         )
 
     def read_field(self, path: Path, *, on_photo: bool = False) -> darsia.Image:
@@ -1531,5 +1537,4 @@ class Rig:
             injection, and pressure/temperature protocols.
         """
         self.experiment = experiment
-        self.reference_date = experiment.experiment_start
         logger.info("Experiment and protocols loaded.")
