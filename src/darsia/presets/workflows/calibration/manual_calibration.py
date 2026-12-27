@@ -2,9 +2,10 @@
 
 The calibration tunes, per label, the values of the signal function at the key colors
 (and for fluids with a gas phase the flash parameters), such that the detected mass
-(single-phase: volume) in each region of interest matches the injected amount. The
-state holds what the calibration window shows and the calculations behind it; the
-window itself lives in `HeterogeneousColorToMassAnalysis.manual_calibration`.
+(single-phase: volume) in each region of interest matches the injected amount; without
+an injection protocol, the window shows the detected amounts only. The state holds
+what the calibration window shows and the calculations behind it; the window itself
+lives in `HeterogeneousColorToMassAnalysis.manual_calibration`.
 
 """
 
@@ -720,14 +721,17 @@ class CalibrationState:
         if integrals is None:
             return False
         mass_g, mass_aq = integrals
+        injection_protocol = self.experiment.injection_protocol
         for roi_key, roi in self.rois.items():
             run_analysis[roi_key].track_integrals(
                 time=pH.time,
                 name=pH.name,
                 mass_g=mass_g,
                 mass_aq=mass_aq,
-                exact_mass=self.experiment.injection_protocol.injected_mass(
-                    date=img.date, roi=roi
+                exact_mass=(
+                    None
+                    if injection_protocol is None
+                    else injection_protocol.injected_mass(date=img.date, roi=roi)
                 ),
             )
         return True
@@ -739,6 +743,8 @@ class CalibrationState:
     ) -> None:
         """Update the series (per roi) of detected and injected mass over all images.
 
+        Without an injection protocol, the injected series stay empty.
+
         Parameters
         ----------
         progress : Callable, optional
@@ -746,7 +752,7 @@ class CalibrationState:
 
         """
         analysis = self.level.analysis
-        experiment = self.experiment
+        injection_protocol = self.experiment.injection_protocol
         rois = self.rois
 
         run_analysis = {
@@ -798,11 +804,10 @@ class CalibrationState:
                 if not analysis.has_gas:
                     series = volume_series[roi_key]
                     series["time"].append(roi_mass_analysis_result.time)
-                    series["exact"].append(
-                        experiment.injection_protocol.injected_volume(
-                            date=img.date, roi=roi
+                    if injection_protocol is not None:
+                        series["exact"].append(
+                            injection_protocol.injected_volume(date=img.date, roi=roi)
                         )
-                    )
                     series["detected"].append(
                         run_analysis[roi_key].geometry.integrate(
                             roi_mass_analysis_result.concentration_aq
@@ -811,8 +816,10 @@ class CalibrationState:
                     continue
 
                 # Compute expected mass
-                roi_exact_mass = experiment.injection_protocol.injected_mass(
-                    date=img.date, roi=roi
+                roi_exact_mass = (
+                    None
+                    if injection_protocol is None
+                    else injection_protocol.injected_mass(date=img.date, roi=roi)
                 )
 
                 # Track result
@@ -825,7 +832,9 @@ class CalibrationState:
             if analysis.has_gas:
                 data = run_analysis[roi_key].data
                 self.times[roi_key] = [t / 3600 for t in data.time]
-                self.expected_mass[roi_key] = data.exact_mass_tot
+                self.expected_mass[roi_key] = (
+                    [] if injection_protocol is None else data.exact_mass_tot
+                )
                 self.integrated_mass[roi_key] = data.mass_tot
                 self.integrated_mass_g[roi_key] = data.mass_g
                 self.integrated_mass_aq[roi_key] = data.mass_aq
@@ -838,16 +847,17 @@ class CalibrationState:
                 self.integrated_mass_g[roi_key] = [0.0] * len(series["time"])
                 self.integrated_mass_aq[roi_key] = series["detected"]
 
-            # Errors
-            relative_error = (
-                np.array(self.integrated_mass[roi_key])
-                - np.array(self.expected_mass[roi_key])
-            ) / np.abs(self.expected_mass[roi_key]).clip(min=1e-8)
+            # Errors, against the injected amount
+            if injection_protocol is not None:
+                relative_error = (
+                    np.array(self.integrated_mass[roi_key])
+                    - np.array(self.expected_mass[roi_key])
+                ) / np.abs(self.expected_mass[roi_key]).clip(min=1e-8)
 
-            logging.info(
-                f"""Mass analysis for roi {roi_key} updated.\nNew relative """
-                f"""error: {relative_error}"""
-            )
+                logging.info(
+                    f"""Mass analysis for roi {roi_key} updated.\nNew relative """
+                    f"""error: {relative_error}"""
+                )
         self.mass_analysis_done = True
 
     def max_expected_mass(self) -> float:
@@ -857,6 +867,17 @@ class CalibrationState:
                 max(self.expected_mass[k])
                 for k in self.rois
                 if len(self.expected_mass[k]) > 0
+            ),
+            default=0.0,
+        )
+
+    def max_detected_mass(self) -> float:
+        """Largest detected amount over all rois and images (0 without data)."""
+        return max(
+            (
+                max(self.integrated_mass[k])
+                for k in self.rois
+                if len(self.integrated_mass[k]) > 0
             ),
             default=0.0,
         )

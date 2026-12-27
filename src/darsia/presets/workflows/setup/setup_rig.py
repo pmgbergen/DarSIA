@@ -97,7 +97,6 @@ def setup_rig(cls: Type[Rig], path: Path | list[Path], show: bool = False) -> No
     assert config.facies is not None
     assert config.protocols is not None
     assert config.protocols.imaging is not None
-    assert config.protocols.injection is not None
     assert config.rig is not None
 
     # The crop correction takes the size of the rig ([rig] is the only place for it)

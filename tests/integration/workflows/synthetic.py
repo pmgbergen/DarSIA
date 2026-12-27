@@ -13,7 +13,7 @@ the axis-based illumination correction after it; and a red block (`CHECKER`, as 
 checker) inside the top sand of every image is left out of that fit by a `no_rois` box.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
-images (PNG, lossless), the coloured segmentation, the imaging and injection
+images (PNG, lossless), the coloured segmentation, the imaging and (if any) injection
 protocols, the pressure/temperature protocol if it changes over time (else constant
 in the config), the facies properties and the config TOML (constant depth). The
 ground truth (layers, grains, gas and aqueous masks per image) is returned for the
@@ -174,6 +174,7 @@ def make_synthetic_experiment(
     crop: bool = True,
     fluid: str = "co2",
     pressure_temperature: str = "constant",
+    injection: bool = True,
     illumination: bool = False,
     checker: bool = False,
     quantiles: tuple[float, ...] | None = None,
@@ -204,6 +205,11 @@ def make_synthetic_experiment(
     pressure_temperature : str
         "constant" (1.013 bar, 20 C in the config) or "changing" (a protocol file from
         1.0 bar, 20 C at the start to 1.2 bar, 30 C at the last image).
+    injection : bool
+        Whether the experiment has an injection protocol, and time zero is its
+        start; without one, the config keeps the defaults (no injection, time
+        zero is the baseline, here also the start of the injection: the same
+        time axis).
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
@@ -312,15 +318,23 @@ def make_synthetic_experiment(
         )
     )
     end = START + num_images * STEP
-    injection = meta / "injection.csv"
-    # A mass rate for CO2; a volume rate for the tracer (its mass is matched by volume),
-    # about the pore volume the painted dye fills per image.
-    rate = "rate_g/min\n0.1" if fluid == "co2" else "rate_ml/min\n40.0"
-    rate_column, rate_value = rate.split("\n")
-    injection.write_text(
-        f"id,location_x,location_y,start,end,{rate_column}\n"
-        f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},{rate_value}\n"
-    )
+    if injection:
+        injection_csv = meta / "injection.csv"
+        # A mass rate for CO2; a volume rate for the tracer (its mass is matched by
+        # volume), about the pore volume the painted dye fills per image.
+        rate = "rate_g/min\n0.1" if fluid == "co2" else "rate_ml/min\n40.0"
+        rate_column, rate_value = rate.split("\n")
+        injection_csv.write_text(
+            f"id,location_x,location_y,start,end,{rate_column}\n"
+            f"1,1.0,0.1,{START.strftime(stamp)},{end.strftime(stamp)},{rate_value}\n"
+        )
+        injection_config = (
+            'injection_mode = "Load from CSV"\n'
+            'experiment_start = "injection start"\n'
+            f'injection = "{_toml_path(injection_csv)}"'
+        )
+    else:
+        injection_config = ""
     if pressure_temperature == "changing":
         protocol = meta / "pressure_temperature.csv"
         protocol.write_text(
@@ -440,8 +454,7 @@ tol = "00:01:00"
 
 [protocols]
 imaging_mode = "Load from CSV"
-injection_mode = "Load from CSV"
-injection = "{_toml_path(injection)}"
+{injection_config}
 {pressure_temperature_config}
 start_reference = "fixed"
 start_reference_fixed = "{START.isoformat()}"

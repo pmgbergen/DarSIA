@@ -31,7 +31,7 @@ _SUPPORTED_EXPERIMENT_STARTS = {
     "date",
 }
 _SUPPORTED_PRESSURE_TEMPERATURE_MODES = {"constant", "Load from CSV"}
-_SUPPORTED_INJECTION_MODES = {"constant", "Load from CSV"}
+_SUPPORTED_INJECTION_MODES = {"constant", "Load from CSV", "none"}
 _SUPPORTED_INJECTION_RATE_UNITS = {
     "kg/s",
     "g/s",
@@ -41,8 +41,6 @@ _SUPPORTED_INJECTION_RATE_UNITS = {
     "mL/min",
     "mL/hr",
 }
-# Volumetric units need a fluid density to convert to the kg/s DarSIA uses internally.
-_VOLUMETRIC_INJECTION_RATE_UNITS = ["mL/s", "mL/min", "mL/hr"]
 
 
 def _parse_protocol_value(
@@ -248,39 +246,50 @@ class ImagingProtocolConfig:
 class InjectionProtocolConfig:
     """When injection ran, where, and at what rate."""
 
+    injection_mode: str = field(
+        default="none",
+        metadata={
+            "name": "Injection mode",
+            "help": (
+                "'none' (the default): no injection protocol, for an experiment "
+                "without injection; the injected amounts and the rescaled products "
+                "are then unavailable, and the calibration shows the detected amounts "
+                "only. 'constant': a single row from the rate and coordinates below, "
+                "from time zero (the start of the experiment) to the last image. "
+                "'Load from CSV': the injection-protocol file below, input only; an "
+                "empty (header-only) template is written if it does not exist yet. "
+                "The protocol setup stores the protocol in "
+                "<results>/setup/protocols, which the analyses use; run it again "
+                "after changes here."
+            ),
+            "options": ["none", "constant", "Load from CSV"],
+            "group": "Operating conditions",
+        },
+    )
+    """Injection mode: 'none', 'constant' or 'Load from CSV'."""
     injection: Path | tuple[Path, str] | None = field(
         default=None,
         metadata={
             "name": "Injection protocol",
-            "help": "Path to the injection-protocol file, or [file, sheet].",
+            "help": (
+                "Path to the injection-protocol file, or [file, sheet] (mode 'Load "
+                "from CSV' only)."
+            ),
             "widget": "file",
+            "depends_on": {"field": "injection_mode", "value": "Load from CSV"},
             "group": "Operating conditions",
             "table_viewer": "csv",
         },
     )
-    """Path to the injection protocol file or (file, sheet)."""
-    injection_mode: str = field(
-        default="constant",
-        metadata={
-            "name": "Injection mode",
-            "help": (
-                "'constant' writes a single-row protocol from the rate and "
-                "coordinates below, spanning the whole run; 'Load from CSV' leaves "
-                "an existing injection-protocol file alone, or writes an empty "
-                "(header-only) template if none exists yet."
-            ),
-            "options": ["constant", "Load from CSV"],
-            "group": "Operating conditions",
-        },
-    )
-    """Injection template mode: 'constant' or 'Load from CSV'."""
+    """Path to the injection protocol file or (file, sheet)
+    (injection_mode='Load from CSV' only)."""
     injection_rate_unit: str = field(
         default="kg/s",
         metadata={
             "name": "Injection rate unit",
             "help": (
                 "Unit the rate below is entered in; picks the matching csv "
-                "column for the constant template. mL/s, mL/min and mL/hr are "
+                "column of the constant protocol. mL/s, mL/min and mL/hr are "
                 "volumetric: the protocol then provides the injected volume "
                 "(for example for a tracer); a mass additionally needs the "
                 "fluid density below. sccm is only accepted in a hand-authored "
@@ -298,7 +307,7 @@ class InjectionProtocolConfig:
             "name": "Injection rate",
             "help": (
                 "Constant injection rate (a mass or a volume rate, depending on "
-                "the unit selected above) written to the injection template."
+                "the unit selected above)."
             ),
             "depends_on": {"field": "injection_mode", "value": "constant"},
             "group": "Operating conditions",
@@ -316,10 +325,7 @@ class InjectionProtocolConfig:
                 "the fluid model. Ignored for mass-based units (kg/s, g/s, "
                 "g/min, g/hr)."
             ),
-            "depends_on": {
-                "field": "injection_rate_unit",
-                "value": _VOLUMETRIC_INJECTION_RATE_UNITS,
-            },
+            "depends_on": {"field": "injection_mode", "value": "constant"},
             "group": "Operating conditions",
         },
     )
@@ -329,9 +335,9 @@ class InjectionProtocolConfig:
         metadata={
             "name": "Injection coordinates (m)",
             "help": (
-                "Constant injection location (x, y) written to the injection "
-                "template, in meters — Cartesian coordinates in the same physical "
-                "frame as [rig].width/height, not pixels."
+                "Constant injection location (x, y) in meters — Cartesian "
+                "coordinates in the same physical frame as [rig].width/height, not "
+                "pixels."
             ),
             "depends_on": {"field": "injection_mode", "value": "constant"},
             "group": "Operating conditions",
@@ -350,8 +356,18 @@ class InjectionProtocolConfig:
         except KeyError:
             self.injection = None
 
+        # A file without a mode would silently be no injection. With a mode, a file
+        # is only read in mode 'Load from CSV' (the GUI keeps the values of hidden
+        # fields)
+        if "injection_mode" not in sec and self.injection is not None:
+            raise ValueError(
+                "[protocols].injection is set, but injection_mode is not: the default "
+                "'none' means no injection protocol. Set injection_mode = 'Load from "
+                "CSV' to use the file, and experiment_start = 'injection start' to "
+                "count time from the injection; or remove [protocols].injection."
+            )
         self.injection_mode = _normalize_mode(
-            sec.get("injection_mode", "constant"),
+            sec.get("injection_mode", "none"),
             _SUPPORTED_INJECTION_MODES,
             key="[protocols].injection_mode",
         )
@@ -373,6 +389,25 @@ class InjectionProtocolConfig:
         self.injection_coordinates = tuple(
             float(value) for value in injection_coordinates
         )
+
+    def injection_protocol(self) -> Path | tuple[Path, str] | None:
+        """The injection protocol of the user, input of the protocol setup: the file
+        in mode 'Load from CSV', None in the modes 'none' and 'constant'.
+
+        Raises
+        ------
+        ValueError
+            If the mode is 'Load from CSV' and no file is set.
+        """
+        if self.injection_mode != "Load from CSV":
+            return None
+        if self.injection is None:
+            raise ValueError(
+                "[protocols].injection_mode = 'Load from CSV' needs "
+                "[protocols].injection: set the file, or choose injection_mode = "
+                "'constant' or 'none' (no injection)."
+            )
+        return self.injection
 
 
 def _parse_experiment_start_date(value: str | None) -> datetime:
@@ -411,25 +446,27 @@ class ExperimentStartConfig:
     """
 
     experiment_start: str = field(
-        default="injection start",
+        default="baseline",
         metadata={
             "name": "Time zero",
             "help": (
                 "What defines the start of the experiment, from which relative times "
-                "count ([[data_interval]] and the time of the results): the earliest "
-                "start in the injection protocol, the first image in the imaging "
-                "protocols, the baseline image or a chosen image (their dates in the "
-                "imaging protocols), or a date given here. The protocol setup stores "
-                "it in <results>/setup/protocols/experiment.json; after changing "
-                "this, store it again (Preprocessing → Start of the experiment, or the "
+                "count ([[data_interval]] and the time of the results): the baseline "
+                "image (the default), the first image in the imaging protocols or a "
+                "chosen image (their dates in the imaging protocols), the earliest "
+                "start in the injection protocol (needs injection mode 'Load from "
+                "CSV'; a constant injection starts at time zero), or a date given here. "
+                "The protocol setup stores it in "
+                "<results>/setup/protocols/experiment.json; after changing this, "
+                "store it again (Preprocessing → Start of the experiment, or the "
                 "wizard's last step)."
             ),
-            "options": ["injection start", "first image", "baseline", "image", "date"],
+            "options": ["baseline", "first image", "image", "injection start", "date"],
             "group": "Experiment start",
         },
     )
-    """Rule for the start of the experiment: 'injection start', 'first image',
-    'baseline', 'image' or 'date'."""
+    """Rule for the start of the experiment: 'baseline', 'first image', 'image',
+    'injection start' or 'date'."""
     experiment_start_image: Path | None = field(
         default=None,
         metadata={
@@ -463,7 +500,7 @@ class ExperimentStartConfig:
         """Read the keys of the start of the experiment from a flat [protocols]
         section, and check those the chosen rule needs."""
         self.experiment_start = _normalize_mode(
-            sec.get("experiment_start", "injection start"),
+            sec.get("experiment_start", "baseline"),
             _SUPPORTED_EXPERIMENT_STARTS,
             key="[protocols].experiment_start",
         )

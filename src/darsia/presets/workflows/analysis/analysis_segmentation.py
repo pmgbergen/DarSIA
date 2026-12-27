@@ -21,6 +21,7 @@ from darsia.presets.workflows.analysis.progress import (
 )
 from darsia.presets.workflows.analysis.scalar_products import (
     analysis_scalar_products,
+    check_rescaling_possible,
     requires_rescaled_modes,
 )
 from darsia.presets.workflows.analysis.streaming import publish_stream_images
@@ -99,6 +100,12 @@ def analysis_segmentation_from_context(
     segmentation_contours = SegmentationContours(segmentation_config.config)
     requested_modes = segmentation_contours.requested_modes()
     need_rescaled = requires_rescaled_modes(requested_modes)
+    if need_rescaled:
+        check_rescaling_possible(
+            getattr(color_to_mass_analysis, "fluid_model", None),
+            experiment.injection_protocol,
+            "Segmentation",
+        )
     exporter = ImageExportFormats(ctx.config, segmentation_config.formats or ["jpg"])
 
     # Loop over images and analyze

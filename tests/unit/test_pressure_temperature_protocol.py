@@ -14,6 +14,7 @@ from PIL import Image
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.results_folder import (
+    INJECTION,
     PRESSURE_TEMPERATURE,
     _has_configured_protocol_files,
     experiment_json,
@@ -84,7 +85,6 @@ baseline = "img_0001.JPG"
 results = "{(tmp_path / "results").as_posix()}"
 
 [protocols]
-injection = "{(tmp_path / "protocols" / "injection.csv").as_posix()}"
 imaging_mode = "ctime"
 {protocols}
 
@@ -175,17 +175,19 @@ def test_analysis_needs_the_protocol_setup(tmp_path: Path) -> None:
 
 
 def test_protocol_status_follows_the_stored_protocols(tmp_path: Path) -> None:
-    injection = tmp_path / "injection.csv"
-    injection.touch()
     merged = {
         "data": {"results": (tmp_path / "results").as_posix()},
-        "protocols": {"injection": injection.as_posix()},
+        "protocols": {"injection_mode": "constant"},
     }
     assert not _has_configured_protocol_files(merged)
     stored = protocol_csv(tmp_path / "results", PRESSURE_TEMPERATURE)
     stored.parent.mkdir(parents=True)
     stored.touch()
-    # The stored start of the experiment is needed as well
-    assert not _has_configured_protocol_files(merged)
     experiment_json(tmp_path / "results").touch()
+    # The stored injection protocol is needed as well, unless there is no injection
+    assert not _has_configured_protocol_files(merged)
+    protocol_csv(tmp_path / "results", INJECTION).touch()
+    assert _has_configured_protocol_files(merged)
+    protocol_csv(tmp_path / "results", INJECTION).unlink()
+    merged["protocols"]["injection_mode"] = "none"
     assert _has_configured_protocol_files(merged)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -20,6 +21,7 @@ from darsia.presets.workflows.config.sections import (
     required_sections,
 )
 from darsia.presets.workflows.results_folder import (
+    INJECTION,
     PRESSURE_TEMPERATURE,
     experiment_json,
     protocol_csv,
@@ -96,27 +98,19 @@ def _overwrite_conflicts(paths: Iterable[Path]) -> list[Path]:
 
 
 def _generation_targets(
-    config: FluidFlowerConfig,
-    imaging_targets: dict[Path, Path],
-    injection_path: Path | None,
+    config: FluidFlowerConfig, imaging_targets: dict[Path, Path]
 ) -> list[Path]:
-    """Targets that generation would actually write to, given the configured modes.
+    """Files of the user that generation would overwrite, given the configured modes.
 
-    Excludes any target whose protocol type is set to 'Load from CSV' (already
-    authored / left to the user): those are never overwritten when they already
-    exist, so an existing file there is not an overwrite conflict. (A 'Load from
-    CSV' injection target that doesn't exist yet still gets an empty template
-    written, but creating a new file is never an overwrite conflict either way.)
+    Only generated imaging protocols: in mode 'Load from CSV' they are the user's and
+    never written. The injection protocol of the user is never overwritten either (a
+    missing one gets an empty template, which overwrites nothing); the stored
+    protocols in <results>/setup/protocols are products of the setup, always
+    rewritten.
     """
-    targets = []
-    if config.protocols.imaging_mode != "Load from CSV":
-        targets.extend(imaging_targets.values())
-    if (
-        injection_path is not None
-        and config.protocols.injection_mode != "Load from CSV"
-    ):
-        targets.append(injection_path)
-    return targets
+    if config.protocols.imaging_mode == "Load from CSV":
+        return []
+    return list(imaging_targets.values())
 
 
 def preview_protocol_setup_conflicts(path: Path | list[Path]) -> list[Path]:
@@ -128,9 +122,7 @@ def preview_protocol_setup_conflicts(path: Path | list[Path]) -> list[Path]:
     imaging_targets = _imaging_protocol_paths(
         config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocols.injection, "injection")
-    targets = _generation_targets(config, imaging_targets, injection_path)
-    return _overwrite_conflicts(targets)
+    return _overwrite_conflicts(_generation_targets(config, imaging_targets))
 
 
 def _extract_imaging_protocol_dataframe(
@@ -271,7 +263,7 @@ def _write_csv(df: pd.DataFrame, path: Path) -> None:
 _VOLUMETRIC_INJECTION_RATE_UNITS = ("mL/s", "mL/min", "mL/hr")
 
 
-def _write_injection_template(
+def _write_constant_injection(
     path: Path,
     start: datetime,
     end: datetime,
@@ -280,7 +272,7 @@ def _write_injection_template(
     rate_unit: str = "kg/s",
     density: float = 0.0,
 ) -> None:
-    """Write a single-row injection protocol at a constant rate for the whole run.
+    """Write a single-row injection protocol at a constant rate from start to end.
 
     `rate_unit` selects the csv column DarSIA's read side expects for that unit;
     the raw value is written as entered, unconverted. `density` (kg/m3) is only
@@ -322,16 +314,34 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
     Raises
     ------
     ValueError
-        If no injection protocol is configured, or it has no injections.
+        If the experiment has no injection protocol of the user (injection_mode
+        'none' or 'constant'), the protocol file is missing, or it has no
+        injections.
     """
-    injection = config.protocols.injection
-    path = _protocol_path(injection, "injection")
+    mode = config.protocols.injection_mode
     other_rule = "or choose another rule in [protocols].experiment_start"
-    if path is None or not path.exists():
+    if mode == "none":
         raise ValueError(
-            "The start of the experiment is the earliest injection start, but no "
-            "injection protocol is configured or found ([protocols].injection): "
-            f"configure one, {other_rule}."
+            "The start of the experiment is the earliest injection start, but the "
+            "experiment has no injection protocol ([protocols].injection_mode = "
+            "'none'): choose another rule in [protocols].experiment_start."
+        )
+    if mode == "constant":
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but a "
+            "constant injection ([protocols].injection_mode = 'constant') starts at "
+            "the start of the experiment: choose the start itself in "
+            "[protocols].experiment_start, for example the image or the date when "
+            "the injection began."
+        )
+    injection = config.protocols.injection_protocol()
+    assert injection is not None
+    path = _protocol_path(injection, "injection")
+    if not path.exists():
+        raise ValueError(
+            "The start of the experiment is the earliest injection start, but the "
+            f"injection protocol {path} does not exist: run the protocol setup "
+            f"(user_interface_preprocessing --protocol), {other_rule}."
         )
     start = darsia.InjectionProtocol(injection).start
     if start is None:
@@ -442,16 +452,77 @@ def _store_experiment_start(
     )
 
 
+def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> None:
+    """Store the injection protocol the analyses use (`protocol_csv`).
+
+    In mode 'constant' it is a single row of the values in [protocols], from the
+    start of the experiment to the last image in the imaging protocols; in mode
+    'Load from CSV' a copy of the user's file, after it is checked; in mode 'none' no
+    protocol, and a stored one is removed. Always rewritten: the stored protocol is a
+    product of the setup, not input.
+
+    Raises
+    ------
+    ValueError
+        If the last image is before the start (mode 'constant'), or the user's file
+        does not exist (mode 'Load from CSV').
+    FileNotFoundError
+        If the imaging protocols do not exist yet (mode 'constant').
+    """
+    assert config.data is not None
+    assert config.protocols is not None
+    protocols = config.protocols
+    path = protocol_csv(config.data.results, INJECTION)
+    mode = protocols.injection_mode
+    if mode == "none":
+        path.unlink(missing_ok=True)
+        return
+    if mode == "constant":
+        end = max(p.df["datetime"].max() for p in _imaging_protocols(config))
+        end = pd.Timestamp(end).to_pydatetime()
+        if end < start:
+            raise ValueError(
+                f"A constant injection runs from the start of the experiment ({start}) "
+                f"to the last image ({end}), but the last image is before the start: "
+                "check [protocols].experiment_start."
+            )
+        _write_constant_injection(
+            path,
+            start,
+            end,
+            protocols.injection_rate,
+            protocols.injection_coordinates,
+            protocols.injection_rate_unit,
+            protocols.injection_density,
+        )
+    else:
+        injection = protocols.injection_protocol()
+        user_file = _protocol_path(injection, "injection")
+        assert injection is not None and user_file is not None
+        if not user_file.exists():
+            raise ValueError(
+                f"The injection protocol {user_file} does not exist: run the protocol "
+                "setup (user_interface_preprocessing --protocol)."
+            )
+        # Checked, then kept in the format of the user
+        darsia.InjectionProtocol(injection)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(user_file, path)
+    logger.info("Saved injection protocol to %s", path)
+
+
 @required_sections("data", "protocols")
 def setup_experiment_start(path: Path | list[Path]) -> datetime:
-    """Store the start of the experiment.
+    """Store the start of the experiment, and the injection protocol.
 
     The start follows the rule [protocols].experiment_start, worked out from the
     protocols that the protocol setup generated or the user gave, and is stored in
-    `experiment_json`; relative times count from it. The step only reads the
-    protocol files and rewrites a product of the setup, so it needs no --force.
-    `setup_imaging_protocol` runs it at its end; it also runs on its own
-    (user_interface_preprocessing --experiment-start).
+    `experiment_json`; relative times count from it. The injection protocol the
+    analyses use is stored with it (`_store_injection_protocol`): a constant
+    injection starts at the start. The step only reads the protocol files and
+    rewrites products of the setup, so it needs no --force. `setup_imaging_protocol`
+    runs it at its end; it also runs on its own (user_interface_preprocessing
+    --experiment-start).
 
     Parameters
     ----------
@@ -466,9 +537,10 @@ def setup_experiment_start(path: Path | list[Path]) -> datetime:
     Raises
     ------
     ValueError
-        If the rule finds no start.
+        If the rule finds no start, or the injection protocol cannot be stored.
     FileNotFoundError
-        If the rule reads imaging protocols that do not exist yet.
+        If the rule or a constant injection reads imaging protocols that do not
+        exist yet.
     """
     logger.info("\033[92mStoring the start of the experiment...\033[0m")
 
@@ -478,6 +550,7 @@ def setup_experiment_start(path: Path | list[Path]) -> datetime:
     assert config.protocols is not None
 
     start, defined_by = _experiment_start(config)
+    _store_injection_protocol(config, start)
     _store_experiment_start(config, start, defined_by)
     return start
 
@@ -530,15 +603,18 @@ def setup_imaging_protocol(
     force: bool = False,
     show: bool = False,
 ) -> None:
-    """Generate imaging and injection protocol CSV templates, and store the start of
-    the experiment and the pressure-temperature protocol the analyses use.
+    """Generate the imaging protocols and an empty injection-protocol template, and
+    store the start of the experiment and the protocols the analyses use.
 
-    Both are stored in `<results>/setup/protocols`. The start is stored by
-    `setup_experiment_start`, which also runs on its own
-    (user_interface_preprocessing --experiment-start) to store it again without
-    regenerating the templates. The pressure-temperature protocol (`protocol_csv`)
-    comes from the values in [protocols] (mode 'constant') or from the user's file
-    (mode 'Load from CSV'), which is input only.
+    The imaging protocols are written at the paths in [protocols.imaging] (not in mode
+    'Load from CSV'); with injection mode 'Load from CSV', a missing file of the user
+    gets an empty template to fill in. The start, the injection and the
+    pressure-temperature protocols are stored in `<results>/setup/protocols`. The
+    start and the injection protocol are stored by `setup_experiment_start`, which
+    also runs on its own (user_interface_preprocessing --experiment-start) to store
+    them again without regenerating the imaging protocols. The pressure-temperature
+    protocol (`protocol_csv`) comes from the values in [protocols] (mode 'constant')
+    or from the user's file (mode 'Load from CSV'), which is input only.
     """
     logger.info("\033[92mSetting up protocol CSV templates...\033[0m")
     del show
@@ -560,16 +636,14 @@ def setup_imaging_protocol(
     imaging_targets = _imaging_protocol_paths(
         config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocols.injection, "injection")
+    injection_path = _protocol_path(config.protocols.injection_protocol(), "injection")
 
     for imaging_path in imaging_targets.values():
         _assert_csv(imaging_path, "imaging")
     if injection_path is not None:
         _assert_csv(injection_path, "injection")
 
-    conflicts = _overwrite_conflicts(
-        _generation_targets(config, imaging_targets, injection_path)
-    )
+    conflicts = _overwrite_conflicts(_generation_targets(config, imaging_targets))
     if conflicts and not force:
         conflict_text = ", ".join(str(path) for path in conflicts)
         raise FileExistsError(
@@ -583,10 +657,13 @@ def setup_imaging_protocol(
             f"Supported values are: {sorted(_SUPPORTED_MODES)}."
         )
 
-    global_start_reference = _resolve_global_start_reference(config, imaging_targets)
+    # The imaging anchor only anchors interval imaging
+    global_start_reference = (
+        _resolve_global_start_reference(config, imaging_targets)
+        if mode == "interval"
+        else None
+    )
 
-    overall_start: datetime | None = None
-    overall_end: datetime | None = None
     suffix = config.data.baseline.suffix
     for folder, imaging_path in imaging_targets.items():
         files = natsorted(
@@ -598,12 +675,6 @@ def setup_imaging_protocol(
                 f"No image files with suffix {suffix} found in {folder}."
             )
 
-        folder_start = (
-            global_start_reference
-            if global_start_reference is not None
-            else _resolve_start_reference(config, folder, files)
-        )
-
         if mode == "Load from CSV":
             if not imaging_path.exists():
                 raise FileNotFoundError(
@@ -612,56 +683,34 @@ def setup_imaging_protocol(
                     "Author it by hand, or choose 'exif'/'ctime'/'interval' to "
                     "generate it instead."
                 )
-            end = pd.to_datetime(pd.read_csv(imaging_path)["datetime"]).max()
-            end = end.to_pydatetime()
-        else:
-            if mode == "interval":
-                interval_map = config.protocols.imaging_interval_seconds or {}
-                if folder not in interval_map:
-                    raise ValueError(
-                        f"Missing imaging interval (seconds) for folder {folder}. Set "
-                        "it in [protocols.imaging_interval_seconds]."
-                    )
-                imaging_df = pd.DataFrame(
-                    {
-                        "path": [f.relative_to(folder).as_posix() for f in files],
-                        "datetime": _build_interval_datetimes(
-                            files, folder_start, interval_map[folder]
-                        ),
-                    }
+            continue
+        if mode == "interval":
+            interval_map = config.protocols.imaging_interval_seconds or {}
+            if folder not in interval_map:
+                raise ValueError(
+                    f"Missing imaging interval (seconds) for folder {folder}. Set "
+                    "it in [protocols.imaging_interval_seconds]."
                 )
-            else:
-                imaging_df = _extract_imaging_protocol_dataframe(files, mode, folder)
-            _write_csv(imaging_df, imaging_path)
-            logger.info("Saved imaging protocol CSV to %s", imaging_path)
-            end = pd.to_datetime(imaging_df["datetime"]).max().to_pydatetime()
-
-        if overall_start is None:
-            overall_start = folder_start
-        overall_end = end if overall_end is None else max(overall_end, end)
-
-    assert (
-        overall_start is not None
-    ), "No imaging data found; cannot determine overall start time."
-    assert (
-        overall_end is not None
-    ), "No imaging data found; cannot determine overall end time."
-    if injection_path is not None:
-        if config.protocols.injection_mode == "constant":
-            _write_injection_template(
-                injection_path,
-                overall_start,
-                overall_end,
-                config.protocols.injection_rate,
-                config.protocols.injection_coordinates,
-                config.protocols.injection_rate_unit,
-                config.protocols.injection_density,
+            folder_start = (
+                global_start_reference
+                if global_start_reference is not None
+                else _resolve_start_reference(config, folder, files)
             )
-            logger.info("Saved injection protocol CSV template to %s", injection_path)
-        elif not injection_path.exists():
-            _write_empty_injection_template(injection_path)
-            logger.info(
-                "Saved empty injection protocol CSV template to %s", injection_path
+            imaging_df = pd.DataFrame(
+                {
+                    "path": [f.relative_to(folder).as_posix() for f in files],
+                    "datetime": _build_interval_datetimes(
+                        files, folder_start, interval_map[folder]
+                    ),
+                }
             )
+        else:
+            imaging_df = _extract_imaging_protocol_dataframe(files, mode, folder)
+        _write_csv(imaging_df, imaging_path)
+        logger.info("Saved imaging protocol CSV to %s", imaging_path)
+
+    if injection_path is not None and not injection_path.exists():
+        _write_empty_injection_template(injection_path)
+        logger.info("Saved empty injection protocol CSV template to %s", injection_path)
     start = setup_experiment_start(path)
     _store_pressure_temperature_protocol(config, start)

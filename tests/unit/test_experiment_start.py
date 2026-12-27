@@ -9,14 +9,17 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from PIL import Image
 
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.results_folder import (
+    INJECTION,
     experiment_json,
     has_workflow_output,
+    protocol_csv,
 )
 from darsia.presets.workflows.setup.setup_protocols import (
     setup_experiment_start,
@@ -97,7 +100,11 @@ def _experiment(path: Path) -> darsia.ProtocolledExperiment:
 
 def test_start_is_the_earliest_injection_start(tmp_path: Path) -> None:
     later = INJECTION_START + timedelta(hours=2)
-    path = _config(tmp_path, _injection(tmp_path, [later, INJECTION_START]))
+    path = _config(
+        tmp_path,
+        'experiment_start = "injection start"\n'
+        + _injection(tmp_path, [later, INJECTION_START]),
+    )
     setup_imaging_protocol(path)
 
     assert _stored_start(tmp_path) == {
@@ -107,10 +114,75 @@ def test_start_is_the_earliest_injection_start(tmp_path: Path) -> None:
     assert _experiment(path).experiment_start == INJECTION_START
 
 
-def test_start_of_a_constant_injection_is_the_first_image(tmp_path: Path) -> None:
-    path = _config(tmp_path, f'injection = "{(tmp_path / "injection.csv").as_posix()}"')
+def test_injection_start_of_a_constant_injection_is_refused(tmp_path: Path) -> None:
+    """A constant injection starts at the start of the experiment: circular."""
+    path = _config(
+        tmp_path, 'experiment_start = "injection start"\ninjection_mode = "constant"'
+    )
+    with pytest.raises(ValueError, match="constant injection .* starts at the start"):
+        setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()
+
+
+def _stored_injection(tmp_path: Path) -> pd.DataFrame:
+    return pd.read_csv(protocol_csv(tmp_path / "results", INJECTION))
+
+
+def test_constant_injection_follows_the_start(tmp_path: Path) -> None:
+    """The stored constant injection runs from the start of the experiment to the last
+    image; storing the start again moves it, and the mode 'none' removes it."""
+    last_image = FIRST_IMAGE + timedelta(minutes=1)
+    path = _config(tmp_path, 'injection_mode = "constant"')
     setup_imaging_protocol(path)
-    assert _stored_start(tmp_path)["start"] == FIRST_IMAGE.isoformat()
+    stored = _stored_injection(tmp_path)
+    assert pd.to_datetime(stored["start"]).tolist() == [FIRST_IMAGE]
+    assert pd.to_datetime(stored["end"]).tolist() == [last_image]
+    assert _experiment(path).injection_protocol.start == FIRST_IMAGE
+
+    date = FIRST_IMAGE + timedelta(seconds=30)
+    rule = f'experiment_start = "date"\nexperiment_start_date = "{date}"\n'
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "[protocols]\n", "[protocols]\n" + rule
+        ),
+        encoding="utf-8",
+    )
+    setup_experiment_start(path)
+    assert pd.to_datetime(_stored_injection(tmp_path)["start"]).tolist() == [date]
+
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"constant"', '"none"'),
+        encoding="utf-8",
+    )
+    setup_experiment_start(path)
+    assert not protocol_csv(tmp_path / "results", INJECTION).exists()
+    assert _experiment(path).injection_protocol is None
+
+
+def test_constant_injection_needs_a_start_before_the_last_image(
+    tmp_path: Path,
+) -> None:
+    date = FIRST_IMAGE + timedelta(days=1)
+    path = _config(
+        tmp_path,
+        'injection_mode = "constant"\nexperiment_start = "date"\n'
+        f'experiment_start_date = "{date}"',
+    )
+    with pytest.raises(ValueError, match="last image is before the start"):
+        setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()
+
+
+def test_injection_from_csv_is_stored(tmp_path: Path) -> None:
+    """The analyses read the stored copy of the user's file, in its format."""
+    path = _config(tmp_path, _injection(tmp_path, [INJECTION_START]))
+    setup_imaging_protocol(path)
+    user_file = tmp_path / "injection.csv"
+    assert protocol_csv(tmp_path / "results", INJECTION).read_bytes() == (
+        user_file.read_bytes()
+    )
+    user_file.unlink()
+    assert _experiment(path).injection_protocol.start == INJECTION_START
 
 
 def test_start_needs_injections(tmp_path: Path) -> None:
@@ -118,7 +190,8 @@ def test_start_needs_injections(tmp_path: Path) -> None:
     injection = tmp_path / "injection.csv"
     path = _config(
         tmp_path,
-        f'injection_mode = "Load from CSV"\ninjection = "{injection.as_posix()}"',
+        'experiment_start = "injection start"\ninjection_mode = "Load from CSV"\n'
+        f'injection = "{injection.as_posix()}"',
     )
     with pytest.raises(ValueError, match="has no injections"):
         setup_imaging_protocol(path)
@@ -126,10 +199,23 @@ def test_start_needs_injections(tmp_path: Path) -> None:
     assert not experiment_json(tmp_path / "results").exists()
 
 
-def test_start_needs_an_injection_protocol(tmp_path: Path) -> None:
-    path = _config(tmp_path, "")
-    with pytest.raises(ValueError, match="no injection protocol"):
+def test_injection_start_needs_an_injection_protocol(tmp_path: Path) -> None:
+    path = _config(tmp_path, 'experiment_start = "injection start"')
+    with pytest.raises(ValueError, match="no injection protocol.*'none'"):
         setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()
+
+
+def test_defaults_are_no_injection_and_the_baseline(tmp_path: Path) -> None:
+    """By default, an experiment has no injection, and time zero is the baseline."""
+    path = _config(tmp_path, "")
+    setup_imaging_protocol(path)
+    assert _stored_start(tmp_path) == {
+        "start": FIRST_IMAGE.isoformat(),
+        "defined_by": "baseline",
+    }
+    assert not protocol_csv(tmp_path / "results", INJECTION).exists()
+    assert _experiment(path).injection_protocol is None
 
 
 def test_experiment_needs_the_stored_start(tmp_path: Path) -> None:
@@ -149,13 +235,6 @@ def test_experiment_uses_the_stored_start(tmp_path: Path) -> None:
         json.dumps({"start": stored.isoformat(), "defined_by": "injection start"})
     )
     assert _experiment(path).experiment_start == stored
-
-
-def test_default_rule_is_the_injection_start(tmp_path: Path) -> None:
-    config = FluidFlowerConfig(
-        _config(tmp_path, ""), require_data=False, require_results=False
-    )
-    assert config.protocols.experiment_start == "injection start"
 
 
 def test_start_is_the_first_image_of_all_folders(tmp_path: Path) -> None:
@@ -178,7 +257,9 @@ def test_start_is_the_date_of_the_baseline_in_the_imaging_protocol(
     """With an imaging protocol of the user, the date is that of the protocol, not
     the modification time of the file."""
     path = _config(
-        tmp_path, 'experiment_start = "baseline"', imaging_mode="Load from CSV"
+        tmp_path,
+        'experiment_start = "baseline"',
+        imaging_mode="Load from CSV",
     )
     baseline = FIRST_IMAGE - timedelta(days=3)
     (tmp_path / "imaging_images.csv").write_text(
@@ -212,7 +293,8 @@ def test_start_is_the_date_of_a_chosen_image(tmp_path: Path) -> None:
 def test_start_is_a_given_date(tmp_path: Path, value: str) -> None:
     """Quoted with a space or a 'T', or a TOML date without quotes."""
     path = _config(
-        tmp_path, f'experiment_start = "date"\nexperiment_start_date = {value}'
+        tmp_path,
+        f'experiment_start = "date"\nexperiment_start_date = {value}',
     )
     setup_imaging_protocol(path)
     assert _stored_start(tmp_path) == {

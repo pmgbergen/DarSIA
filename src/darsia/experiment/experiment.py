@@ -14,6 +14,7 @@ import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.time_data import TimeWindow
 from darsia.presets.workflows.results_folder import (
+    INJECTION,
     PRESSURE_TEMPERATURE,
     experiment_json,
     protocol_csv,
@@ -63,7 +64,7 @@ class ProtocolledExperiment:
     start : datetime
         Start of the experiment, as stored by the protocol setup (`experiment_json`).
     injection_protocol : Path | tuple[Path, str], optional
-        Injection protocol.
+        Injection protocol; None for an experiment without injection.
     pressure_temperature_protocol : Path | tuple[Path, str], optional
         Pressure-temperature protocol as stored by the protocol setup.
     blacklist_protocol : Path | tuple[Path, str] | dict, optional
@@ -112,8 +113,12 @@ class ProtocolledExperiment:
             self.imaging_protocols = None
             self._resolved_protocol_folders = []
         """Imaging protocol(s)."""
-        self.injection_protocol = darsia.InjectionProtocol(injection_protocol)
-        """Injection protocol."""
+        self.injection_protocol: darsia.InjectionProtocol | None = (
+            None
+            if injection_protocol is None
+            else darsia.InjectionProtocol(injection_protocol)
+        )
+        """Injection protocol; None for an experiment without injection."""
         self.pressure_temperature_protocol = darsia.PressureTemperatureProtocol(
             pressure_temperature_protocol
         )
@@ -145,11 +150,18 @@ class ProtocolledExperiment:
             raise ValueError(
                 "Multiple [data].folders require [protocols].imaging to be a per-folder table."
             )
-        # The start and the pressure-temperature protocol as stored by the protocol
-        # setup, not the inputs in [protocols]
+        # The start and the protocols as stored by the protocol setup, not the inputs
+        # in [protocols]
         start_file = experiment_json(config.data.results)
         pressure_temperature = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
-        for stored in (start_file, pressure_temperature):
+        injection = (
+            None
+            if config.protocols.injection_mode == "none"
+            else protocol_csv(config.data.results, INJECTION)
+        )
+        for stored in (start_file, pressure_temperature, injection):
+            if stored is None:
+                continue
             if not stored.exists():
                 raise FileNotFoundError(
                     f"No {stored.name} at {stored.parent}: run the protocol setup "
@@ -164,7 +176,7 @@ class ProtocolledExperiment:
             data=config.data.data,
             imaging_protocol=config.protocols.imaging,
             start=start,
-            injection_protocol=config.protocols.injection,
+            injection_protocol=injection,
             pressure_temperature_protocol=pressure_temperature,
             blacklist_protocol=config.protocols.blacklist,
         )

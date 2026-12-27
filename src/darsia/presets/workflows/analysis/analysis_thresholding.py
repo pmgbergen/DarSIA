@@ -27,6 +27,7 @@ from darsia.presets.workflows.analysis.progress import (
 )
 from darsia.presets.workflows.analysis.scalar_products import (
     analysis_scalar_products,
+    check_rescaling_possible,
     requires_rescaled_modes,
 )
 from darsia.presets.workflows.analysis.streaming import (
@@ -216,6 +217,12 @@ def analysis_thresholding_from_context(
     layer_names = list(thresholding_config.layers.keys())
     requested_modes = {layer.mode for layer in thresholding_config.layers.values()}
     need_rescaled = requires_rescaled_modes(requested_modes)
+    if need_rescaled:
+        check_rescaling_possible(
+            getattr(color_to_mass_analysis, "fluid_model", None),
+            experiment.injection_protocol,
+            "Thresholding",
+        )
     exporter = ImageExportFormats(config, thresholding_config.formats)
 
     # Extent tracking: one combined CSV for all layers' x/y mask extent, under

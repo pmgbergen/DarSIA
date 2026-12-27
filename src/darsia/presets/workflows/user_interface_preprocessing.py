@@ -55,8 +55,9 @@ def build_parser_for_preprocessing():
         "--experiment-start",
         action="store_true",
         help=(
-            "Store the start of the experiment again from the protocol files as they "
-            "are (no --force needed). Also run by --protocol."
+            "Store the start of the experiment, and the injection protocol, again "
+            "from the protocol files as they are (no --force needed). Also run by "
+            "--protocol."
         ),
     )
     parser.add_argument(

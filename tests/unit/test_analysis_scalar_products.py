@@ -3,10 +3,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 import darsia
 from darsia.presets.workflows.analysis.expert_knowledge import ExpertKnowledgeAdapter
-from darsia.presets.workflows.analysis.scalar_products import analysis_scalar_products
+from darsia.presets.workflows.analysis.scalar_products import (
+    analysis_scalar_products,
+    check_rescaling_possible,
+)
 from darsia.presets.workflows.config.roi import RoiConfig
 
 
@@ -53,6 +57,13 @@ def test_analysis_scalar_products_skips_rescaling_if_not_requested() -> None:
     assert rescaled is None
     assert "rescaled_mass" not in products
     assert co2.calls == 0
+
+
+def test_rescaling_needs_an_injection_protocol() -> None:
+    """An experiment without injection has no rescaled products."""
+    with pytest.raises(ValueError, match="injection_mode = 'none'"):
+        check_rescaling_possible(None, None, "Mass analysis")
+    check_rescaling_possible(None, SimpleNamespace(), "Mass analysis")
 
 
 def test_analysis_scalar_products_zero_detected_mass_uses_unit_scaling() -> None:

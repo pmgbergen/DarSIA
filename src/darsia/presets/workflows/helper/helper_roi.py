@@ -21,6 +21,7 @@ from darsia.presets.workflows.analysis.analysis_context import (
 from darsia.presets.workflows.analysis.expert_knowledge import ExpertKnowledgeAdapter
 from darsia.presets.workflows.analysis.scalar_products import (
     analysis_scalar_products,
+    check_rescaling_possible,
     requires_rescaled_modes,
 )
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
@@ -282,6 +283,12 @@ def helper_roi(cls: type[Rig], path: Path | list[Path], show: bool = False) -> N
         color_to_mass_analysis = _build_color_to_mass_analysis(
             config, experiment, fluidflower, restoration, expert_knowledge_adapter
         )
+        if requires_rescaled_modes({_normalize_mode(mode)}):
+            check_rescaling_possible(
+                color_to_mass_analysis.fluid_model,
+                experiment.injection_protocol,
+                "ROI helper",
+            )
         display_images = []
         for img in source_images:
             result = color_to_mass_analysis(img)

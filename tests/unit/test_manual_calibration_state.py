@@ -375,3 +375,31 @@ def test_only_full_resolution_without_reduction():
     assert state.available_levels == (1,)
     assert state.resolution_level == 1
     assert state.set_resolution(8) is False
+
+
+@pytest.mark.parametrize("injected", [None, 0.5])
+def test_mass_series_with_and_without_injection(injected):
+    """Without an injection protocol, the series hold the detected amounts only."""
+    state, _, _ = _make_state()
+    analysis = state.level.analysis
+    pH_analysis = analysis.call_pH_analysis
+    # Signals with a time; the masses of the full frame without the fields
+    analysis.call_pH_analysis = lambda color_interpretation: darsia.ScalarImage(
+        pH_analysis(color_interpretation).img, time=3600.0, **META
+    )
+    analysis.integrated_flash_and_mass = lambda pH, geometry: (1.0, 2.0)
+    state.experiment.injection_protocol = (
+        None
+        if injected is None
+        else SimpleNamespace(injected_mass=lambda date, roi: injected)
+    )
+    state.update_mass_analysis()
+    assert state.times["full"] == [1.0] * 3
+    assert state.integrated_mass["full"] == [3.0] * 3
+    assert state.max_detected_mass() == 3.0
+    if injected is None:
+        assert state.expected_mass["full"] == []
+        assert state.max_expected_mass() == 0.0
+    else:
+        assert state.expected_mass["full"] == [injected] * 3
+        assert state.max_expected_mass() == injected

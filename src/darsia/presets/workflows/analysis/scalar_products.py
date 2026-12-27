@@ -76,7 +76,8 @@ def rescale_basis(fluid_model: Any) -> str:
 def check_rescaling_possible(
     fluid_model: Any, injection_protocol: Any, step: str
 ) -> None:
-    """Raise early if rescaling needs a volumetric injection rate that is missing.
+    """Raise early if rescaling needs an injection protocol, or a volumetric injection
+    rate, that is missing.
 
     A single-phase fluid is rescaled on the injected volume.
 
@@ -85,10 +86,16 @@ def check_rescaling_possible(
     fluid_model : Any
         Fluid model.
     injection_protocol : Any
-        Injection protocol; protocols without `has_volume` (test doubles) pass.
+        Injection protocol, None for an experiment without injection; protocols
+        without `has_volume` (test doubles) pass the check of the volume rate.
     step : str
         Name of the step, for the error message.
     """
+    if injection_protocol is None:
+        raise ValueError(
+            f"{step}: rescaled products need an injection protocol, but "
+            "[protocols].injection_mode = 'none'."
+        )
     if rescale_basis(fluid_model) == "volume" and not getattr(
         injection_protocol, "has_volume", True
     ):

@@ -275,6 +275,11 @@ def _compute_wasserstein_distances(
     if not single_phase:
         avg_solubility = np.average(fluid_model.aqueous_capacity)
     injection_protocol = example_experiment.injection_protocol
+    if injection_protocol is None:
+        raise ValueError(
+            "The comparison needs an injection protocol, but "
+            "[protocols].injection_mode = 'none'."
+        )
 
     # Count total computations for progress tracking
     for time, uncertainty in times:

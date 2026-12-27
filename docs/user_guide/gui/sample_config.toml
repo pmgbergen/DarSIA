@@ -118,8 +118,9 @@ constant_depth = 0.01           # meters
 
 [protocols]
 imaging_mode = "exif"
+injection_mode = "Load from CSV"      # default "none" (no injection), or "constant"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
-experiment_start = "injection start"  # or "first image", "baseline", "image", "date"
+experiment_start = "injection start"  # default "baseline"; or "first image", "image", "date"
 pressure_temperature_mode = "constant"  # or "Load from CSV" with pressure_temperature = "<file>.csv"
 pressure_bar = 1.013
 temperature_celsius = 20.0
