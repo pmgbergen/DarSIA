@@ -9,7 +9,7 @@ import scipy.ndimage
 import skimage
 
 import darsia
-from darsia.restoration import median_kernels
+from darsia.restoration import window_kernels
 from darsia.restoration.averaging import REV
 from darsia.restoration.restoration import Restoration
 
@@ -33,7 +33,7 @@ class Median(Restoration):
 
     The median is taken on integer levels: the range of each channel is mapped to
     `LEVELS` (4096, 12 bit), so values are resolved to ``(max - min) / 4095``. Compiled
-    kernels (:mod:`darsia.restoration.median_kernels`) slide a histogram along each row;
+    kernels (:mod:`darsia.restoration.window_kernels`) slide a histogram along each row;
     their time grows with the window. The grown windows are counted at their pixels
     only. Without numba, :func:`skimage.filters.rank.median` gives the same median,
     slower.
@@ -168,10 +168,10 @@ class Median(Restoration):
 
     def _median_levels(self, levels: np.ndarray) -> np.ndarray:
         """Median of the levels, with the grown windows where they serve."""
-        medians = median_kernels.masked_median(levels, self.weight, self.size)
+        medians = window_kernels.masked_median(levels, self.weight, self.size)
         if medians is not None:
             for size, indices in self.growth:
-                medians[indices] = median_kernels.masked_median_at(
+                medians[indices] = window_kernels.masked_median_at(
                     levels, self.weight, size, indices
                 )
             return medians

@@ -1,6 +1,9 @@
-"""Compiled kernels for the median over square windows, of the pixels a weight selects.
+"""Compiled kernels for statistics over square windows, of the pixels a weight selects.
 
-`skimage.filters.rank.median` updates a histogram of the window as it moves and, at
+All windows follow one convention: the window of pixel ``i`` spans ``i - size // 2`` to
+``i - size // 2 + size - 1`` in each direction, clipped at the borders.
+
+**Median.** `skimage.filters.rank.median` updates a histogram of the window as it moves and, at
 each pixel, counts through it from the lowest level, so its time grows with the window
 and with the level of the median (more levels are slower). The kernels slide a histogram along
 each row (Huang) and keep the median and the count below it while they slide, so the
@@ -9,8 +12,7 @@ cores. The time grows with the window height, not with the number of levels.
 
 The median is the one of skimage:
 
-- the window of pixel ``i`` spans ``i - size // 2`` to ``i - size // 2 + size - 1`` in
-  each direction, clipped at the borders;
+- the window as above;
 - the median is the smallest level whose cumulative count exceeds half of the selected
   pixels in the window;
 - a window without a selected pixel gives 0.
