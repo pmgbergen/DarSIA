@@ -147,14 +147,14 @@ def _stored_injection(tmp_path: Path) -> pd.DataFrame:
 
 
 def test_constant_injection_follows_the_start(tmp_path: Path) -> None:
-    """The stored constant injection runs from the start of the experiment to the last
-    image; storing the start again moves it, and the mode 'none' removes it."""
-    last_image = FIRST_IMAGE + timedelta(minutes=1)
+    """The stored constant injection runs from time zero to the last image, in time
+    since the start; storing a later start again shortens it, and the mode 'none'
+    removes it."""
     path = _config(tmp_path, 'injection_mode = "constant"')
     setup_imaging_protocol(path)
     stored = _stored_injection(tmp_path)
-    assert pd.to_datetime(stored["start"]).tolist() == [FIRST_IMAGE]
-    assert pd.to_datetime(stored["end"]).tolist() == [last_image]
+    assert stored["start_s"].tolist() == [0.0]
+    assert stored["end_s"].tolist() == [60.0]
     assert _experiment(path).injection_protocol.df["start_s"].tolist() == [0.0]
 
     date = FIRST_IMAGE + timedelta(seconds=30)
@@ -166,7 +166,9 @@ def test_constant_injection_follows_the_start(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     setup_experiment_start(path)
-    assert pd.to_datetime(_stored_injection(tmp_path)["start"]).tolist() == [date]
+    stored = _stored_injection(tmp_path)
+    assert stored["start_s"].tolist() == [0.0]
+    assert stored["end_s"].tolist() == [30.0]
 
     path.write_text(
         path.read_text(encoding="utf-8").replace('"constant"', '"none"'),

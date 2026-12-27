@@ -320,13 +320,22 @@ volume rate), `injection_coordinates` (x, y in meters) and the optional
 the start of the experiment (time zero) to the last image; no file of yours is
 needed. Choose the start of the experiment accordingly, for example the image or the
 date when the injection began. In the mode `"Load from CSV"`, `injection` is a CSV
-with the columns `id`, `location_x`, `location_y`, `start`, `end` and a rate column
-(`rate_kg/s`, `rate_g/min`, `rate_mL/min`, `rate_sccm` with `density kg/m3`, ...);
-if it does not exist yet, the protocol setup writes an empty template to fill in.
+(or `["<file>.xlsx", "Sheet1"]`) with the columns `id`, `location_x`, `location_y`,
+the start and the end of each injection, and a rate column (`rate_kg/s`,
+`rate_g/min`, `rate_mL/min`, `rate_sccm` with `density kg/m3`, ...); if it does not
+exist yet, the protocol setup writes an empty template to fill in. The start and the
+end are dates under the headers `start` and `end`, or times since the start of the
+experiment under `start_s`, `start_min`, `start_h`, `start_hh:mm`, `start_hh:mm:ss`
+or `start_dd:hh:mm:ss` (the same for `end`), in the formats of the time column of the
+pressure-temperature protocol below. The injected amount until an image counts each
+injection up to the time of the image, also an injection before time zero.
 
 Like the pressure-temperature protocol below, these are inputs only: the protocol
 setup stores the injection protocol in `<results>/setup/protocols/injection.csv`, and
-the analyses read only that file.
+the analyses read only that file. A constant injection is stored in time since the
+start (`start_s` = 0, `end_s` at the last image); a file of yours as given (a sheet as
+CSV, with its time cells in the format of their header), converted when the analyses
+load it.
 
 The pressure-temperature protocol is used for **every** fluid: densities (and, for
 CO₂, solubility) depend on pressure and temperature, including their gradients over
@@ -363,8 +372,9 @@ need no date for it.
 - `"first image"`: the earliest image in the imaging protocols, over all folders;
 - `"image"`: the date of `experiment_start_image` in the imaging protocols;
 - `"injection start"`: the earliest start in the injection protocol (needs
-  `injection_mode = "Load from CSV"`; a constant injection starts at the start of
-  the experiment);
+  `injection_mode = "Load from CSV"` with dates under `start`: times since the start
+  count from the very start they would define; a constant injection starts at the
+  start of the experiment);
 - `"date"`: `experiment_start_date`, a local date without a time zone, e.g.
   `"2026-01-01 12:00:00"`.
 

@@ -282,14 +282,14 @@ _VOLUMETRIC_INJECTION_RATE_UNITS = ("mL/s", "mL/min", "mL/hr")
 
 def _write_constant_injection(
     path: Path,
-    start: datetime,
-    end: datetime,
+    duration: float,
     rate: float,
     coordinates: tuple[float, float],
     rate_unit: str = "kg/s",
     density: float = 0.0,
 ) -> None:
-    """Write a single-row injection protocol at a constant rate from start to end.
+    """Write a single-row injection protocol at a constant rate, in time since the
+    start of the experiment: from time zero for `duration` seconds.
 
     `rate_unit` selects the csv column DarSIA's read side expects for that unit;
     the raw value is written as entered, unconverted. `density` (kg/m3) is only
@@ -302,8 +302,8 @@ def _write_constant_injection(
         "id": [1],
         "location_x": [coordinates[0]],
         "location_y": [coordinates[1]],
-        "start": [start],
-        "end": [end],
+        "start_s": [0.0],
+        "end_s": [duration],
         rate_column: [rate],
     }
     if rate_unit in _VOLUMETRIC_INJECTION_RATE_UNITS and density > 0:
@@ -490,8 +490,8 @@ def _store_experiment_start(
 def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> None:
     """Store the injection protocol the analyses use (`protocol_csv`).
 
-    In mode 'constant' it is a single row of the values in [protocols], from the
-    start of the experiment to the last image in the imaging protocols; in mode
+    In mode 'constant' it is a single row of the values in [protocols], in time since
+    the start: from time zero to the last image in the imaging protocols; in mode
     'Load from CSV' the user's table as given (`_store_user_table`), after it is
     checked; in mode 'none' no protocol, and a stored one is removed. Always
     rewritten: the stored protocol is a product of the setup, not input.
@@ -523,8 +523,7 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
             )
         _write_constant_injection(
             path,
-            start,
-            end,
+            (end - start).total_seconds(),
             protocols.injection_rate,
             protocols.injection_coordinates,
             protocols.injection_rate_unit,
