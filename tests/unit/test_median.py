@@ -13,7 +13,7 @@ import scipy.ndimage
 import skimage
 
 import darsia
-from darsia.restoration import median_kernels
+from darsia.restoration import window_kernels
 
 SHAPE = (40, 50)
 RNG = np.random.default_rng(0)
@@ -33,7 +33,7 @@ WEIGHTS = {
 }
 """Weights for the kernels; with few pores, some windows hold none."""
 needs_numba = pytest.mark.skipif(
-    not median_kernels.NUMBA_AVAILABLE, reason="The kernels require numba."
+    not window_kernels.NUMBA_AVAILABLE, reason="The kernels require numba."
 )
 
 
@@ -112,8 +112,8 @@ def test_the_kernels_give_the_median_of_skimage(dtype, num_levels, size, weight)
             levels, np.ones((size, size), dtype=bool), mask=weight
         )
 
-    medians = median_kernels.masked_median(levels, weight, size)
-    at_pixels = median_kernels.masked_median_at(levels, weight, size, pixels)
+    medians = window_kernels.masked_median(levels, weight, size)
+    at_pixels = window_kernels.masked_median_at(levels, weight, size, pixels)
 
     assert medians.dtype == dtype and at_pixels.dtype == dtype
     np.testing.assert_array_equal(medians, expected)
@@ -131,7 +131,7 @@ def test_without_numba_skimage_gives_the_same_median(monkeypatch):
     assert median.growth and len(median.zero_indices[0]) > 0
 
     with_numba = median(signal)
-    monkeypatch.setattr(median_kernels, "NUMBA_AVAILABLE", False)
+    monkeypatch.setattr(window_kernels, "NUMBA_AVAILABLE", False)
     without_numba = median(signal)
 
     np.testing.assert_array_equal(with_numba, without_numba)
