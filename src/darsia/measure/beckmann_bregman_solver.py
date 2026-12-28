@@ -135,17 +135,19 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         kantorovich_potential: np.ndarray,
         tol=1e-6,
     ):
-        """Compute the kantorovich potential from the normal flux
+        """Compute the Kantorovich potential from the normal flux.
 
-        Args:
-            flat_mass_diff (np.ndarray): difference of mass distributions
-            flux (np.ndarray): flux on the faces
-            kantorovich_potential (np.ndarray): initial guess for the Kantorovich
-                potential, updated in-place
-
-        Returns:
-            np.ndarray: kantorovich potential
-
+        Parameters
+        ----------
+        flat_mass_diff : np.ndarray
+            Difference of mass distributions.
+        flux : np.ndarray
+            Flux on the faces.
+        kantorovich_potential : np.ndarray
+            Initial guess for the Kantorovich potential, updated in-place with the
+            solution.
+        tol : float, optional
+            Relative tolerance of the weighted Poisson solve. Defaults to 1e-6.
         """
         _, face_weights_inv = self._compute_face_weight(flux)
         transport_density_faces = self.transport_density_faces(flux)
