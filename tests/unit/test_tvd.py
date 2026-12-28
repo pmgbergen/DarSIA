@@ -13,7 +13,8 @@ kernels, a primal-dual method); only the calls change:
 - TV inpainting (omega = 0 in the holes) of constant data gives that constant;
 - a call does not depend on the calls before it;
 - split Bregman refuses a field with channels;
-- the isotropic shrinkage takes float32 and a mu per pixel.
+- isotropic split Bregman takes float32 and any dim (a field constant along the third
+  axis gives the 2D result in each slice), and refuses a mu or ell per pixel.
 
 Tests marked ``xfail(strict=True)`` fail with today's code for the reason they name,
 and pass once it is removed; strict, so pytest reports the fix and the marker comes
@@ -22,7 +23,6 @@ off. Each names the exception it expects, so a failure of another kind still fai
 
 import numpy as np
 import pytest
-from numba.core.errors import TypingError
 
 import darsia
 
@@ -36,7 +36,6 @@ CHECKERBOARD = (
     "one Jacobi sweep per Bregman iteration (the default solver) leaves a checkerboard "
     "where omega = 0"
 )
-SHRINKAGE = "the compiled isotropic shrinkage takes a scalar threshold only"
 
 
 def _disk(position: str) -> tuple[np.ndarray, np.ndarray]:
@@ -173,35 +172,57 @@ def test_split_bregman_takes_a_single_channel():
         darsia.split_bregman_tvd(np.zeros((8, 8, 3)), max_num_iter=1)
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        "float32 signal",
-        pytest.param(
-            "mu per pixel",
-            marks=pytest.mark.xfail(strict=True, raises=TypingError, reason=SHRINKAGE),
-        ),
-    ],
-)
-def test_isotropic_split_bregman_takes_float32_and_mu_per_pixel(case):
-    """The isotropic shrinkage takes a float32 signal (the float64 result in float32)
-    and a mu per pixel (a constant one gives the result of the scalar)."""
+def test_isotropic_split_bregman_takes_float32():
+    """A float32 signal gives the float64 result in float32."""
     signal = np.random.default_rng(1).random((16, 16))
 
-    def restore(values: np.ndarray, mu) -> np.ndarray:
+    def restore(values: np.ndarray) -> np.ndarray:
         return darsia.split_bregman_tvd(
             values,
-            mu=mu,
+            mu=0.1,
             isotropic=True,
             max_num_iter=5,
             solver=darsia.Jacobi(maxiter=10),
         )
 
-    expected = restore(signal, 0.1)
-    if case == "float32 signal":
-        restored = restore(signal.astype(np.float32), 0.1)
-        assert restored.dtype == np.float32
-        np.testing.assert_allclose(restored, expected, atol=1e-5)
-    else:
-        restored = restore(signal, np.full(signal.shape, 0.1))
-        np.testing.assert_allclose(restored, expected, atol=1e-12)
+    restored = restore(signal.astype(np.float32))
+    assert restored.dtype == np.float32
+    np.testing.assert_allclose(restored, restore(signal), atol=1e-5)
+
+
+@pytest.mark.parametrize("weight", ["mu", "ell", "adaptive"])
+def test_isotropic_split_bregman_refuses_a_weight_per_pixel(weight):
+    """A weight of the gradient term lives on the faces between pixels; isotropic split
+    Bregman refuses one per pixel (the adaptive ell is one)."""
+    signal = np.zeros((8, 8))
+    per_pixel = {
+        "mu": {"mu": np.full(signal.shape, 0.1)},
+        "ell": {"ell": np.full(signal.shape, 0.2)},
+        "adaptive": {"adaptive": lambda iteration: True},
+    }[weight]
+    with pytest.raises(ValueError, match="scalar mu and ell"):
+        darsia.split_bregman_tvd(signal, isotropic=True, max_num_iter=1, **per_pixel)
+
+
+def test_isotropic_split_bregman_in_3d():
+    """A field constant along the third axis gives the 2D result in each slice: its 3D
+    total variation is the 2D one times the number of slices."""
+    rows, cols = np.indices((24, 24))
+    noise = np.random.default_rng(0).standard_normal((24, 24))
+    field = (cols < 9) + 0.5 * (rows < 5) + 0.05 * noise
+
+    def restore(values: np.ndarray) -> np.ndarray:
+        return darsia.split_bregman_tvd(
+            values,
+            mu=0.5,
+            omega=1.0,
+            ell=1.0,
+            dim=values.ndim,
+            isotropic=True,
+            max_num_iter=100,
+            solver=darsia.Jacobi(maxiter=50),
+        )
+
+    stacked = restore(np.repeat(field[:, :, None], 3, axis=2))
+    planar = np.broadcast_to(restore(field)[:, :, None], stacked.shape)
+    np.testing.assert_allclose(stacked, planar, atol=1e-6)
