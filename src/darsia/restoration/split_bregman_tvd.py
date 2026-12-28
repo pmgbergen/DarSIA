@@ -22,7 +22,7 @@ def split_bregman_tvd(
     x0: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
     isotropic: bool = False,
     verbose: Union[bool, int] = False,
-    solver: darsia.Solver = darsia.Jacobi(),
+    solver: darsia.Solver | None = None,
     adaptive=None,
 ) -> np.ndarray:
     """Split Bregman algorithm for TV denoising.
@@ -55,8 +55,9 @@ def split_bregman_tvd(
         Whether to use isotropic TV denoising.
     verbose : bool, int
         Verbosity (frequency if int).
-    solver : darsia.Solver
-        Solver to use for the inner linear system.
+    solver : darsia.Solver, optional
+        Solver of the inner linear system; a fresh ``darsia.Jacobi()`` (one sweep) per
+        call if None.
     adaptive : lambda, Optional
         Adaptivity schedule.
 
@@ -75,6 +76,8 @@ def split_bregman_tvd(
     # for the diffusion coefficient if no value is provided.
     if ell is None:
         ell = 2 * mu
+    if solver is None:
+        solver = darsia.Jacobi()
     solver.update_params(
         mass_coeff=omega,
         diffusion_coeff=ell,

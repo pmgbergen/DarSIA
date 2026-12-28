@@ -19,8 +19,6 @@ and pass once it is removed; strict, so pytest reports the fix and the marker co
 off. Each names the exception it expects, so a failure of another kind still fails.
 """
 
-import inspect
-
 import numpy as np
 import pytest
 
@@ -44,25 +42,6 @@ SHRINKAGE = (
     "the compiled isotropic shrinkage has a fixed float64 signature with a scalar "
     "threshold"
 )
-
-
-def _clear_default_solver() -> None:
-    """Forget what the default solver of split_bregman_tvd cached (today one shared
-    Jacobi); nothing to do once there is no shared default."""
-    default = inspect.signature(darsia.split_bregman_tvd).parameters["solver"].default
-    cache = getattr(default, "__dict__", {})
-    for name in ("const_diag", "const_diag_scaled"):
-        cache.pop(name, None)
-
-
-@pytest.fixture
-def default_solver():
-    """The default solver of split_bregman_tvd without what earlier calls cached, and
-    cleared again afterwards, so tests do not depend on each other and leave no
-    diagonal of their shape behind for other test files."""
-    _clear_default_solver()
-    yield
-    _clear_default_solver()
 
 
 def _disk(position: str) -> tuple[np.ndarray, np.ndarray]:
@@ -181,7 +160,7 @@ def test_split_bregman_reaches_the_minimum():
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason=CHECKERBOARD)
-def test_tv_inpainting_of_constant_data_gives_the_constant(default_solver):
+def test_tv_inpainting_of_constant_data_gives_the_constant():
     """With omega = 0 in the holes and the data 1 elsewhere, the minimizer is 1
     everywhere (no total variation, no data error), with the default solver and number
     of iterations. Off by 1.1 today; 2e-3 with one red-black Gauss-Seidel sweep, 6e-4
@@ -192,19 +171,18 @@ def test_tv_inpainting_of_constant_data_gives_the_constant(default_solver):
     assert np.abs(restored - 1).max() < 1e-2
 
 
-def test_split_bregman_call_does_not_depend_on_earlier_calls(default_solver):
-    """The same call gives the same result after a call with another penalty ell as
-    from a clean state, with the default solver."""
+def test_split_bregman_call_does_not_depend_on_earlier_calls():
+    """With the default solver, the same call gives the same result after a call with
+    another penalty ell as with a fresh solver."""
     signal = np.random.default_rng(0).random((32, 32))
     darsia.split_bregman_tvd(signal, mu=0.1, ell=0.73, max_num_iter=10)
     after_another_call = darsia.split_bregman_tvd(
         signal, mu=0.1, ell=0.11, max_num_iter=10
     )
-    _clear_default_solver()
-    from_clean_state = darsia.split_bregman_tvd(
-        signal, mu=0.1, ell=0.11, max_num_iter=10
+    with_a_fresh_solver = darsia.split_bregman_tvd(
+        signal, mu=0.1, ell=0.11, max_num_iter=10, solver=darsia.Jacobi()
     )
-    np.testing.assert_allclose(after_another_call, from_clean_state)
+    np.testing.assert_allclose(after_another_call, with_a_fresh_solver)
 
 
 @pytest.mark.xfail(strict=True, raises=TypeError, reason=SHRINKAGE)
