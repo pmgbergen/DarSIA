@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
-from PIL import Image
-from PIL.ExifTags import TAGS
+from natsort import natsorted, ns
 
+import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
+from darsia.presets.workflows.config.sections import (
+    list_required_sections,
+    required_sections,
+)
+from darsia.presets.workflows.results_folder import PRESSURE_TEMPERATURE, protocol_csv
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_MODES = {"exif", "ctime"}
+_SUPPORTED_MODES = {"exif", "ctime", "interval", "Load from CSV"}
 
 
 def get_modification_time(filepath: Path) -> datetime:
@@ -25,18 +30,11 @@ def get_modification_time(filepath: Path) -> datetime:
 
 
 def _extract_exif_datetime(path: Path) -> datetime | None:
-    """Extract EXIF datetime from an image."""
-    with Image.open(path) as img:
-        exif_data = img.getexif()
-        if exif_data:
-            for tag_id, value in exif_data.items():
-                tag = TAGS.get(tag_id, tag_id)
-                if tag in ["DateTimeOriginal", "DateTime"]:
-                    return datetime.strptime(value, "%Y:%m:%d %H:%M:%S")
-            logger.warning("%s: No EXIF datetime found.", path.name)
-        else:
-            logger.warning("%s: No EXIF data found.", path.name)
-    return None
+    """Extract EXIF datetime from an image (as `darsia.imread` does)."""
+    date = darsia.exif_date(path)
+    if date is None:
+        logger.warning("%s: No EXIF datetime found.", path.name)
+    return date
 
 
 def _protocol_path(
@@ -56,39 +54,28 @@ def _protocol_path(
 
 
 def _imaging_protocol_paths(
-    protocol: Path | tuple[Path, str] | dict[Path, Path | tuple[Path, str]] | None,
+    protocol: dict[Path, Path | tuple[Path, str]] | None,
     folders: list[Path],
 ) -> dict[Path, Path]:
     if protocol is None:
         return {}
-    if isinstance(protocol, dict):
-        protocol_map = {
-            Path(folder): _protocol_path(value, "imaging")
-            for folder, value in protocol.items()
-        }
-        missing = [folder for folder in folders if folder not in protocol_map]
-        extra = [folder for folder in protocol_map if folder not in folders]
-        if missing:
-            raise ValueError(
-                "Missing imaging protocol entries for folder(s): "
-                + ", ".join(str(folder) for folder in missing)
-            )
-        if extra:
-            raise ValueError(
-                "Imaging protocol configured for unknown folder(s): "
-                + ", ".join(str(folder) for folder in extra)
-            )
-        return {
-            folder: path for folder, path in protocol_map.items() if path is not None
-        }
-
-    if len(folders) > 1:
+    protocol_map = {
+        Path(folder): _protocol_path(value, "imaging")
+        for folder, value in protocol.items()
+    }
+    missing = [folder for folder in folders if folder not in protocol_map]
+    extra = [folder for folder in protocol_map if folder not in folders]
+    if missing:
         raise ValueError(
-            "Multiple [data].folders require [protocols].imaging to be a per-folder table."
+            "Missing imaging protocol entries for folder(s): "
+            + ", ".join(str(folder) for folder in missing)
         )
-    single_path = _protocol_path(protocol, "imaging")
-    assert single_path is not None
-    return {folders[0]: single_path}
+    if extra:
+        raise ValueError(
+            "Imaging protocol configured for unknown folder(s): "
+            + ", ".join(str(folder) for folder in extra)
+        )
+    return {folder: path for folder, path in protocol_map.items() if path is not None}
 
 
 def _assert_csv(path: Path, key: str) -> None:
@@ -102,39 +89,52 @@ def _overwrite_conflicts(paths: Iterable[Path]) -> list[Path]:
     return [p for p in paths if p.exists()]
 
 
+def _generation_targets(
+    config: FluidFlowerConfig,
+    imaging_targets: dict[Path, Path],
+    injection_path: Path | None,
+) -> list[Path]:
+    """Targets that generation would actually write to, given the configured modes.
+
+    Excludes any target whose protocol type is set to 'Load from CSV' (already
+    authored / left to the user): those are never overwritten when they already
+    exist, so an existing file there is not an overwrite conflict. (A 'Load from
+    CSV' injection target that doesn't exist yet still gets an empty template
+    written, but creating a new file is never an overwrite conflict either way.)
+    """
+    targets = []
+    if config.protocols.imaging_mode != "Load from CSV":
+        targets.extend(imaging_targets.values())
+    if (
+        injection_path is not None
+        and config.protocols.injection_mode != "Load from CSV"
+    ):
+        targets.append(injection_path)
+    return targets
+
+
 def preview_protocol_setup_conflicts(path: Path | list[Path]) -> list[Path]:
     """Return protocol target files that already exist."""
     config = FluidFlowerConfig(path, require_data=False, require_results=False)
-    config.check("protocol")
-    assert config.protocol is not None
+    config.check("protocols")
+    assert config.protocols is not None
 
     imaging_targets = _imaging_protocol_paths(
-        config.protocol.imaging, config.data.folders
+        config.protocols.imaging, config.data.folders
     )
-    targets = list(imaging_targets.values())
-    targets.extend(
-        [
-            _protocol_path(config.protocol.injection, "injection"),
-            _protocol_path(
-                config.protocol.pressure_temperature, "pressure_temperature"
-            ),
-        ]
-    )
-    return _overwrite_conflicts([p for p in targets if p is not None])
+    injection_path = _protocol_path(config.protocols.injection, "injection")
+    targets = _generation_targets(config, imaging_targets, injection_path)
+    return _overwrite_conflicts(targets)
 
 
 def _extract_imaging_protocol_dataframe(
-    files: list[Path], pad: int, mode: str, root: Path
+    files: list[Path], mode: str, root: Path
 ) -> pd.DataFrame:
     file_paths: list[str] = []
-    file_ids: list[int] = []
     date_times: list[datetime] = []
 
     for i, filename in enumerate(files):
         logger.info("Processing file %s / %s", i + 1, len(files))
-        image_id = (
-            int(Path(filename).stem[-pad:]) if pad > 0 else int(Path(filename).stem)
-        )
         if mode == "exif":
             date_time = _extract_exif_datetime(filename)
         elif mode == "ctime":
@@ -148,7 +148,6 @@ def _extract_imaging_protocol_dataframe(
             )
             continue
         file_paths.append(filename.relative_to(root).as_posix())
-        file_ids.append(image_id)
         date_times.append(date_time)
 
     if len(date_times) == 0:
@@ -157,9 +156,102 @@ def _extract_imaging_protocol_dataframe(
             "Use [protocols].imaging_mode = 'ctime' or provide EXIF metadata."
         )
 
-    return pd.DataFrame(
-        {"path": file_paths, "image_id": file_ids, "datetime": date_times}
-    )
+    return pd.DataFrame({"path": file_paths, "datetime": date_times})
+
+
+def _build_interval_datetimes(
+    files: list[Path], start: datetime, interval_seconds: float
+) -> list[datetime]:
+    """Compute prescribed-cadence datetimes for a sorted file list.
+
+    No per-file I/O: each file's datetime is ``start + index * interval_seconds``.
+    """
+    return [start + timedelta(seconds=i * interval_seconds) for i in range(len(files))]
+
+
+def _resolve_start_reference(
+    config: FluidFlowerConfig, folder: Path, files: list[Path]
+) -> datetime:
+    """Resolve [protocols].start_reference to a concrete datetime for `folder`.
+
+    'first_image' resolves per folder (that folder's first sorted file). 'fixed'
+    resolves to the configured ISO datetime regardless of folder/files. 'baseline'
+    and 'image' resolve to the timestamp of a specific image, which must be found
+    within `files` (raises FileNotFoundError otherwise, letting a caller searching
+    across several folders try the next one).
+    """
+    choice = config.protocols.start_reference
+    mode = config.protocols.imaging_mode
+    extraction_mode = "ctime" if mode == "interval" else mode
+
+    if choice == "fixed":
+        fixed = config.protocols.start_reference_fixed
+        if not fixed:
+            raise ValueError(
+                "start_reference='fixed' requires [protocols].start_reference_fixed."
+            )
+        return datetime.fromisoformat(fixed)
+
+    if choice == "first_image":
+        if not files:
+            raise ValueError(f"No images found in {folder} to resolve start_reference.")
+        target = files[0]
+    elif choice == "baseline":
+        target = config.data.baseline
+    elif choice == "image":
+        if config.protocols.start_reference_image is None:
+            raise ValueError(
+                "start_reference='image' requires [protocols].start_reference_image."
+            )
+        target = config.protocols.start_reference_image
+    else:
+        raise ValueError(f"Unknown start_reference: {choice}")
+
+    if choice in {"baseline", "image"} and target not in files:
+        matches = [f for f in files if f.name == target.name]
+        if not matches:
+            raise FileNotFoundError(
+                f"Reference image {target} not found in folder {folder}."
+            )
+        target = matches[0]
+
+    if extraction_mode == "exif":
+        date_time = _extract_exif_datetime(target)
+        if date_time is None:
+            raise ValueError(f"Could not extract EXIF datetime from {target}.")
+        return date_time
+    return get_modification_time(target)
+
+
+def _resolve_global_start_reference(
+    config: FluidFlowerConfig, imaging_targets: dict[Path, Path]
+) -> datetime | None:
+    """Resolve the single, run-wide start_reference datetime, or None.
+
+    Returns None for 'first_image' (resolved per folder instead, by the caller).
+    For 'baseline'/'fixed'/'image', tries each folder in turn until the reference
+    resolves (the reference image need not live in every folder).
+    """
+    choice = config.protocols.start_reference
+    if choice == "first_image":
+        return None
+
+    suffix = config.data.baseline.suffix
+    last_error: Exception | None = None
+    for folder in imaging_targets:
+        files = natsorted(
+            (folder / name for name in os.listdir(folder) if name.endswith(suffix)),
+            alg=ns.IGNORECASE,
+        )
+        try:
+            return _resolve_start_reference(config, folder, files)
+        except FileNotFoundError as exc:
+            last_error = exc
+            continue
+    raise FileNotFoundError(
+        f"Could not resolve start_reference={choice!r} in any configured imaging "
+        "folder."
+    ) from last_error
 
 
 def _write_csv(df: pd.DataFrame, path: Path) -> None:
@@ -167,69 +259,132 @@ def _write_csv(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index=False)
 
 
-def _write_injection_template(path: Path, start: datetime, end: datetime) -> None:
+# Volumetric rate units. DarSIA's read side keeps the volume rate; a paired
+# "density kg/m3" column is optional and only needed for a mass (see
+# InjectionProtocol._load_protocol in experiment/protocols.py).
+_VOLUMETRIC_INJECTION_RATE_UNITS = ("mL/s", "mL/min", "mL/hr")
+
+
+def _write_injection_template(
+    path: Path,
+    start: datetime,
+    end: datetime,
+    rate: float,
+    coordinates: tuple[float, float],
+    rate_unit: str = "kg/s",
+    density: float = 0.0,
+) -> None:
+    """Write a single-row injection protocol at a constant rate for the whole run.
+
+    `rate_unit` selects the csv column DarSIA's read side expects for that unit;
+    the raw value is written as entered, unconverted. `density` (kg/m3) is only
+    written when `rate_unit` is volumetric (mL/s, mL/min, mL/hr) and the density is
+    positive: it lets DarSIA also derive an injected mass; without it the protocol
+    only provides the injected volume.
+    """
+    rate_column = f"rate_{rate_unit}"
+    columns = {
+        "id": [1],
+        "location_x": [coordinates[0]],
+        "location_y": [coordinates[1]],
+        "start": [start],
+        "end": [end],
+        rate_column: [rate],
+    }
+    if rate_unit in _VOLUMETRIC_INJECTION_RATE_UNITS and density > 0:
+        columns["density kg/m3"] = [density]
+    df = pd.DataFrame(columns)
+    _write_csv(df, path)
+
+
+def _write_empty_injection_template(path: Path) -> None:
+    """Write a header-only injection-protocol CSV, no guessed values.
+
+    Used for injection_mode='Load from CSV' when no file exists yet: gives the user a
+    correctly-shaped file to fill in by hand, rather than plausible-looking
+    placeholder numbers (id=1, rate=0.0, etc.) that could be mistaken for real data.
+    """
     df = pd.DataFrame(
-        {
-            "id": [1],
-            "location_x": [0.0],
-            "location_y": [0.0],
-            "start": [start],
-            "end": [end],
-            "rate_kg/s": [0.0],
-        }
+        columns=["id", "location_x", "location_y", "start", "end", "rate_kg/s"]
     )
     _write_csv(df, path)
 
 
-def _write_pressure_temperature_template(path: Path, start: datetime) -> None:
-    df = pd.DataFrame(
-        {
-            "datetime": [start],
-            "pressure_bar": [1.013],
-            "temperature_celsius": [20.0],
-            "pressure_gradient_bar": [0.0],
-            "temperature_gradient_celsius": [0.0],
-        }
-    )
+def _store_pressure_temperature_protocol(
+    config: FluidFlowerConfig, start: datetime
+) -> None:
+    """Store the pressure-temperature protocol the analyses use (`protocol_csv`).
+
+    In mode 'constant' it is a single row of the values in [protocols], dated at the
+    start of the images; in mode 'Load from CSV' the checked content of the user's
+    file. Always rewritten: the stored protocol is a product of the setup, not input.
+    """
+    assert config.data is not None
+    assert config.protocols is not None
+    protocols = config.protocols
+    if protocols.pressure_temperature_mode == "constant":
+        df = pd.DataFrame(
+            {
+                "datetime": [start],
+                "pressure_bar": [protocols.pressure_bar],
+                "temperature_celsius": [protocols.temperature_celsius],
+                "pressure_gradient_bar": [protocols.pressure_gradient_bar],
+                "temperature_gradient_celsius": [
+                    protocols.temperature_gradient_celsius
+                ],
+            }
+        )
+    else:
+        assert protocols.pressure_temperature is not None
+        df = darsia.PressureTemperatureProtocol(protocols.pressure_temperature).df
+    path = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
     _write_csv(df, path)
+    logger.info("Saved pressure-temperature protocol to %s", path)
 
 
+@required_sections("data", "protocols")
 def setup_imaging_protocol(
     path: Path | list[Path],
     *,
     force: bool = False,
     show: bool = False,
 ) -> None:
-    """Generate imaging/injection/pressure-temperature protocol CSV templates."""
+    """Generate imaging and injection protocol CSV templates, and store the
+    pressure-temperature protocol the analyses use.
+
+    The pressure-temperature protocol is stored in `<results>/setup/protocols`
+    (`protocol_csv`), from the values in [protocols] (mode 'constant') or from the
+    user's file (mode 'Load from CSV'), which is input only.
+    """
     logger.info("\033[92mSetting up protocol CSV templates...\033[0m")
     del show
 
     config = FluidFlowerConfig(path, require_data=False, require_results=False)
-    config.check("data", "protocol")
+    config.check(*list_required_sections(setup_imaging_protocol))
     assert config.data is not None
-    assert config.protocol is not None
-    assert config.protocol.imaging is not None
+    assert config.protocols is not None
+    assert config.protocols.imaging is not None
+    if (
+        config.protocols.pressure_temperature_mode == "Load from CSV"
+        and config.protocols.pressure_temperature is None
+    ):
+        raise ValueError(
+            "[protocols].pressure_temperature_mode = 'Load from CSV' requires "
+            "[protocols].pressure_temperature."
+        )
 
     imaging_targets = _imaging_protocol_paths(
-        config.protocol.imaging, config.data.folders
+        config.protocols.imaging, config.data.folders
     )
-    injection_path = _protocol_path(config.protocol.injection, "injection")
-    pressure_temperature_path = _protocol_path(
-        config.protocol.pressure_temperature, "pressure_temperature"
-    )
+    injection_path = _protocol_path(config.protocols.injection, "injection")
 
     for imaging_path in imaging_targets.values():
         _assert_csv(imaging_path, "imaging")
     if injection_path is not None:
         _assert_csv(injection_path, "injection")
-    if pressure_temperature_path is not None:
-        _assert_csv(pressure_temperature_path, "pressure_temperature")
 
     conflicts = _overwrite_conflicts(
-        [
-            *imaging_targets.values(),
-            *[p for p in [injection_path, pressure_temperature_path] if p is not None],
-        ]
+        _generation_targets(config, imaging_targets, injection_path)
     )
     if conflicts and not force:
         conflict_text = ", ".join(str(path) for path in conflicts)
@@ -237,68 +392,91 @@ def setup_imaging_protocol(
             f"Protocol file(s) already exist: {conflict_text}. Use --force to overwrite."
         )
 
-    mode = config.protocol.imaging_mode
+    mode = config.protocols.imaging_mode
     if mode not in _SUPPORTED_MODES:
         raise ValueError(
             f"Unsupported [protocols].imaging_mode '{mode}'. "
             f"Supported values are: {sorted(_SUPPORTED_MODES)}."
         )
 
+    global_start_reference = _resolve_global_start_reference(config, imaging_targets)
+
     overall_start: datetime | None = None
     overall_end: datetime | None = None
     suffix = config.data.baseline.suffix
-    baseline_filename = (
-        config.data.baseline.name if config.data.baseline is not None else None
-    )
     for folder, imaging_path in imaging_targets.items():
-        files = sorted(
-            folder / name for name in os.listdir(folder) if name.endswith(suffix)
+        files = natsorted(
+            (folder / name for name in os.listdir(folder) if name.endswith(suffix)),
+            alg=ns.IGNORECASE,
         )
         if len(files) == 0:
             raise FileNotFoundError(
                 f"No image files with suffix {suffix} found in {folder}."
             )
-        imaging_df = _extract_imaging_protocol_dataframe(
-            files, config.data.pad, mode, folder
-        )
-        _write_csv(imaging_df, imaging_path)
-        logger.info("Saved imaging protocol CSV to %s", imaging_path)
 
-        # start = pd.to_datetime(imaging_df["datetime"]).min().to_pydatetime()
-        end = pd.to_datetime(imaging_df["datetime"]).max().to_pydatetime()
-        if folder / baseline_filename in files:
-            if overall_start is not None:
-                logger.warning(
-                    "Baseline image not unique - using the first occurrence."
+        folder_start = (
+            global_start_reference
+            if global_start_reference is not None
+            else _resolve_start_reference(config, folder, files)
+        )
+
+        if mode == "Load from CSV":
+            if not imaging_path.exists():
+                raise FileNotFoundError(
+                    f"imaging_mode='Load from CSV' but {imaging_path} does not "
+                    "exist. "
+                    "Author it by hand, or choose 'exif'/'ctime'/'interval' to "
+                    "generate it instead."
                 )
-                break
-            logger.info(
-                "Baseline image %s found in %s; using its timestamp as overall start time.",
-                baseline_filename,
-                folder,
-            )
-            baseline_time = (
-                pd.to_datetime(
-                    imaging_df.loc[imaging_df["path"] == baseline_filename, "datetime"]
+            end = pd.to_datetime(pd.read_csv(imaging_path)["datetime"]).max()
+            end = end.to_pydatetime()
+        else:
+            if mode == "interval":
+                interval_map = config.protocols.imaging_interval_seconds or {}
+                if folder not in interval_map:
+                    raise ValueError(
+                        f"Missing imaging interval (seconds) for folder {folder}. Set "
+                        "it in [protocols.imaging_interval_seconds]."
+                    )
+                imaging_df = pd.DataFrame(
+                    {
+                        "path": [f.relative_to(folder).as_posix() for f in files],
+                        "datetime": _build_interval_datetimes(
+                            files, folder_start, interval_map[folder]
+                        ),
+                    }
                 )
-                .iloc[0]
-                .to_pydatetime()
-            )
-            overall_start = baseline_time
+            else:
+                imaging_df = _extract_imaging_protocol_dataframe(files, mode, folder)
+            _write_csv(imaging_df, imaging_path)
+            logger.info("Saved imaging protocol CSV to %s", imaging_path)
+            end = pd.to_datetime(imaging_df["datetime"]).max().to_pydatetime()
+
+        if overall_start is None:
+            overall_start = folder_start
         overall_end = end if overall_end is None else max(overall_end, end)
 
     assert (
         overall_start is not None
-    ), "No baseline image found; cannot determine overall start time."
+    ), "No imaging data found; cannot determine overall start time."
     assert (
         overall_end is not None
     ), "No imaging data found; cannot determine overall end time."
     if injection_path is not None:
-        _write_injection_template(injection_path, overall_start, overall_end)
-        logger.info("Saved injection protocol CSV template to %s", injection_path)
-    if pressure_temperature_path is not None:
-        _write_pressure_temperature_template(pressure_temperature_path, overall_start)
-        logger.info(
-            "Saved pressure-temperature protocol CSV template to %s",
-            pressure_temperature_path,
-        )
+        if config.protocols.injection_mode == "constant":
+            _write_injection_template(
+                injection_path,
+                overall_start,
+                overall_end,
+                config.protocols.injection_rate,
+                config.protocols.injection_coordinates,
+                config.protocols.injection_rate_unit,
+                config.protocols.injection_density,
+            )
+            logger.info("Saved injection protocol CSV template to %s", injection_path)
+        elif not injection_path.exists():
+            _write_empty_injection_template(injection_path)
+            logger.info(
+                "Saved empty injection protocol CSV template to %s", injection_path
+            )
+    _store_pressure_temperature_protocol(config, overall_start)

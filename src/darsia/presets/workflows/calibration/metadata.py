@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from warnings import warn
 
+from darsia.presets.workflows.config.physics import INTERPRETATIONS, Interpretation
 from darsia.signals.color.color_embedding import (
     ColorEmbeddingBasis,
     parse_color_embedding_basis,
@@ -31,12 +33,60 @@ def write_calibration_metadata(
     target.write_text(json.dumps(metadata, indent=2))
 
 
+COLOR_PATHS_HASH_KEY = "color_paths_sha256"
+"""Key of the colour path fingerprint in `metadata["inputs"]` of a calibration."""
+
+
+def file_sha256(path: Path) -> str | None:
+    """SHA-256 of a file's content, or None if the file does not exist."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def color_paths_csv_of_calibration(calibration_folder: Path) -> Path:
+    """Colour paths CSV that a calibration folder (`<root>/interpolation/<q>`) uses."""
+    return Path(calibration_folder).parent.parent / "color_paths.csv"
+
+
+def calibration_inputs(calibration_folder: Path) -> dict:
+    """Fingerprints of the inputs of a calibration, stored in its metadata.
+
+    Content hashes (not modification times): recalibrating an input to the same result
+    keeps the calibration valid, any change makes it outdated.
+    """
+    digest = file_sha256(color_paths_csv_of_calibration(calibration_folder))
+    return {} if digest is None else {COLOR_PATHS_HASH_KEY: digest}
+
+
 def read_calibration_metadata(path: Path) -> dict | None:
     """Read metadata from JSON if present, else return None."""
 
     if not path.exists():
         return None
     return json.loads(path.read_text())
+
+
+def validate_interpretation_metadata(
+    *, metadata: dict | None, expected: Interpretation, artifact: str
+) -> None:
+    """Validate that a stored calibration has the expected interpretation.
+
+    The interpretation (quantity, closure) is stored in the metadata.
+    Calibrations without it predate the `[physics]` switch and are multiphase CO2.
+    """
+
+    stored = None if metadata is None else metadata.get("interpretation")
+    found = (
+        INTERPRETATIONS["co2"] if stored is None else Interpretation.from_dict(stored)
+    )
+    if found != expected:
+        raise ValueError(
+            f"{artifact} calibration interpretation mismatch: expected "
+            f"{expected.to_dict()}, but the stored calibration has {found.to_dict()}. "
+            "Recalibrate (reset) or point to a different calibration."
+        )
 
 
 def validate_basis_metadata(

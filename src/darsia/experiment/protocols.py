@@ -2,6 +2,7 @@
 
 import json
 import logging
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,24 +31,30 @@ class ImagingInterval:
     def contains(self, image_id: int) -> bool:
         """Check if the image id is contained in the interval.
 
-        Args:
-            image_id (int): Image id to check.
+        Parameters
+        ----------
+        image_id : int
+            Image id to check.
 
-        Returns:
-            bool: True if the image id is contained in the interval, False otherwise.
-
+        Returns
+        -------
+        bool
+            True if the image id is contained in the interval, False otherwise.
         """
         return self.start_id <= image_id
 
     def get_datetime(self, image_id: int) -> datetime:
         """Get the datetime of the image based on its id.
 
-        Args:
-            image_id (int): Image id to get the datetime for.
+        Parameters
+        ----------
+        image_id : int
+            Image id to get the datetime for.
 
-        Returns:
-            datetime: The datetime of the image.
-
+        Returns
+        -------
+        datetime
+            The datetime of the image.
         """
         return self.start_date + (image_id - self.start_id) * self.time_interval
 
@@ -71,15 +78,18 @@ class ImagingProtocolOld:
     def get_datetime(self, file_name: Path) -> Optional[datetime]:
         """Get the datetime of the image based on the file name.
 
-        Args:
-            file_name (Path): Path to the image file. The file name should end
-                with a number. If contained in a considered imaging interval,
-                the id can be correlated to a datetime.
+        Parameters
+        ----------
+        file_name : Path
+            Path to the image file. The file name should end
+            with a number. If contained in a considered imaging interval,
+            the id can be correlated to a datetime.
 
-        Returns:
-            Optional[datetime]: The datetime of the image. None, if the file name
-                is not contained in any of the imaging intervals.
-
+        Returns
+        -------
+        Optional[datetime]
+            The datetime of the image. None, if the file name
+            is not contained in any of the imaging intervals.
         """
         # Fetch id from input file
         current_id = int(file_name.stem[-self.pad :])
@@ -131,94 +141,84 @@ class ImagingProtocolOld:
 
 
 class ImagingProtocol:
+    """Imaging protocol mapping image file names to acquisition times."""
+
     def __init__(
         self,
         path: Path | tuple[Path, str],
-        pad: int,
         blacklist: Optional[Path | tuple[Path, str]] = None,
     ) -> None:
         self.df = self._load_protocol(path)
         """DataFrame containing the protocol."""
-        self.pad = pad
-        """Number of digits in the image id in the file name."""
 
         if blacklist is not None:
             self.blacklist_df = self._load_blacklist(blacklist)
         else:
-            self.blacklist_df = pd.DataFrame(columns=["image_id"])
+            self.blacklist_df = pd.DataFrame(columns=["path"])
 
-        self.blacklist_ids: set[int] = set(
-            self.blacklist_df["image_id"].astype(int).tolist()
-        )
-        self.datetime_by_image_id: dict[int, datetime] = {}
-        for image_id, dt in zip(self.df["image_id"], self.df["datetime"]):
-            image_id_int = int(image_id)
-            if image_id_int not in self.datetime_by_image_id:
-                self.datetime_by_image_id[image_id_int] = dt
+        self.blacklisted_paths: set[str] = {
+            self._normalize_protocol_path(str(p))
+            for p in self.blacklist_df["path"]
+            if p is not None and not pd.isna(p)
+        }
 
         self.datetime_by_path_key: dict[str, datetime] = {}
         for protocol_path, dt in zip(self.df["path"], self.df["datetime"]):
             if protocol_path is None or pd.isna(protocol_path):
+                logger.warning("Skipping protocol row with no path: datetime %s.", dt)
                 continue
             key = self._normalize_protocol_path(str(protocol_path))
-            if key.lower() in {"nan", "none"}:
+            if key.lower() in {"nan", "none", ""}:
+                logger.warning("Skipping protocol row with no path: datetime %s.", dt)
                 continue
             if key not in self.datetime_by_path_key:
                 self.datetime_by_path_key[key] = dt
 
-    def image_id(self, path: Path) -> int:
-        """Extract image id from file name."""
-        try:
-            return int(path.stem[-self.pad :])
-        except ValueError:
-            raise ValueError(f"Invalid image id in file name: {path.stem}")
-
     def is_blacklisted(self, file_name: Path) -> bool:
-        """Check if the image is blacklisted based on the file name.
+        """Check if the image is blacklisted based on its path.
 
-        Args:
-            file_name (Path): Path to the image file. The file name should end
-                with a number. If contained in a considered imaging interval,
-                the id can be correlated to a datetime.
-        Returns:
-            bool: True if the image is blacklisted, False otherwise.
+        Parameters
+        ----------
+        file_name : Path
+            Path to the image file. The file name should end
+            with a number. If contained in a considered imaging interval,
+            the id can be correlated to a datetime.
 
+        Returns
+        -------
+        bool
+            True if the image is blacklisted, False otherwise.
         """
-        if not self.blacklist_ids:
+        if not self.blacklisted_paths:
             return False
 
-        # Fetch id from input file
-        current_id = self.image_id(file_name)
-
-        return current_id in self.blacklist_ids
+        return any(
+            key in self.blacklisted_paths
+            for key in self._candidate_protocol_paths(file_name)
+        )
 
     def get_datetime(self, file_name: Path) -> Optional[datetime]:
-        """Get the datetime of the image based on the file name.
+        """Get the datetime of the image based on its path.
 
-        Args:
-            file_name (Path): Path to the image file. The file name should end
-                with a number. If contained in a considered imaging interval,
-                the id can be correlated to a datetime.
+        Parameters
+        ----------
+        file_name : Path
+            Path to the image file. The file name should end
+            with a number. If contained in a considered imaging interval,
+            the id can be correlated to a datetime.
 
-        Returns:
-            Optional[datetime]: The datetime of the image. None, if the file name
-                is not contained in any of the imaging intervals.
-
+        Returns
+        -------
+        Optional[datetime]
+            The datetime of the image. None, if the file name
+            is not contained in any of the imaging intervals.
         """
-        # Fetch id from input file
-        current_id = self.image_id(file_name)
-
-        # Prefer an exact path match when the protocol contains path entries.
         for key in self._candidate_protocol_paths(file_name):
             dt = self.datetime_by_path_key.get(key)
             if dt is not None:
                 return dt
 
-        # Fallback: image-id based lookup.
-        dt = self.datetime_by_image_id.get(current_id)
-        if dt is None:
-            raise ValueError(f"Image id {current_id} not found in protocol.")
-        return dt
+        raise ValueError(f"Path {file_name} not found in protocol.")
 
     @staticmethod
     def _normalize_protocol_path(path: str) -> str:
@@ -255,31 +255,21 @@ class ImagingProtocol:
         # Make all columns lowercase
         df.columns = [col.lower() for col in df.columns]
 
-        # Associate image id and time
-        # assert "path" in df.columns, "Column 'Path' not found in the protocol file."
-        assert (
-            "image_id" in df.columns
-        ), "Column 'Image_id' not found in the protocol file."
+        # Associate path and time
+        assert "path" in df.columns, "Column 'Path' not found in the protocol file."
         assert (
             "datetime" in df.columns
         ), "Column 'Datetime' not found in the protocol file."
-        if "path" in df.columns:
-            paths = (
-                df["path"]
-                .astype(str)
-                .str.replace(r"\\", "/", regex=False)
-                .str.lstrip("./")
-            )
-        else:
-            paths = [None] * len(df)
-        images = df["image_id"]
+        paths = (
+            df["path"].astype(str).str.replace(r"\\", "/", regex=False).str.lstrip("./")
+        )
         datetimes = df["datetime"]
 
         # Convert datetimes to pandas datetime objects
         datetimes = pd.to_datetime(datetimes)
 
         # Make a new dataframe object and return
-        return pd.DataFrame({"path": paths, "image_id": images, "datetime": datetimes})
+        return pd.DataFrame({"path": paths, "datetime": datetimes})
 
     def _load_blacklist(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
         if isinstance(path, list) or isinstance(path, tuple):
@@ -297,23 +287,26 @@ class ImagingProtocol:
         else:
             raise ValueError("Unsupported file format. Use CSV or Excel files.")
 
-        # Expect only one column without any header
+        # Expect only one column without any header, listing image paths
         assert (
             df.shape[1] == 1
         ), "Blacklist protocol file should contain only one column."
-        df.columns = ["image_id"]
-        images = df["image_id"]
-        return pd.DataFrame({"image_id": images})
+        df.columns = ["path"]
+        paths = df["path"]
+        return pd.DataFrame({"path": paths})
 
     def find_images_for_paths(self, paths: list[Path]) -> list[Path]:
         """Find image paths for given paths.
 
-        Args:
-            paths (list[Path]): Paths to search for.
+        Parameters
+        ----------
+        paths : list[Path]
+            Paths to search for.
 
-        Returns:
-            list[Path]: Image paths found for the given paths skipping blacklisted.
-
+        Returns
+        -------
+        list[Path]
+            Image paths found for the given paths skipping blacklisted.
         """
         available_paths = [p for p in paths if not self.is_blacklisted(p)]
         num_skipped = len(paths) - len(available_paths)
@@ -329,14 +322,19 @@ class ImagingProtocol:
     ) -> list[Path]:
         """Find images in the folder that are closest to the specified times.
 
-        Args:
-            paths (Path | list[Path]): Path to the folder containing images.
-            times (list[float]): List of times (in seconds) to find corresponding images for.
-            tol (float | None): Tolerance (in seconds) for finding closest images.
+        Parameters
+        ----------
+        paths : Path | list[Path]
+            Path to the folder containing images.
+        datetimes : list of datetime
+            List of datetimes to find corresponding images for.
+        tol : float | None
+            Tolerance (in seconds) for finding closest images.
 
-        Returns:
-            list[darsia.Image]: List of images corresponding to the specified times.
-
+        Returns
+        -------
+        list[Path]
+            List of image paths corresponding to the specified datetimes.
         """
         # Restrict df from imaging_interval to available image ids
         if isinstance(paths, list):
@@ -347,15 +345,15 @@ class ImagingProtocol:
         # Remove blacklisted paths
         available_paths = self.find_images_for_paths(all_paths)
 
-        # Convert to ID.
-        available_image_ids = {}
+        # Convert to normalized protocol path keys.
+        available_paths_by_key: dict[str, Path] = {}
         for p in available_paths:
-            try:
-                available_image_ids[self.image_id(p)] = p
-            except ValueError:
-                ...
+            for key in self._candidate_protocol_paths(p):
+                if key in self.datetime_by_path_key:
+                    available_paths_by_key[key] = p
+                    break
 
-        df = self.df[self.df["image_id"].isin(available_image_ids.keys())]
+        df = self.df[self.df["path"].isin(available_paths_by_key.keys())]
 
         # Safety check.
         if df.empty:
@@ -369,13 +367,13 @@ class ImagingProtocol:
             )
             time_distance = abs((df["datetime"] - dt).dt.total_seconds())
             if tol is None:
-                closest_available_image_path = available_image_ids[
-                    df[df["datetime"] == closest_available_time]["image_id"].values[0]
+                closest_available_image_path = available_paths_by_key[
+                    df[df["datetime"] == closest_available_time]["path"].values[0]
                 ]
                 closest_available_image_paths.append(closest_available_image_path)
             elif time_distance.min() < tol:
-                closest_available_image_path = available_image_ids[
-                    df[df["datetime"] == closest_available_time]["image_id"].values[0]
+                closest_available_image_path = available_paths_by_key[
+                    df[df["datetime"] == closest_available_time]["path"].values[0]
                 ]
                 closest_available_image_paths.append(closest_available_image_path)
 
@@ -393,36 +391,53 @@ class ImagingProtocol:
     ) -> list:
         """Find images in the folder that are closest to the specified times.
 
-        Args:
-            times (list[float]): List of times (in seconds) to find corresponding images for.
+        Parameters
+        ----------
+        datetimes : list of datetime
+            List of datetimes to find corresponding images for.
 
-        Returns:
-            list: List of images (ids) corresponding to the specified times.
-
+        Returns
+        -------
+        list
+            List of image ids corresponding to the specified datetimes.
         """
         # Collect the closest images
-        image_ids = []
+        image_paths = []
 
         for dt in datetimes:
             closest_available_time = min(
                 self.df["datetime"], key=lambda t: abs((t - dt).total_seconds())
             )
-            image_id = self.df[self.df["datetime"] == closest_available_time][
-                "image_id"
-            ]
-            image_ids.append(image_id.values[0])
+            image_path = self.df[self.df["datetime"] == closest_available_time]["path"]
+            image_paths.append(image_path.values[0])
 
         # Return unique paths only but keep order
-        return list(dict.fromkeys(image_ids))
+        return list(dict.fromkeys(image_paths))
 
 
 class InjectionProtocol:
+    """Injection protocol: the sequence of injection events and their rates.
+
+    The rates are mass rates (kg/s) and/or volume rates (m3/s), depending on the
+    columns of the protocol file.
+    """
+
     def __init__(self, path: Path | tuple[Path, str]) -> None:
         self.df = self._load_protocol(path)
         """DataFrame containing the protocol."""
 
         self.num_injections = len(self.df)
         """Number of injections in the protocol."""
+
+    @property
+    def has_mass(self) -> bool:
+        """Whether the protocol defines a mass rate for every injection."""
+        return bool(self.df["rate_kg_s"].notna().all())
+
+    @property
+    def has_volume(self) -> bool:
+        """Whether the protocol defines a volume rate for every injection."""
+        return bool(self.df["rate_m3_s"].notna().all())
 
     def injected_mass(
         self,
@@ -432,14 +447,81 @@ class InjectionProtocol:
     ) -> float:
         """Get the cumulative injected mass until the given date.
 
-        Args:
-            date (datetime): Date to get the cumulative injected mass for.
-            time (float): Time (in seconds) to get the cumulative injected mass for.
-            roi (Optional[darsia.Image]): Region of interest for the mass calculation.
+        Parameters
+        ----------
+        date : datetime
+            Date to get the cumulative injected mass for.
+        time : float
+            Time (in hours) to get the cumulative injected mass for.
+        roi : Optional[darsia.Image]
+            Region of interest for the mass calculation.
 
-        Returns:
-            float: Cumulative injected mass [kg] until the given date.
+        Returns
+        -------
+        float
+            Cumulative injected mass [kg] until the given date.
+        """
+        if not self.has_mass:
+            raise ValueError(
+                "The injection protocol has no mass rate: volumetric rates need a "
+                "column 'density kg/m3' to give a mass. Use injected_volume or add "
+                "the density column."
+            )
+        return self._injected("rate_kg_s", date=date, time=time, roi=roi)
 
+    def injected_volume(
+        self,
+        date: datetime | None = None,
+        time: float | None = None,
+        roi: Optional[darsia.Image | darsia.CoordinateArray] = None,
+    ) -> float:
+        """Get the cumulative injected volume until the given date.
+
+        Parameters
+        ----------
+        date : datetime
+            Date to get the cumulative injected volume for.
+        time : float
+            Time (in hours) to get the cumulative injected volume for.
+        roi : Optional[darsia.Image]
+            Region of interest for the volume calculation.
+
+        Returns
+        -------
+        float
+            Cumulative injected volume [m3] until the given date.
+        """
+        if not self.has_volume:
+            raise ValueError(
+                "The injection protocol has no volume rate: use a volumetric rate "
+                "column (rate_mL/s, rate_mL/min or rate_mL/hr) to get a volume."
+            )
+        return self._injected("rate_m3_s", date=date, time=time, roi=roi)
+
+    def _injected(
+        self,
+        rate_column: str,
+        date: datetime | None = None,
+        time: float | None = None,
+        roi: Optional[darsia.Image | darsia.CoordinateArray] = None,
+    ) -> float:
+        """Cumulative injected quantity of a rate column until a date or time.
+
+        Parameters
+        ----------
+        rate_column : str
+            Column of the protocol with the rate per second.
+        date : datetime
+            Date to get the cumulative injected quantity for.
+        time : float
+            Time (in hours) to get the cumulative injected quantity for.
+        roi : Optional[darsia.Image]
+            Region of interest; only injections located inside are counted.
+
+        Returns
+        -------
+        float
+            Cumulative injected quantity until the given date.
         """
         if date is None and time is None:
             raise ValueError("Either date or time must be provided.")
@@ -447,13 +529,13 @@ class InjectionProtocol:
             raise ValueError("Only one of date or time must be provided.")
 
         # Loop over all injection intervals and sum up the contributions
-        mass = 0.0
+        total = 0.0
         for _, row in self.df.iterrows():
             location_x = row["location_x"]
             location_y = row["location_y"]
             start = row["start"]
             end = row["end"]
-            rate_mass = row["rate_kg_s"]  # kg/s
+            rate = row[rate_column]
 
             # Check if the injection location is within the ROI
             if isinstance(roi, darsia.Image):
@@ -492,18 +574,9 @@ class InjectionProtocol:
                     time_in_seconds, 0.0, (end - start).total_seconds()
                 )
 
-            mass += time_passed * rate_mass
+            total += time_passed * rate
 
-        return mass
-
-    # def injected_volume(
-    #    self, date: datetime, roi: Optional[darsia.Image] = None
-    # ) -> float:
-    #    """Determine the cumulative injected volume until the given date.
-    #
-    #    NOTE: This function assumes that the injection is given in standard conditions.
-
-    #    """
+        return total
 
     def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
         if isinstance(path, list) or isinstance(path, tuple):
@@ -534,25 +607,45 @@ class InjectionProtocol:
         ), "Column 'Location_Y' not found in the protocol file."
         assert "start" in df.columns, "Column 'Start' not found in the protocol."
         assert "end" in df.columns, "Column 'End' not found in the protocol file."
+        # Mass rate in kg/s and volume rate in m3/s. Volumetric rates give a mass rate
+        # only if the density is provided (column 'density kg/m3'); mass rates give no
+        # volume rate. Missing rates are NaN.
+        nan_rate = pd.Series(np.nan, index=df.index)
+        mass_rate_kg_s = nan_rate
+        volume_rate_m3_s = nan_rate
+        density = (
+            df["density kg/m3"].astype(float) if "density kg/m3" in df.columns else None
+        )
         if "rate_sccm" in df.columns:
+            # Standard cubic centimeters: the volume depends on the reference state,
+            # hence only a mass rate is defined, and it needs the density.
             assert (
-                "density kg/m3" in df.columns
+                density is not None
             ), "Column 'Density kg/m3' not found in the protocol file."
             rate = df["rate_sccm"].astype(float)
-            density = df["density kg/m3"].astype(float)
             mass_rate_kg_s = rate * density * 1e-6 / 60.0  # kg/s
         elif "rate_ml/min" in df.columns:
-            assert (
-                "density kg/m3" in df.columns
-            ), "Column 'Density kg/m3' not found in the protocol file."
             rate = df["rate_ml/min"].astype(float)
-            density = df["density kg/m3"].astype(float)
-            mass_rate_kg_s = rate * density * 1e-6 / 60.0  # kg/s
+            volume_rate_m3_s = rate * 1e-6 / 60.0  # m3/s
+            if density is not None:
+                mass_rate_kg_s = rate * density * 1e-6 / 60.0  # kg/s
+        elif "rate_ml/s" in df.columns:
+            rate = df["rate_ml/s"].astype(float)
+            volume_rate_m3_s = rate * 1e-6  # m3/s
+            if density is not None:
+                mass_rate_kg_s = rate * density * 1e-6  # kg/s
+        elif "rate_ml/hr" in df.columns:
+            rate = df["rate_ml/hr"].astype(float)
+            volume_rate_m3_s = rate * 1e-6 / 3600.0  # m3/s
+            if density is not None:
+                mass_rate_kg_s = rate * density * 1e-6 / 3600.0  # kg/s
         elif "rate_g/min" in df.columns:
             rate = df["rate_g/min"].astype(float)
             mass_rate_kg_s = rate * 1e-3 / 60.0  # kg/s
         elif "rate_g/s" in df.columns:
             mass_rate_kg_s = df["rate_g/s"].astype(float) * 1e-3  # kg/s
+        elif "rate_g/hr" in df.columns:
+            mass_rate_kg_s = df["rate_g/hr"].astype(float) * 1e-3 / 3600.0  # kg/s
         else:
             assert (
                 "rate_kg/s" in df.columns
@@ -574,130 +667,228 @@ class InjectionProtocol:
                 "start": starts,
                 "end": ends,
                 "rate_kg_s": mass_rate_kg_s,
+                "rate_m3_s": volume_rate_m3_s,
             }
         )
 
 
-# Introduce pressure temperature dataclass
-@dataclass
-class ThermodynamicState:
-    pressure: float
-    temperature: float
+class ThermodynamicState(ABC):
+    """Pressure and temperature conditions of an experiment, at the current date.
+
+    The current values are attributes; `update` sets them for a date. Fluid models
+    hold a state and are updated with the date of each analyzed image.
+
+    Parameters
+    ----------
+    pressure : float
+        Atmospheric pressure in bar.
+    temperature : float
+        Temperature in Celsius.
+    pressure_gradient : float
+        Pressure gradient in bar per meter of height.
+    temperature_gradient : float
+        Temperature gradient in Celsius per meter of height.
+    """
+
+    def __init__(
+        self,
+        pressure: float,
+        temperature: float,
+        pressure_gradient: float = 0.0,
+        temperature_gradient: float = 0.0,
+    ) -> None:
+        self.pressure = pressure
+        """Atmospheric pressure in bar."""
+        self.temperature = temperature
+        """Temperature in Celsius."""
+        self.pressure_gradient = pressure_gradient
+        """Pressure gradient in bar per meter of height."""
+        self.temperature_gradient = temperature_gradient
+        """Temperature gradient in Celsius per meter of height."""
+
+    @property
+    def key(self) -> tuple[float, float, float, float]:
+        """The current values: pressure, temperature and their gradients."""
+        return (
+            self.pressure,
+            self.temperature,
+            self.pressure_gradient,
+            self.temperature_gradient,
+        )
+
+    @property
+    @abstractmethod
+    def is_constant(self) -> bool:
+        """Whether the state is the same for every date."""
+
+    @abstractmethod
+    def update(self, date: datetime | None = None) -> None:
+        """Set the state for a date.
+
+        Parameters
+        ----------
+        date : datetime, optional
+            Date of the state; not needed for a constant state.
+        """
+
+
+class ConstantThermodynamicState(ThermodynamicState):
+    """Pressure and temperature conditions that do not change over time.
+
+    Constructed with the values of `ThermodynamicState`: pressure [bar], temperature
+    [Celsius], and the optional gradients per meter of height (default 0), e.g.
+    ``ConstantThermodynamicState(pressure=1.013, temperature=20.0)``.
+    """
+
+    @property
+    def is_constant(self) -> bool:
+        """Always true."""
+        return True
+
+    def update(self, date: datetime | None = None) -> None:
+        """Nothing to do: the state is the same for every date.
+
+        Parameters
+        ----------
+        date : datetime, optional
+            Ignored.
+        """
+
+
+class ProtocolledThermodynamicState(ThermodynamicState):
+    """Pressure and temperature conditions following a protocol over time.
+
+    Parameters
+    ----------
+    protocol : PressureTemperatureProtocol
+        Protocol of the conditions.
+    date : datetime, optional
+        Date of the initial state; not needed for a constant protocol.
+    """
+
+    def __init__(
+        self, protocol: "PressureTemperatureProtocol", date: datetime | None = None
+    ) -> None:
+        self.protocol = protocol
+        """Protocol of the conditions."""
+        super().__init__(*self._state(date).key)
+
+    @property
+    def is_constant(self) -> bool:
+        """Whether the protocol is constant (a single row)."""
+        return self.protocol.is_constant
+
+    def update(self, date: datetime | None = None) -> None:
+        """Set the state of the protocol at a date.
+
+        Parameters
+        ----------
+        date : datetime, optional
+            Date of the state; not needed for a constant protocol.
+
+        Raises
+        ------
+        ValueError
+            If the protocol is not constant and no date is given.
+        """
+        (
+            self.pressure,
+            self.temperature,
+            self.pressure_gradient,
+            self.temperature_gradient,
+        ) = self._state(date).key
+
+    def _state(self, date: datetime | None) -> "ConstantThermodynamicState":
+        if date is None and not self.is_constant:
+            raise ValueError(
+                "The thermodynamic state follows a pressure and temperature protocol, "
+                "but no date is given. For images: read them with a loaded experiment "
+                "(Rig.load_experiment) or give their date (Rig.read(..., date=...))."
+            )
+        return self.protocol.state(date)
 
 
 class PressureTemperatureProtocol:
+    """Pressure/temperature protocol, queried for a :class:`ThermodynamicState`.
+
+    A protocol of a single row is constant: it gives the same state for every date,
+    and no date is needed.
+
+    Parameters
+    ----------
+    path : Path | tuple[Path, str]
+        Protocol file (CSV or Excel), or (file, sheet).
+    """
+
+    _COLUMNS = (
+        "pressure_bar",
+        "temperature_celsius",
+        "pressure_gradient_bar",
+        "temperature_gradient_celsius",
+    )
+    """Columns of the state, in the order of `ThermodynamicState.key`."""
+
     def __init__(self, path: Path | tuple[Path, str]) -> None:
         self.df = self._load_protocol(path)
         """DataFrame containing the protocol."""
 
-    def get_state(self, date: datetime) -> ThermodynamicState:
-        """Get the pressure and temperature at the given date.
+    @property
+    def is_constant(self) -> bool:
+        """Whether the state is the same for every date (a single row)."""
+        return len(self.df) == 1
 
-        Args:
-            date (datetime): Date to get the pressure and temperature for.
+    def state(self, date: datetime | None = None) -> ConstantThermodynamicState:
+        """Pressure, temperature and their gradients at a date.
 
-        Returns:
-            ThermodynamicState: Pressure [bar] and temperature [Celsius] at the given date.
+        Between two rows the values are interpolated linearly; before the first and
+        after the last row, the values of that row hold.
 
+        Parameters
+        ----------
+        date : datetime, optional
+            Date of the state; not needed for a constant protocol.
+
+        Returns
+        -------
+        ConstantThermodynamicState
+            The state at the date.
+
+        Raises
+        ------
+        ValueError
+            If the protocol is not constant and no date is given.
         """
-        # Find the two rows surrounding the date
-        before = (
-            self.df[self.df["datetime"] <= date].iloc[-1]
-            if not self.df[self.df["datetime"] <= date].empty
-            else None
-        )
-        after = (
-            self.df[self.df["datetime"] >= date].iloc[0]
-            if not self.df[self.df["datetime"] >= date].empty
-            else None
-        )
-
-        if before is None and after is None:
-            raise ValueError("Date is outside the range of the protocol.")
-
-        if before is None:
-            return ThermodynamicState(
-                pressure=after["pressure_bar"], temperature=after["temperature_celsius"]
-            )
-
-        if after is None:
-            return ThermodynamicState(
-                pressure=before["pressure_bar"],
-                temperature=before["temperature_celsius"],
-            )
-
-        if before["datetime"] == after["datetime"]:
-            return ThermodynamicState(
-                pressure=before["pressure_bar"],
-                temperature=before["temperature_celsius"],
-            )
+        if self.is_constant:
+            values = self.df.iloc[0]
+        elif date is None:
+            raise ValueError("The pressure/temperature protocol needs a date.")
         else:
-            # Linear interpolation
-            total_seconds = (after["datetime"] - before["datetime"]).total_seconds()
-            weight = (date - before["datetime"]).total_seconds() / total_seconds
-            pressure = before["pressure_bar"] + weight * (
-                after["pressure_bar"] - before["pressure_bar"]
-            )
-            temperature = before["temperature_celsius"] + weight * (
-                after["temperature_celsius"] - before["temperature_celsius"]
-            )
-            return ThermodynamicState(pressure=pressure, temperature=temperature)
+            values = self._interpolate(date)
+        return ConstantThermodynamicState(*(float(values[c]) for c in self._COLUMNS))
 
-    def get_gradient(self, date: datetime) -> ThermodynamicState:
-        """Get the pressure and temperature gradient (upwards) at the given date.
-
-        Args:
-            date (datetime): Date to get the pressure and temperature gradient for.
-
-        Returns:
-            ThermodynamicState: Pressure [bar] and temperature [Celsius] gradient at the given
-                date.
-
-        """
-        # Find the two rows surrounding the date
-        before = (
-            self.df[self.df["datetime"] <= date].iloc[-1]
-            if not self.df[self.df["datetime"] <= date].empty
-            else None
-        )
-        after = (
-            self.df[self.df["datetime"] >= date].iloc[0]
-            if not self.df[self.df["datetime"] >= date].empty
-            else None
-        )
-
-        if before is None and after is None:
+    def _interpolate(self, date: datetime) -> pd.Series:
+        """Values of the state at a date, from the two rows surrounding it."""
+        earlier = self.df[self.df["datetime"] <= date]
+        later = self.df[self.df["datetime"] >= date]
+        if earlier.empty and later.empty:
             raise ValueError("Date is outside the range of the protocol.")
-
-        if before is None:
-            return ThermodynamicState(
-                pressure=after["pressure_gradient_bar"],
-                temperature=after["temperature_gradient_celsius"],
-            )
-
-        if after is None:
-            return ThermodynamicState(
-                pressure=before["pressure_gradient_bar"],
-                temperature=before["temperature_gradient_celsius"],
-            )
-
+        if earlier.empty:
+            return later.iloc[0]
+        if later.empty:
+            return earlier.iloc[-1]
+        before = earlier.iloc[-1]
+        after = later.iloc[0]
         if before["datetime"] == after["datetime"]:
-            return ThermodynamicState(
-                pressure=before["pressure_gradient_bar"],
-                temperature=before["temperature_gradient_celsius"],
-            )
-        else:
-            # Linear interpolation
-            total_seconds = (after["datetime"] - before["datetime"]).total_seconds()
-            weight = (date - before["datetime"]).total_seconds() / total_seconds
-            pressure = before["pressure_gradient_bar"] + weight * (
-                after["pressure_gradient_bar"] - before["pressure_gradient_bar"]
-            )
-            temperature = before["temperature_gradient_celsius"] + weight * (
-                after["temperature_gradient_celsius"]
-                - before["temperature_gradient_celsius"]
-            )
-            return ThermodynamicState(pressure=pressure, temperature=temperature)
+            return before
+        # Linear interpolation
+        total_seconds = (after["datetime"] - before["datetime"]).total_seconds()
+        weight = (date - before["datetime"]).total_seconds() / total_seconds
+        return pd.Series(
+            {
+                column: before[column] + weight * (after[column] - before[column])
+                for column in self._COLUMNS
+            }
+        )
 
     def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
         if isinstance(path, list) or isinstance(path, tuple):

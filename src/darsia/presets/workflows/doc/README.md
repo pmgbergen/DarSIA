@@ -8,6 +8,7 @@ This section documents the maintained presets/workflows interface in DarSIA.
 - [Quickstart](./quickstart.md)
 
 ## Workflow guides
+- [Preprocessing workflow](./workflow-preprocessing.md)
 - [Setup workflow](./workflow-setup.md)
 - [Calibration workflow](./workflow-calibration.md)
 - [Analysis workflow](./workflow-analysis.md)
@@ -15,7 +16,6 @@ This section documents the maintained presets/workflows interface in DarSIA.
 - [Analysis deep-dive](./analysis.md)
 - [Finger analysis](./finger_analysis.md)
 - [Comparison workflow](./workflow-comparison.md)
-- [GUI workflow](./workflow-gui.md)
 
 ## Configuration reference
 - [Full config reference](./config-reference.md)

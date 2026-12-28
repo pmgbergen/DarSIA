@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from bisect import bisect_left
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.time_data import TimeWindow
+from darsia.presets.workflows.results_folder import PRESSURE_TEMPERATURE, protocol_csv
 
 
 # TODO rm.
 class Experiment(ABC):
+    """Abstract base for an experiment exposing thermodynamic state."""
+
     @property
     @abstractmethod
     def atmospheric_pressure(self): ...
@@ -37,21 +40,29 @@ class Experiment(ABC):
 
 
 class ProtocolledExperiment:
+    """An experiment described by its imaging, injection and PT protocol files."""
+
     def __init__(
         self,
         data: list[Path],
         imaging_protocol: Path | tuple[Path, str] | dict[Path, Path | tuple[Path, str]],
         injection_protocol: Optional[Path | tuple[Path, str]] = None,
         pressure_temperature_protocol: Optional[Path | tuple[Path, str]] = None,
-        blacklist_protocol: Optional[Path | tuple[Path, str]] = None,
-        pad: int = 5,
+        blacklist_protocol: Optional[
+            Path | tuple[Path, str] | dict[Path, Path | tuple[Path, str]]
+        ] = None,
     ):
         self.data = data
         """Pool of data paths."""
         if isinstance(imaging_protocol, dict):
+            blacklist_map = (
+                blacklist_protocol if isinstance(blacklist_protocol, dict) else {}
+            )
             self.imaging_protocol = None
             self.imaging_protocols = {
-                Path(folder): darsia.ImagingProtocol(protocol, pad, blacklist_protocol)
+                Path(folder): darsia.ImagingProtocol(
+                    protocol, blacklist_map.get(Path(folder))
+                )
                 for folder, protocol in imaging_protocol.items()
             }
             self._resolved_protocol_folders = sorted(
@@ -63,8 +74,11 @@ class ProtocolledExperiment:
                 reverse=True,
             )
         else:
+            single_blacklist = (
+                None if isinstance(blacklist_protocol, dict) else blacklist_protocol
+            )
             self.imaging_protocol = darsia.ImagingProtocol(
-                imaging_protocol, pad, blacklist_protocol
+                imaging_protocol, single_blacklist
             )
             self.imaging_protocols = None
             self._resolved_protocol_folders = []
@@ -96,43 +110,56 @@ class ProtocolledExperiment:
     @classmethod
     def init_from_config(cls, config: FluidFlowerConfig):
         assert config.data is not None
-        assert config.protocol is not None
+        assert config.protocols is not None
         if len(config.data.folders) > 1 and not isinstance(
-            config.protocol.imaging, dict
+            config.protocols.imaging, dict
         ):
             raise ValueError(
                 "Multiple [data].folders require [protocols].imaging to be a per-folder table."
             )
+        # The pressure-temperature protocol as stored by the protocol setup, not the
+        # inputs in [protocols]
+        pressure_temperature = protocol_csv(config.data.results, PRESSURE_TEMPERATURE)
+        if not pressure_temperature.exists():
+            raise FileNotFoundError(
+                f"No pressure-temperature protocol at {pressure_temperature}: run the "
+                "protocol setup (user_interface_preprocessing --protocol)."
+            )
         return cls(
             data=config.data.data,
-            imaging_protocol=config.protocol.imaging,
-            injection_protocol=config.protocol.injection,
-            pressure_temperature_protocol=config.protocol.pressure_temperature,
-            blacklist_protocol=config.protocol.blacklist,
-            pad=config.data.pad,
+            imaging_protocol=config.protocols.imaging,
+            injection_protocol=config.protocols.injection,
+            pressure_temperature_protocol=pressure_temperature,
+            blacklist_protocol=config.protocols.blacklist,
         )
 
     def time_since_start(self, date: datetime) -> float:
         """Hours since start of the experiment.
 
-        Args:
-            date (datetime): Date to compute the time since start for.
+        Parameters
+        ----------
+        date : datetime
+            Date to compute the time since start for.
 
-        Returns:
-            float: Time since start in hours.
-
+        Returns
+        -------
+        float
+            Time since start in hours.
         """
         return (date - self.experiment_start).total_seconds() / 3600
 
     def find_images_for_paths(self, paths: list[Path]) -> list[Path]:
         """Find image paths for given paths.
 
-        Args:
-            paths (list[Path]): Paths to search for.
+        Parameters
+        ----------
+        paths : list[Path]
+            Paths to search for.
 
-        Returns:
-            list[Path]: Image paths found for the given paths.
-
+        Returns
+        -------
+        list[Path]
+            Image paths found for the given paths.
         """
         available_paths: list[Path] = []
         for path in paths:
@@ -147,11 +174,13 @@ class ProtocolledExperiment:
     ) -> list[Path]:
         """Find image paths for given time windows since start of the experiment.
 
-        Args:
-            windows (list[TimeWindow]): Time windows to search for.
-            data (list[Path], optional): Pool of data paths to search in. If None,
-                uses the experiment's data pool.
-
+        Parameters
+        ----------
+        windows : list[TimeWindow]
+            Time windows to search for.
+        data : list[Path], optional
+            Pool of data paths to search in. If None,
+            uses the experiment's data pool.
         """
         source_paths = data or self.data
 
@@ -163,8 +192,8 @@ class ProtocolledExperiment:
         # Find selected paths within the time interval.
         selected_paths: list[Path] = []
         for window in windows:
-            start_in_seconds = window.start * 3600
-            end_in_seconds = window.end * 3600
+            start_in_seconds = window.start_hours * 3600
+            end_in_seconds = window.end_hours * 3600
             selected_paths.extend(
                 p
                 for (sec, p) in zip(available_seconds, available_paths)
@@ -185,19 +214,22 @@ class ProtocolledExperiment:
     ) -> list[Path]:
         """Find image paths for given times since start of the experiment.
 
-        Args:
-            times (list[float]): Times since start in hours.
-            tol (float | None, optional): Maximum allowed absolute time distance in
-                seconds between requested and matched image times. Inclusive when
-                provided.
-            data (list[Path], optional): Pool of data paths to search in. If None,
-                uses the experiment's data pool.
-
+        Parameters
+        ----------
+        times : list[float]
+            Times since start in hours.
+        tol : float | None, optional
+            Maximum allowed absolute time distance in
+            seconds between requested and matched image times. Inclusive when
+            provided.
+        data : list[Path], optional
+            Pool of data paths to search in. If None,
+            uses the experiment's data pool.
         """
         times_is_list = isinstance(times, list)
         if not times_is_list:
             times = [times]
-        datetimes = [self.experiment_start + darsia.timedelta(hours=t) for t in times]
+        datetimes = [self.experiment_start + timedelta(hours=t) for t in times]
         source_paths = data or self.data
 
         available_seconds, available_paths, available_indices = (

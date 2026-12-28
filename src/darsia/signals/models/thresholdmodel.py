@@ -11,17 +11,18 @@ import darsia
 
 
 class ThresholdModel:
-    """
-    Manager of available thresholding models.
+    """Manager of the available thresholding models.
 
-    Example:
-    options = {
-        "example threshold dynamic": False,
-        "example threshold value": 0.2,
-    }
-    static_threshold_model = darsia.ThresholdModel(key = "example ", **options)
-    mask = static_threshold_model(img)
+    Examples
+    --------
+    .. code-block:: python
 
+        options = {
+            "example threshold dynamic": False,
+            "example threshold value": 0.2,
+        }
+        model = darsia.ThresholdModel(key="example ", **options)
+        mask = model(img)
     """
 
     def __init__(
@@ -70,11 +71,16 @@ class ThresholdModel:
         """
         Convert signal according to the considered model.
 
-        Args:
-            img (np.ndarray): signal
-            mask (np.ndarray, optional): mask (region of interest)
+        Parameters
+        ----------
+        img : np.ndarray
+            Signal.
+        mask : np.ndarray, optional
+            Mask (region of interest).
 
-        Returns:
-            np.ndarray: converted signal
+        Returns
+        -------
+        np.ndarray
+            Converted signal.
         """
         return self.model(img, mask)

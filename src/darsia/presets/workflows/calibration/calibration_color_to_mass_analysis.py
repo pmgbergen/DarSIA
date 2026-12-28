@@ -1,51 +1,58 @@
+import json
 import logging
 from pathlib import Path
 
 import numpy as np
 
 import darsia
-from darsia.presets.workflows.analysis.analysis_context import AnalysisContext
+from darsia.multiphase.flash import new_flash
+from darsia.presets.workflows.analysis.analysis_context import (
+    AnalysisContext,
+    build_fluid_model,
+    select_image_paths,
+)
 from darsia.presets.workflows.basis import label_ids_from_image
 from darsia.presets.workflows.calibration.metadata import (
     read_calibration_metadata,
     validate_basis_metadata,
 )
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
+from darsia.presets.workflows.config.sections import (
+    list_required_sections,
+    required_sections,
+)
 from darsia.presets.workflows.heterogeneous_color_to_mass_analysis import (
     HeterogeneousColorToMassAnalysis,
 )
 from darsia.presets.workflows.utils.images import load_images_with_cache
 from darsia.signals.color import ColorPathEmbedding
+from darsia.utils.figure_window import ask_yes_no
 
 logger = logging.getLogger(__name__)
 
 
+def _stored_ignore_mask(mass_folder: Path) -> str | None:
+    """Ignore mask of the stored calibration (None without stored calibration)."""
+    files = sorted((mass_folder / "color_path_interpretation").glob("*.json"))
+    if len(files) == 0:
+        return None
+    try:
+        with open(files[0], "r") as f:
+            return json.load(f).get("ignore_mode", "norm")
+    except (OSError, ValueError):
+        return None
+
+
 def _load_baseline_color_spectrum_for_color_to_mass(
     *,
-    ignore_mode: str,
     baseline_color_spectrum_folder: Path,
     required_labels: set[int],
 ) -> darsia.LabelColorSpectrumMap | None:
-    """Load baseline colour spectrum for color-to-mass calibration if configured."""
-
-    if ignore_mode == "none":
-        return None
-
-    if ignore_mode not in ("baseline", "expanded"):
-        raise ValueError(
-            f"Unsupported ignore_baseline_spectrum mode '{ignore_mode}' in "
-            "color-to-mass calibration. Valid modes are: 'none', 'baseline', "
-            "'expanded'."
-        )
+    """Load baseline colour spectrum for color-to-mass calibration if present."""
 
     spectrum_files = list(baseline_color_spectrum_folder.glob("color_spectrum_*.json"))
     if len(spectrum_files) == 0:
-        raise FileNotFoundError(
-            "Baseline colour spectrum files were not found, but "
-            f"ignore_baseline_spectrum='{ignore_mode}' requires them. Expected files "
-            f"matching 'color_spectrum_*.json' in {baseline_color_spectrum_folder}. "
-            "Run color-path calibration first or set ignore_baseline_spectrum='none'."
-        )
+        return None
 
     baseline_color_spectrum = darsia.LabelColorSpectrumMap.load(
         baseline_color_spectrum_folder
@@ -64,6 +71,46 @@ def _load_baseline_color_spectrum_for_color_to_mass(
     return baseline_color_spectrum
 
 
+def _resolve_evaluation_mode(
+    color_analysis: HeterogeneousColorToMassAnalysis,
+    configured_mode: darsia.EvaluationMode,
+    interactive: bool,
+) -> None:
+    """Keep the stored evaluation mode unless the user confirms switching.
+
+    The configured mode is the initial mode of a new calibration. A stored calibration
+    keeps its mode (and parameters); switching to the configured one keeps the signal
+    values and is overwritten when saving.
+
+    """
+    stored_mode = color_analysis.evaluation_mode
+    if configured_mode.same_as(stored_mode):
+        return
+    answer = None
+    if interactive:
+        answer = ask_yes_no(
+            "Evaluation mode differs",
+            "The stored mass calibration uses the evaluation mode\n"
+            f"    {stored_mode.describe()}\n"
+            "but the config requests\n"
+            f"    {configured_mode.describe()}.\n\n"
+            "Switch to the configured mode? The signal values are kept; the mode is "
+            "overwritten when saving.",
+            default=False,
+        )
+    if answer:
+        color_analysis.set_evaluation_mode(configured_mode)
+    else:
+        logger.warning(
+            "Keeping the stored evaluation mode %s; the config requests %s. Confirm "
+            "the switch when asked, or reset the calibration, to change it.",
+            stored_mode.describe(),
+            configured_mode.describe(),
+        )
+
+
+@required_sections("calibration.mass")
+@darsia.timed("mass calibration")
 def calibration_color_to_mass_analysis_from_context(
     ctx: AnalysisContext,
     ref_path: Path | None = None,
@@ -75,14 +122,18 @@ def calibration_color_to_mass_analysis_from_context(
 
     This function calibrates the color to mass analysis based on the provided configuration.
 
-    Args:
-        cls: The class of the rig to be calibrated.
-        path: The path to the configuration file.
-        ref_path: The path to the reference configuration file (if any).
-        reset: Whether to reset existing calibration data.
-        show: Whether to perform a final test run to demonstrate the calibration results.
-        default: Whether to perform default calibration without interactive steps.
-
+    Parameters
+    ----------
+    ctx : AnalysisContext
+        Analysis context, providing the config, experiment, and rig.
+    ref_path : Path | None
+        The path to the reference configuration file (if any).
+    reset : bool
+        Whether to reset existing calibration data.
+    show : bool
+        Whether to perform a final test run to demonstrate the calibration results.
+    default : bool
+        Whether to perform default calibration without interactive steps.
     """
     # ! ---- LOAD FROM CONTEXT ----
 
@@ -91,18 +142,38 @@ def calibration_color_to_mass_analysis_from_context(
     fluidflower = ctx.fluidflower
     restoration = ctx.restoration
     expert_knowledge_adapter = ctx.expert_knowledge_adapter
-    calibration_image_paths = ctx.image_paths
 
     # Mypy type checking
-    config.check("color", "rig", "data", "protocol", "calibration.mass")
+    config.check(
+        *list_required_sections(calibration_color_to_mass_analysis_from_context)
+    )
     assert config.data is not None
-    assert config.protocol is not None
+    assert config.protocols is not None
     assert config.color is not None
     assert config.calibration is not None
     assert config.calibration.mass is not None
     assert config.rig is not None
+    interpretation = config.physics.interpretation
+    if not default:
+        # The interactive calibration matches the injected quantity: the mass for CO2
+        # (with flash parameters), the volume for a single-phase tracer. Fail before
+        # loading anything else.
+        config.physics.require(
+            "Interactive mass calibration", supported=("co2", "tracer")
+        )
+        if (
+            not config.physics.system.is_multiphase
+            and not experiment.injection_protocol.has_volume
+        ):
+            raise ValueError(
+                "The tracer calibration needs a volumetric injection rate "
+                "(rate_mL/s, rate_mL/min or rate_mL/hr) in the injection protocol: it "
+                "matches the integrated concentration to the injected volume."
+            )
     mass_cfg = config.calibration.mass
-    embedding = mass_cfg.color
+    if not mass_cfg.expert_knowledge:
+        expert_knowledge_adapter = None
+    embedding = mass_cfg.embedding
     assert embedding is not None
     if not isinstance(embedding, ColorPathEmbedding):
         raise NotImplementedError(
@@ -115,10 +186,7 @@ def calibration_color_to_mass_analysis_from_context(
     selected_labels = embedding.get_labels(fluidflower)
     current_label_ids = label_ids_from_image(selected_labels)
 
-    calibration_folder = embedding.color_paths_folder
-    color_paths_metadata = read_calibration_metadata(
-        calibration_folder / "metadata.json"
-    )
+    color_paths_metadata = read_calibration_metadata(embedding.metadata_file)
     validate_basis_metadata(
         metadata=color_paths_metadata,
         expected_basis=selected_basis,
@@ -126,30 +194,45 @@ def calibration_color_to_mass_analysis_from_context(
         artifact="color_paths",
     )
 
-    color_paths = darsia.LabelColorPathMap.load(calibration_folder)
+    calibration_ignore_labels = (
+        color_paths_metadata.get("ignore_labels", []) if color_paths_metadata else []
+    )
 
-    # Pick a reference color path - merely for visualization
+    color_paths = darsia.LabelColorPathMap.load_csv(embedding.color_paths_csv_file)
+
+    # Reference color path: colormap of the calibration plots, and scale for the
+    # start values of a new calibration (Util 2 below). A stored calibration does
+    # not depend on it.
     reference_label = embedding.reference_label
     reference_color_path = color_paths[reference_label]
     custom_cmap = reference_color_path.get_color_map()
-    if show and False:
-        reference_color_path.show_path()
 
     baseline_color_spectrum = _load_baseline_color_spectrum_for_color_to_mass(
-        ignore_mode=embedding.ignore_baseline_spectrum,
         baseline_color_spectrum_folder=embedding.baseline_color_spectrum_folder,
         required_labels=set(color_paths.keys()),
     )
 
     # ! ---- LOAD IMAGES ----
 
-    # Cache calibration images for performance
-    calibration_images: list[darsia.Image] = load_images_with_cache(
-        rig=fluidflower,
-        paths=calibration_image_paths,
-        use_cache=config.data.use_cache,
-        cache_dir=config.data.cache,
+    # Resolve calibration image paths from mass config's data_selection field
+    calibration_image_paths = select_image_paths(
+        config,
+        experiment,
+        all=False,
+        sub_config=mass_cfg,
     )
+
+    # Cache calibration images for performance
+    with darsia.timed("read images"):
+        calibration_images: list[darsia.Image] = load_images_with_cache(
+            rig=fluidflower,
+            paths=calibration_image_paths,
+            use_cache=config.data.use_cache,
+            cache_dir=config.data.cache,
+            # All calibration images are held at full resolution: keep them in the
+            # type of the corrections (integers of the files without type correction).
+            native=True,
+        )
 
     # ! ---- ALLOCATE EMPTY INTERPOLATIONS ----
 
@@ -202,7 +285,7 @@ def calibration_color_to_mass_analysis_from_context(
     # Illustrate the ignored labels for the calibration images through grayscaling
     if show and len(ignore_labels) > 0:
         for img in calibration_images[-1:]:
-            _img = img.copy()
+            _img = img.as_float().copy()  # images may hold integers (native type)
             for mask, label in darsia.Masks(selected_labels, return_label=True):
                 if label not in ignore_labels:
                     continue
@@ -227,12 +310,13 @@ def calibration_color_to_mass_analysis_from_context(
         if interpolation_values[label] > 0:
             color_path_interpolation[label].values *= interpolation_values[label]
 
-    # Overwrite the color paths with updated interpolation values
-    for label in np.unique(selected_labels.img):
-        if label in embedding.ignore_labels or label in ignore_labels:
-            color_path_interpolation[label] = color_path_interpolation[reference_label]
-
     # ! ---- COLOR PATH INTERPRETATION ---- ! #
+
+    # The nodes of each interpretation are the selected key colors of the label's
+    # color path. Their abscissas are merely numbered uniformly on [0, 1]
+    # (equidistant_distances), independent of the number of key colors. All labels
+    # thereby share one domain, which the clip model of the signal functions relies on.
+    # Arc-length distances (relative_distances) are only used for initial value guesses.
 
     color_path_interpretation = {
         label: darsia.ColorPathInterpolation(
@@ -244,22 +328,41 @@ def calibration_color_to_mass_analysis_from_context(
                 if baseline_color_spectrum is not None
                 else None
             ),
+            ignore_mode=mass_cfg.ignore_mask,
         )
         for label, color_path in color_paths.items()
     }
 
     # ! ---- FROM COLOR PATH TO MASS ----
 
-    experiment_start = experiment.experiment_start
-    state = experiment.pressure_temperature_protocol.get_state(experiment_start)
-    gradient = experiment.pressure_temperature_protocol.get_gradient(experiment_start)
-    co2_mass_analysis = darsia.CO2MassAnalysis(
-        baseline=fluidflower.baseline,
-        atmospheric_pressure=state.pressure,
-        atmospheric_temperature=state.temperature,
-        atmospheric_pressure_gradient=gradient.pressure,
-        atmospheric_temperature_gradient=gradient.temperature,
+    fluid_model = build_fluid_model(config, experiment, fluidflower)
+    mass_folder = embedding.calibration_folder(interpretation.quantity)
+
+    # The ignore mask of the config applies; a stored calibration tuned with the other
+    # one keeps its values, which then belong to slightly different signals.
+    stored_ignore_mask = _stored_ignore_mask(mass_folder)
+    if (
+        not reset
+        and baseline_color_spectrum is not None
+        and stored_ignore_mask is not None
+        and stored_ignore_mask != mass_cfg.ignore_mask
+    ):
+        logger.warning(
+            "The stored calibration was tuned with the ignore mask '%s', the config "
+            "asks for '%s' ([calibration.mass] ignore_mask), which is used now. The "
+            "detected mass changes slightly; check the calibration before saving.",
+            stored_ignore_mask,
+            mass_cfg.ignore_mask,
+        )
+
+    contour_smoother = mass_cfg.contour_smoother
+    evaluation_mode = darsia.EvaluationMode.from_name(
+        mass_cfg.evaluation_mode, mass_cfg.evaluation_parameters()
     )
+
+    # Whether the calibration at the start of the window is the stored one (otherwise,
+    # closing the window asks whether to save it)
+    stored = False
 
     # Fetch signal functions from reference calibration.
     if not reset and ref_path is not None:
@@ -273,79 +376,108 @@ def calibration_color_to_mass_analysis_from_context(
             raise NotImplementedError(
                 "Reference mass calibration currently supports only color path embeddings."
             )
-        assert (
-            ref_embedding.color_to_mass_folder.exists()
-        ), "Reference calibration folder does not exist."
+        ref_folder = ref_embedding.calibration_folder(interpretation.quantity)
+        assert ref_folder.exists(), "Reference calibration folder does not exist."
         color_analysis = HeterogeneousColorToMassAnalysis.load(
-            folder=ref_embedding.color_to_mass_folder,
+            folder=ref_folder,
             baseline=fluidflower.baseline,
             labels=selected_labels,
-            co2_mass_analysis=co2_mass_analysis,
+            interpretation=interpretation,
+            fluid_model=fluid_model,
             geometry=fluidflower.geometry,
             restoration=restoration,
             basis=selected_basis,
             expert_knowledge_adapter=expert_knowledge_adapter,
-            contour_smoother=config.analysis.mass.contour_smoother,
+            contour_smoother=contour_smoother,
+            mass_unit=mass_cfg.mass_unit,
+            volume_unit=mass_cfg.volume_unit,
+            time_unit=mass_cfg.time_unit,
+            color_path_interpretation=color_path_interpretation,
         )
-        color_analysis.color_path_interpretation = color_path_interpretation
 
-    elif not reset and embedding.color_to_mass_folder.exists():
+    elif not reset and mass_folder.exists():
         # Start from existing calibration if available
+        stored = True
         color_analysis = HeterogeneousColorToMassAnalysis.load(
-            folder=embedding.color_to_mass_folder,
+            folder=mass_folder,
             baseline=fluidflower.baseline,
             labels=selected_labels,
-            co2_mass_analysis=co2_mass_analysis,
+            interpretation=interpretation,
+            fluid_model=fluid_model,
             geometry=fluidflower.geometry,
             restoration=restoration,
             basis=selected_basis,
             expert_knowledge_adapter=expert_knowledge_adapter,
-            contour_smoother=config.analysis.mass.contour_smoother,
+            contour_smoother=contour_smoother,
+            mass_unit=mass_cfg.mass_unit,
+            volume_unit=mass_cfg.volume_unit,
+            time_unit=mass_cfg.time_unit,
+            color_path_interpretation=color_path_interpretation,
         )
     else:
-        # Start from scratch
+        # Start from scratch. Signal functions live on the same abscissas as the
+        # color path interpretation (selected key colors as nodes, see above).
         signal_functions = {}
         for label in color_path_interpolation:
-            if label in embedding.ignore_labels or label in ignore_labels:
-                signal_functions[label] = darsia.PWTransformation(
-                    color_paths[reference_label].equidistant_distances,
-                    np.zeros(len(color_paths[reference_label].equidistant_distances)),
+            if label in calibration_ignore_labels or label in ignore_labels:
+                signal_functions[label] = evaluation_mode.signal_function(
+                    color_paths[label],
+                    embedding.mode,
+                    color_paths[label].equidistant_distances,
+                    np.zeros(len(color_paths[label].equidistant_distances)),
+                    label=label,
                 )
                 continue
             try:
-                signal_functions[label] = darsia.PWTransformation(
+                signal_functions[label] = evaluation_mode.signal_function(
+                    color_paths[label],
+                    embedding.mode,
                     color_paths[label].equidistant_distances,
                     color_path_interpolation[label].values,
+                    label=label,
                 )
             except Exception as e:
-                signal_functions[label] = darsia.PWTransformation(
-                    color_paths[reference_label].equidistant_distances,
-                    np.zeros(len(color_paths[reference_label].equidistant_distances)),
+                signal_functions[label] = evaluation_mode.signal_function(
+                    color_paths[label],
+                    embedding.mode,
+                    color_paths[label].equidistant_distances,
+                    np.zeros(len(color_paths[label].equidistant_distances)),
+                    label=label,
                 )
                 ignore_labels.append(label)
                 logger.warning(f"Error processing label {label}: {e}")
-        flash = darsia.SimpleFlash(
-            min_value_aq=0,
-            max_value_aq=0.75,
-            min_value_g=0.75,
-            max_value_g=1.0,
-            restoration=None,
-        )
         color_analysis = HeterogeneousColorToMassAnalysis(
             baseline=fluidflower.baseline,
             labels=selected_labels,
             color_mode=embedding.mode,
             color_path_interpretation=color_path_interpretation,
             signal_functions=signal_functions,
-            flash=flash,
-            co2_mass_analysis=co2_mass_analysis,
+            flash=new_flash(interpretation.closure),
+            fluid_model=fluid_model,
             geometry=fluidflower.geometry,
             restoration=restoration,
-            ignore_labels=embedding.ignore_labels + ignore_labels,
+            ignore_labels=calibration_ignore_labels + ignore_labels,
             basis=selected_basis,
             expert_knowledge_adapter=expert_knowledge_adapter,
-            contour_smoother=config.analysis.mass.contour_smoother,
+            contour_smoother=contour_smoother,
+            mass_unit=mass_cfg.mass_unit,
+            volume_unit=mass_cfg.volume_unit,
+            time_unit=mass_cfg.time_unit,
+            evaluation_mode=evaluation_mode,
         )
+
+    # A stored evaluation mode is kept unless the user confirms the configured one
+    mode_before = color_analysis.evaluation_mode
+    _resolve_evaluation_mode(
+        color_analysis, evaluation_mode, interactive=show and not default
+    )
+    # A switched evaluation mode or another ignore mask differ from what is stored
+    if not color_analysis.evaluation_mode.same_as(mode_before) or (
+        stored_ignore_mask is not None
+        and baseline_color_spectrum is not None
+        and stored_ignore_mask != mass_cfg.ignore_mask
+    ):
+        stored = False
 
     # ! ---- INTERACTIVE CALIBRATION ---- ! #
 
@@ -376,23 +508,46 @@ def calibration_color_to_mass_analysis_from_context(
             "\033[93mSkipping interactive calibration. "
             "Using default signal functions.\033[0m"
         )
+        color_analysis.save(mass_folder, interpretation)
     else:
-        color_analysis.manual_calibration(
-            images=calibration_images,
-            experiment=experiment,
-            rois=rois,
-            cmap=custom_cmap,
+        # The window saves (Save button, or on closing if the user wants to keep
+        # unsaved changes). The time of this stage includes the user's work.
+        with darsia.timed("calibration window (with interaction)"):
+            saved = color_analysis.manual_calibration(
+                images=calibration_images,
+                experiment=experiment,
+                rois=rois,
+                cmap=custom_cmap,
+                save=lambda: color_analysis.save(mass_folder, interpretation),
+                resolution_level=mass_cfg.resolution_level,
+                stored=stored,
+            )
+        if not saved:
+            logger.info(
+                "The calibration in the window was not saved; the stored calibration "
+                "is unchanged."
+            )
+            return
+
+    # Test run on the calibration images; after the interactive calibration, ask
+    run_test = show
+    if show and not default:
+        answer = ask_yes_no(
+            "Analyze calibration images",
+            "The calibration has been saved.\n\n"
+            "Analyze the calibration images with it now?",
         )
-
-    for label in np.unique(selected_labels.img):
-        if label in embedding.ignore_labels or label in ignore_labels:
-            color_paths[label] = color_paths[reference_label]
-
-    # Store calibration
-    color_analysis.save(embedding.color_to_mass_folder)
-
-    # Test run
-    if show:
+        run_test = run_test if answer is None else answer
+    if run_test:
         for img in calibration_images:
-            mass = color_analysis(img).mass
-            mass.show(title=f"Mass image {img.time}", cmap=custom_cmap, delay=False)
+            result = color_analysis(img)
+            if color_analysis.has_gas:
+                result.mass.show(
+                    title=f"Mass image {img.time}", cmap=custom_cmap, delay=False
+                )
+            else:
+                result.concentration_aq.show(
+                    title=f"Concentration image {img.time}",
+                    cmap=custom_cmap,
+                    delay=False,
+                )

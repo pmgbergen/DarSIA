@@ -2,22 +2,94 @@
 
 import copy
 import logging
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional
 from warnings import warn
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.widgets import Button, TextBox
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from sklearn.decomposition import PCA
-from sklearn.linear_model import LinearRegression
 from sklearn.manifold import LocallyLinearEmbedding
 
 import darsia
+import darsia.signals.color.color_spectrum_kernels as color_spectrum_kernels
 
 from .utils import get_mean_color
 
 logger = logging.getLogger(__name__)
+
+
+def _voxel_faces(
+    filled: np.ndarray, edges: list[np.ndarray]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Visible faces of filled voxels, as quads in the coordinates of the bin edges.
+
+    A face is visible if the neighboring voxel across it is not filled (as in
+    ``Axes3D.voxels``). Faces are oriented outwards, for shading.
+
+    Parameters
+    ----------
+    filled : np.ndarray
+        Boolean 3D array of filled voxels.
+    edges : list[np.ndarray]
+        Bin edges per axis (length = shape + 1).
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Quads of shape (n, 4, 3) and the voxel index (n, 3) of each quad.
+    """
+    voxels = np.argwhere(filled)
+    padded = np.pad(filled, 1)
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+    quads, owners = [], []
+    for a in range(3):
+        b, c = (a + 1) % 3, (a + 2) % 3
+        for side in (0, 1):
+            neighbor = voxels + 1  # index into the padded array
+            neighbor[:, a] += 1 if side else -1
+            visible = voxels[~padded[tuple(neighbor.T)]]
+            if len(visible) == 0:
+                continue
+            order = square if side else square[::-1]
+            quad = np.empty((len(visible), 4, 3))
+            quad[:, :, a] = edges[a][visible[:, a] + side][:, None]
+            quad[:, :, b] = edges[b][visible[:, b][:, None] + order[None, :, 0]]
+            quad[:, :, c] = edges[c][visible[:, c][:, None] + order[None, :, 1]]
+            quads.append(quad)
+            owners.append(visible)
+    if not quads:
+        return np.empty((0, 4, 3)), np.empty((0, 3), dtype=int)
+    return np.concatenate(quads), np.concatenate(owners)
+
+
+@dataclass
+class ColorPathInputs:
+    """Data of one label for editing its color path by hand."""
+
+    label: int | None
+    """The label."""
+    name: str
+    """Name of the color path."""
+    spectrum: "darsia.ColorSpectrum"
+    """Color spectrum of the label (relative colors)."""
+    ignore: "darsia.ColorSpectrum | None"
+    """Ignored spectrum (baseline fluctuations)."""
+    relative_colors: np.ndarray
+    """Relative colors of the spectrum."""
+    colors: np.ndarray
+    """Absolute colors of the spectrum."""
+    key_relative_colors: list[np.ndarray]
+    """Key colors at the start (previous calibration or automatic fit)."""
+    base_color: np.ndarray
+    """Base color of the label."""
+    auto_fit: Callable[[int], list[np.ndarray]]
+    """Automatic fit with a given number of segments."""
+    num_segments: int
+    """Number of segments of the automatic fit."""
+
 
 # ! ---- ALGORITHMIC COLOR PATH DEFINITION ----
 
@@ -58,26 +130,71 @@ class LabelColorPathMapRegression:
         """Get the shape of the discrete color range."""
         return 3 * (self.discrete_color_range.resolution,)
 
+    def _label_values_and_indices(self) -> tuple[np.ndarray, np.ndarray]:
+        """Sorted labels (as `np.unique`) and each pixel's label index, computed once
+        for the labels."""
+        cached = getattr(self, "_label_index", None)
+        if cached is None or cached[0] is not self.labels.img:
+            values, indices = color_spectrum_kernels.label_values_and_indices(
+                self.labels.img
+            )
+            cached = (self.labels.img, values, indices)
+            self._label_index = cached
+        return cached[1], cached[2]
+
     @darsia.timing_decorator
     def get_base_colors(
         self, image: darsia.Image, verbose: bool = False
     ) -> darsia.LabelColorMap:
         """Get the base colors for each label in the image.
 
-        Args:
-            image (darsia.Image): The image from which to extract base colors.
-            verbose (bool): Whether to print additional information.
+        Parameters
+        ----------
+        image : darsia.Image
+            The image from which to extract base colors.
+        verbose : bool
+            Whether to print additional information.
 
-        Returns:
-            LabelColorMap: An object containing the base colors for each label.
-
+        Returns
+        -------
+        LabelColorMap
+            An object containing the base colors for each label.
         """
+        # The same image again (e.g. the baseline for the baseline and the tracer
+        # spectrum): the colors computed before
+        cached = getattr(self, "_base_colors", None)
+        if cached is not None and cached[0] is image and not verbose:
+            return darsia.LabelColorMap(
+                {label: color.copy() for label, color in cached[1].items()}
+            )
         base_colors = {}
-        for mask, label in darsia.Masks(self.labels, return_label=True):
-            if label in self.ignore_labels:
-                base_colors[label] = np.zeros(3)
-                continue
-            base_colors[label] = get_mean_color(image, mask=(self.mask.img & mask.img))
+        if (
+            color_spectrum_kernels.NUMBA_AVAILABLE
+            and image.img.dtype == np.float64
+            and image.img.ndim == 3
+            and image.img.shape[2] == 3
+            and self.mask.img.dtype == np.bool_
+            and self.mask.img.shape == image.img.shape[:2]
+            and self.labels.img.shape == image.img.shape[:2]
+        ):
+            # One pass over the pixels for all labels
+            label_values, label_idx = self._label_values_and_indices()
+            means = color_spectrum_kernels.label_mean_colors(
+                image.img, self.mask.img, label_idx, len(label_values)
+            )
+            for label, mean in zip(label_values, means):
+                base_colors[label] = (
+                    np.zeros(3) if label in self.ignore_labels else mean.copy()
+                )
+        else:
+            for mask, label in darsia.Masks(self.labels, return_label=True):
+                if label in self.ignore_labels:
+                    base_colors[label] = np.zeros(3)
+                    continue
+                base_colors[label] = get_mean_color(
+                    image, mask=(self.mask.img & mask.img)
+                )
+        self._base_colors = (image, {k: v.copy() for k, v in base_colors.items()})
 
         if verbose:
             fig = plt.figure(figsize=(8, 4))
@@ -100,11 +217,15 @@ class LabelColorPathMapRegression:
     def get_mean_base_color(self, image: darsia.Image) -> np.ndarray:
         """Get the mean base color across all labels in the image.
 
-        Args:
-            image (darsia.Image): The image from which to extract base colors.
+        Parameters
+        ----------
+        image : darsia.Image
+            The image from which to extract base colors.
 
-        Returns:
-            np.ndarray: The mean base color across all labels.
+        Returns
+        -------
+        np.ndarray
+            The mean base color across all labels.
         """
         base_colors = self.get_base_colors(image)
         return base_colors.mean()
@@ -113,11 +234,15 @@ class LabelColorPathMapRegression:
     def base_color_image(self, image: darsia.Image) -> darsia.Image:
         """Create an image where each label is colored by its base color.
 
-        Args:
-            image (darsia.Image): The image from which to extract base colors.
+        Parameters
+        ----------
+        image : darsia.Image
+            The image from which to extract base colors.
 
-        Returns:
-            darsia.Image: An image where each label is colored by its base color.
+        Returns
+        -------
+        darsia.Image
+            An image where each label is colored by its base color.
         """
         base_color_image = image.copy()
         base_colors = self.get_base_colors(image)
@@ -143,20 +268,32 @@ class LabelColorPathMapRegression:
         creating a 3D histogram of color occurrences, which is then normalized
         to identify significant colors.
 
-        Args:
-            images (list[darsia.Image]): The images to analyze.
-            baseline (darsia.Image | None): The baseline image for comparison.
-            resolution (tuple[int, int, int]): The resolution of the color histogram.
-            ignore (darsia.LabelColorSpectrumMap | darsia.ColorSpectrum | None): Colors to
-                ignore in the spectrum.
-            threshold_zero (float): The threshold for zeroing out insignificant colors.
-            threshold_significant (float): The threshold for significant colors.
-            path (Path): Folder to store images.
-            verbose (bool): Whether to print verbose output.
+        Parameters
+        ----------
+        images : list[darsia.Image]
+            The images to analyze. An empty list stands for the baseline alone: all
+            relative colors are zero, as for ``images=[baseline]``, but without
+            copying the baseline or looping over its pixels. Images in an integer type
+            (see `native` in `darsia.imread_from_optical`) are converted to floats one
+            at a time.
+        baseline : darsia.Image | None
+            The baseline image for comparison.
+        ignore : darsia.LabelColorSpectrumMap | darsia.ColorSpectrum | None
+            Colors to
+            ignore in the spectrum.
+        threshold_zero : float
+            The threshold for zeroing out insignificant colors.
+        threshold_significant : float
+            The threshold for significant colors.
+        path : Path
+            Folder to store images.
+        verbose : bool
+            Whether to print verbose output.
 
-        Returns:
-            LabelColorSpectrumMap: The color spectrum for each label.
-
+        Returns
+        -------
+        LabelColorSpectrumMap
+            The color spectrum for each label.
         """
         # TODO introduce a mask, and remove labels.
 
@@ -184,32 +321,69 @@ class LabelColorPathMapRegression:
             )
         )
 
-        # Loop over all images
-        for image in images:
+        # Single pass over the pixels of each image (same counts as below), where exact
+        single_pass = (
+            len(images) > 0
+            and baseline is not None
+            and np.isclose(threshold_zero, 0.0)
+            and all(
+                color_spectrum_kernels.exact_for(image.img, baseline.img, self.mask.img)
+                for image in images
+            )
+        )
+        if single_pass:
+            edges = color_spectrum_kernels.histogram_edges(
+                self._shape, self.color_range.range
+            )
+            label_values, label_idx = self._label_values_and_indices()
+        else:
+            label_values = np.unique(self.labels.img)
+
+        # Loop over all images; without images (None), each label has the zero relative
+        # color only, which gives the same normalized histogram as images=[baseline].
+        for image in images if len(images) > 0 else [None]:
+            if image is not None:
+                image = image.as_float()
             # Get relative image
-            relative_image = image.copy()
-            if baseline is not None:
-                relative_image.img -= baseline.img
-            relative_image.img[~self.mask.img] = 0.0
-
-            for label in np.unique(self.labels.img):
-                # Fetch relative colors in the label
-                relative_colors = relative_image.img[self.labels.img == label].reshape(
-                    (-1, 3)
+            if single_pass:
+                counts = color_spectrum_kernels.label_color_histograms(
+                    image.img,
+                    baseline.img,
+                    self.mask.img,
+                    label_idx,
+                    len(label_values),
+                    edges,
                 )
+            elif image is not None:
+                relative_image = image.copy()
+                if baseline is not None:
+                    relative_image.img -= baseline.img
+                relative_image.img[~self.mask.img] = 0.0
 
-                # Remove zero data
-                if not np.isclose(threshold_zero, 0.0):
-                    relative_colors = relative_colors[
-                        np.linalg.norm(relative_colors, axis=1) > threshold_zero
-                    ]
+            for index, label in enumerate(label_values):
+                if single_pass:
+                    single_hist = counts[index].astype(float)
+                else:
+                    # Fetch relative colors in the label
+                    if image is None:
+                        relative_colors = np.zeros((1, 3))
+                    else:
+                        relative_colors = relative_image.img[
+                            self.labels.img == label
+                        ].reshape((-1, 3))
 
-                # Put the data into a 3D histogram
-                single_hist, _ = np.histogramdd(
-                    relative_colors,
-                    bins=self._shape,
-                    range=self.color_range.range,
-                )
+                    # Remove zero data
+                    if not np.isclose(threshold_zero, 0.0):
+                        relative_colors = relative_colors[
+                            np.linalg.norm(relative_colors, axis=1) > threshold_zero
+                        ]
+
+                    # Put the data into a 3D histogram
+                    single_hist, _ = np.histogramdd(
+                        relative_colors,
+                        bins=self._shape,
+                        range=self.color_range.range,
+                    )
 
                 # Ignore colors
                 if ignore is not None:
@@ -235,96 +409,25 @@ class LabelColorPathMapRegression:
 
         # Plot the histogram as a 3D voxel plot
         if verbose:
-            # Prepare reusable data
-            _, edges = np.histogramdd(
-                np.zeros((1, 3)),
-                bins=self._shape,
-                range=self.color_range.range,
-            )
-            # Define the respective meshgrid for the histogram
-            x_edges = edges[0][:-1] + 0.5 * (edges[0][1] - edges[0][0])
-            y_edges = edges[1][:-1] + 0.5 * (edges[1][1] - edges[1][0])
-            z_edges = edges[2][:-1] + 0.5 * (edges[2][1] - edges[2][0])
-            x_mesh, y_mesh, z_mesh = np.meshgrid(
-                x_edges, y_edges, z_edges, indexing="ij"
-            )
-
             for label in np.unique(self.labels.img):
                 if not np.any(color_spectrum_map[label].spectrum):
                     logger.info(f"Skip plotting color spectrum for label {label}.")
                     continue
                 ax = plt.figure().add_subplot(projection="3d")
                 ax.set_title(f"Color Spectrum for Label {label}")
-
-                # Add colors to each mesh point
-                c_mesh = np.clip(
-                    color_spectrum_map[label].base_color
-                    + np.vstack(
-                        (x_mesh.flatten(), y_mesh.flatten(), z_mesh.flatten())
-                    ).T,
-                    0.0,
-                    1.0,
-                ).reshape(self._shape + (3,))
-
-                # Use histogram values for alpha transparency
-                histogram = color_spectrum_map[label].histogram
-                # Normalize histogram to [0, 1] range for alpha values
-                alpha_mesh = np.zeros(self._shape, dtype=float)
-                hist_max = np.max(histogram[color_spectrum_map[label].spectrum])
-                if hist_max > 0:
-                    alpha_mesh = histogram / hist_max
-                else:
-                    alpha_mesh[color_spectrum_map[label].spectrum] = 1.0
-
-                # Block alpha into 10 discrete levels.
-                num_alpha_levels = 10
-                alpha_min = np.min(alpha_mesh)
-                alpha_max = np.max(alpha_mesh)
-                alpha_levels = np.linspace(alpha_min, alpha_max, num_alpha_levels)
-                alpha_blocked = (
-                    np.digitize(alpha_mesh, bins=alpha_levels) / num_alpha_levels
-                )
-                alpha_blocked = np.clip(alpha_blocked, alpha_min, alpha_max)
-
-                # Plot voxels for each alpha level separately
-                for alpha_level in alpha_levels:
-                    # Create mask for voxels at this alpha level
-                    alpha_tolerance = (alpha_max - alpha_min) / (2 * num_alpha_levels)
-                    mask_at_level = color_spectrum_map[label].spectrum & (
-                        np.abs(alpha_blocked - alpha_level) < alpha_tolerance
-                    )
-                    # Rescale such that levels span 0..1
-                    alpha_level_rescaled = (alpha_level - alpha_min) / (
-                        alpha_max - alpha_min
-                    )
-
-                    if np.any(mask_at_level):
-                        ax.voxels(
-                            mask_at_level,
-                            facecolors=c_mesh,
-                            alpha=alpha_level_rescaled,
-                        )
-
-                # Mark the ignored colors
-                if ignore is not None:
-                    ax.voxels(
-                        (
-                            ignore[label].spectrum
+                self._plot_spectrum_voxels(
+                    ax,
+                    color_spectrum_map[label],
+                    ignore=(
+                        None
+                        if ignore is None
+                        else (
+                            ignore[label]
                             if isinstance(ignore, darsia.LabelColorSpectrumMap)
-                            else ignore.spectrum
-                        ),
-                        facecolors="red",
-                        alpha=0.1,
-                    )
-                # Highlight the (relative) origin
-                origin = np.zeros_like(color_spectrum_map[label].spectrum, dtype=bool)
-                origin_index = self.discrete_color_range.color_to_index(
-                    np.zeros(3)
-                    if self.color_mode == darsia.ColorMode.RELATIVE
-                    else color_spectrum_map[label].base_color
+                            else ignore
+                        )
+                    ),
                 )
-                origin[tuple(origin_index)] = True
-                ax.voxels(origin, facecolors="red")
                 if path is not None:
                     path.mkdir(parents=True, exist_ok=True)
                     plt.savefig(
@@ -339,6 +442,89 @@ class LabelColorPathMapRegression:
         logger.info("Done. Color spectrum analysis.")
         return color_spectrum_map
 
+    def _plot_spectrum_voxels(
+        self,
+        ax,
+        spectrum: darsia.ColorSpectrum,
+        ignore: darsia.ColorSpectrum | None = None,
+    ) -> None:
+        """Draw a color spectrum as voxels at their (relative) RGB coordinates.
+
+        Each voxel has the color it represents; its opacity follows the histogram in
+        10 levels. Ignored colors are faint red, the origin (zero relative color) is
+        red.
+
+        Parameters
+        ----------
+        ax : Axes3D
+            3D axes to draw into.
+        spectrum : darsia.ColorSpectrum
+            Spectrum (and histogram) of one label.
+        ignore : darsia.ColorSpectrum, optional
+            Spectrum of ignored colors of the same label.
+        """
+        # Voxel edges and centers in color coordinates (same binning as the spectrum)
+        _, edges = np.histogramdd(
+            np.zeros((1, 3)), bins=self._shape, range=self.color_range.range
+        )
+        centers = np.meshgrid(*[0.5 * (e[:-1] + e[1:]) for e in edges], indexing="ij")
+
+        # Each voxel in the color it represents; opacity by the histogram, normalized
+        # to the most frequent color and blocked into 10 levels
+        histogram = spectrum.histogram
+        hist_max = (
+            np.max(histogram[spectrum.spectrum]) if np.any(spectrum.spectrum) else 0.0
+        )
+        alpha = (
+            np.ceil(10 * np.clip(histogram / hist_max, 0.0, 1.0)) / 10
+            if hist_max > 0
+            else np.ones(self._shape)
+        )
+        spectrum_colors = np.concatenate(
+            [
+                np.clip(spectrum.base_color + np.stack(centers, axis=-1), 0.0, 1.0),
+                np.maximum(alpha, 0.1)[..., None],
+            ],
+            axis=-1,
+        )
+
+        # Highlighted (relative) origin
+        origin = np.zeros(self._shape, dtype=bool)
+        origin_index = self.discrete_color_range.color_to_index(
+            np.zeros(3)
+            if self.color_mode == darsia.ColorMode.RELATIVE
+            else spectrum.base_color
+        )
+        origin[tuple(origin_index)] = True
+
+        # One shaded collection per layer (built from the visible faces only; much
+        # faster than ax.voxels, which loops over the whole grid)
+        layers = [(spectrum.spectrum, spectrum_colors)]
+        if ignore is not None:
+            layers.append((ignore.spectrum, np.array([1.0, 0.0, 0.0, 0.1])))
+        layers.append((origin, np.array([1.0, 0.0, 0.0, 1.0])))
+        points = []
+        for filled, colors in layers:
+            quads, owners = _voxel_faces(filled, edges)
+            if len(quads) == 0:
+                continue
+            face_colors = (
+                colors[tuple(owners.T)]
+                if colors.ndim > 1
+                else np.tile(colors, (len(quads), 1))
+            )
+            ax.add_collection3d(
+                Poly3DCollection(quads, facecolors=face_colors, shade=True)
+            )
+            points.append(quads.reshape(-1, 3))
+        if points:
+            points = np.concatenate(points)
+            ax.auto_scale_xyz(points[:, 0], points[:, 1], points[:, 2])
+
+        ax.set_xlabel("R")
+        ax.set_ylabel("G")
+        ax.set_zlabel("B")
+
     @darsia.timing_decorator
     def expand_color_spectrum(
         self,
@@ -348,15 +534,19 @@ class LabelColorPathMapRegression:
     ) -> darsia.LabelColorSpectrumMap:
         """Expand the color spectrum through linear regression.
 
-        Args:
-            color_spectrum_map (LabelColorSpectrumMap): The color spectrum to expand.
-            verbose (bool): Whether to print additional information.
-            min_points (int): Minimum number of significant points to perform regression.
-            # min_weight (float): Minimum weight for the regression.
+        Parameters
+        ----------
+        color_spectrum : ColorSpectrum or LabelColorSpectrumMap
+            The color spectrum to expand.
+        min_points : int
+            Minimum number of significant points to perform regression.
+        verbose : bool
+            Whether to print additional information.
 
-        Returns:
-            LabelColorSpectrumMap: The expanded color spectrum.
-
+        Returns
+        -------
+        LabelColorSpectrumMap
+            The expanded color spectrum.
         """
         if isinstance(color_spectrum, darsia.ColorSpectrum):
             return self._expand_color_spectrum(
@@ -386,15 +576,21 @@ class LabelColorPathMapRegression:
     ) -> darsia.ColorSpectrum:
         """Expand the color spectrum through linear regression.
 
-        Args:
-            color_spectrum (LabelColorSpectrum): The color spectrum to expand.
-            min_points (int): Minimum number of significant points to perform regression.
-            title (str): Title for the verbose plot.
-            verbose (bool): Whether to print additional information.
+        Parameters
+        ----------
+        color_spectrum : LabelColorSpectrum
+            The color spectrum to expand.
+        min_points : int
+            Minimum number of significant points to perform regression.
+        title : str
+            Title for the verbose plot.
+        verbose : bool
+            Whether to print additional information.
 
-        Returns:
-            ColorSpectrum: The expanded color spectrum.
-
+        Returns
+        -------
+        ColorSpectrum
+            The expanded color spectrum.
         """
         # Sanity check - compatibility of spectrum with discrete color range
         assert color_spectrum.spectrum.shape == self.discrete_color_range.shape
@@ -531,7 +727,7 @@ class LabelColorPathMapRegression:
         return expanded_color_spectrum
 
     @darsia.timing_decorator
-    def _find_color_path(
+    def _prepare_label(
         self,
         spectrum: darsia.ColorSpectrum,
         label: int | None = None,
@@ -540,36 +736,46 @@ class LabelColorPathMapRegression:
         name: str = "Color Path",
         directory: Path | None = None,
         weighting: Literal["threshold", "wls", "wls_sqrt", "wls_log"] = "threshold",
-        mode: Literal["auto", "manual"] = "auto",
-        preview_image: darsia.Image | None = None,
-        preview_images: list[darsia.Image] | None = None,
-        preview_baseline: darsia.Image | None = None,
+        initial_key_relative_colors: list[np.ndarray] | None = None,
         verbose: bool = False,
-    ) -> darsia.ColorPath:
-        """Find a relative color path through the significant boxes.
+    ) -> "ColorPathInputs | darsia.ColorPath":
+        """Fit a relative color path through the significant boxes of one label.
 
-        Args:
-            spectrum (ColorSpectrum): The color spectrum to analyze.
-            ignore (ColorSpectrum | None): The color spectrum to ignore.
-            num_segments (int): The number of segments for the color path.
-            name (str): Name of the color path.
-            directory (Path | None): Directory to save verbose plots.
-            weighting (str): How to use histogram counts when fitting the path.
-                ``"threshold"`` (default) uses binary 0/1 weights controlled by
-                the spectrum threshold – counts are not used beyond that.
-                ``"wls"`` weights each active bin by its normalised probability.
-                ``"wls_sqrt"`` weights by the square-root of the probability.
-                ``"wls_log"`` weights by ``log(1 + count)`` where count is
-                derived from the normalised probability scaled by the total
-                number of active bins.
-            mode (str): Color-path selection mode.
-                ``"auto"`` returns the automated result.
-                ``"manual"`` starts from the automated result and allows
-                interactive key-color editing before finalizing.
-            verbose (bool): Whether to print additional information.
+        Parameters
+        ----------
+        spectrum : ColorSpectrum
+            The color spectrum to analyze.
+        label : int, optional
+            The label (for messages).
+        ignore : ColorSpectrum | None
+            The color spectrum to ignore.
+        num_segments : int
+            The number of segments for the color path.
+        name : str
+            Name of the color path.
+        directory : Path | None
+            Directory to save verbose plots.
+        weighting : str
+            How to use histogram counts when fitting the path.
+            ``"threshold"`` (default) uses binary 0/1 weights controlled by
+            the spectrum threshold - counts are not used beyond that.
+            ``"wls"`` weights each active bin by its normalised probability.
+            ``"wls_sqrt"`` weights by the square-root of the probability.
+            ``"wls_log"`` weights by ``log(1 + count)`` where count is
+            derived from the normalised probability scaled by the total
+            number of active bins.
+        initial_key_relative_colors : list[np.ndarray] | None
+            Previously calibrated key colors; replace the automated fit as start
+            (manual calibration).
+        verbose : bool
+            Whether to print additional information.
 
-        Returns:
-            darsia.ColorPath: The relative color path through the significant boxes.
+        Returns
+        -------
+        ColorPathInputs or darsia.ColorPath
+            The key colors (start) with the data to edit them; a fixed default (zero)
+            path if no path can be fitted (too few colors, failed embedding, no key
+            colors).
 
         """
         assert (
@@ -623,53 +829,37 @@ class LabelColorPathMapRegression:
             )
 
         # Step 2: Reduce to 1D using Locally Linear Embedding
+        #
+        # The candidate points are bin centers of a regular color-range grid,
+        # so for sparse/degenerate spectra (e.g. near-collinear or clustered
+        # colors) the local reconstruction weight matrix can be rank-deficient.
+        # sklearn's default eigen_solver="auto" tends to pick "arpack" for
+        # this problem size, and arpack's shift-invert factorization at
+        # sigma=0 raises "Factor is exactly singular" on such degenerate
+        # inputs. "dense" avoids that factorization and is cheap at this
+        # scale, so we prefer it and only fall back to arpack's default
+        # behavior if dense itself fails for some other reason.
         n_neighbors = min(10, num_points - 1)
-        lle = LocallyLinearEmbedding(n_neighbors=n_neighbors, n_components=1)
-        embedding = lle.fit_transform(relative_colors).flatten()
-
-        if verbose:
-            # Visualization 1: Original 3D colors vs 1D embedding
-            fig = plt.figure(figsize=(14, 5))
-
-            # 3D scatter of original colors
-            ax1 = fig.add_subplot(131, projection="3d")
-            scatter1 = ax1.scatter(
-                relative_colors[:, 0],
-                relative_colors[:, 1],
-                relative_colors[:, 2],
-                c=embedding,  # Color by embedding value
-                cmap="viridis",
-                s=50,
-                alpha=0.7,
+        try:
+            lle = LocallyLinearEmbedding(
+                n_neighbors=n_neighbors, n_components=1, eigen_solver="dense"
             )
-            ax1.set_title("Original 3D Colors\n(colored by 1D embedding)")
-            ax1.set_xlabel("R")
-            ax1.set_ylabel("G")
-            ax1.set_zlabel("B")
-            plt.colorbar(scatter1, ax=ax1, label="1D Embedding")
-
-            # 1D embedding vs point index
-            ax2 = fig.add_subplot(132)
-            ax2.scatter(range(num_points), embedding, c=embedding, cmap="viridis", s=50)
-            ax2.set_xlabel("Point Index")
-            ax2.set_ylabel("1D Embedding Value")
-            ax2.set_title("1D Embedding Distribution")
-            ax2.grid(True, alpha=0.3)
-
-            # Embedding histogram
-            ax3 = fig.add_subplot(133)
-            ax3.hist(embedding, bins=20, edgecolor="black", alpha=0.7)
-            ax3.set_xlabel("Embedding Value")
-            ax3.set_ylabel("Frequency")
-            ax3.set_title("1D Embedding Histogram")
-            ax3.grid(True, alpha=0.3)
-
-            plt.tight_layout()
-            if directory:
-                directory.mkdir(parents=True, exist_ok=True)
-                plt.savefig(directory / f"{name}_01_embedding.png", dpi=150)
-            plt.show()
-            plt.close()
+            embedding = lle.fit_transform(relative_colors).flatten()
+        except (ValueError, np.linalg.LinAlgError) as err:
+            logger.warning(
+                "LLE embedding failed for label %s (%s active points): %s. "
+                "Returning default (zero) color path for this label.",
+                label,
+                num_points,
+                err,
+            )
+            return darsia.ColorPath(
+                colors=None,
+                base_color=spectrum.base_color,
+                relative_colors=num_dofs * [np.zeros(3)],
+                mode="rgb",
+                name=name,
+            )
 
         # Step 3: Sort embedding and colors
         sorted_indices = np.argsort(embedding)
@@ -695,71 +885,6 @@ class LabelColorPathMapRegression:
             f"distance: {origin_distance:.4f}"
         )
 
-        if verbose:
-            # Visualization 2: Origin detection
-            fig = plt.figure(figsize=(14, 5))
-
-            # Distance to origin
-            distances_to_origin = np.linalg.norm(
-                sorted_relative_colors - origin, axis=1
-            )
-            ax1 = fig.add_subplot(121)
-            ax1.plot(
-                range(len(sorted_relative_colors)), distances_to_origin, "b-", alpha=0.5
-            )
-            ax1.scatter(
-                origin_index,
-                distances_to_origin[origin_index],
-                color="red",
-                s=100,
-                label="Detected Origin",
-            )
-            ax1.axvline(
-                len(sorted_relative_colors) // 2,
-                color="gray",
-                linestyle="--",
-                alpha=0.5,
-                label="Midpoint",
-            )
-            ax1.set_xlabel("Sorted Index")
-            ax1.set_ylabel("Distance to Origin")
-            ax1.set_title("Distance to Origin (0,0,0)")
-            ax1.legend()
-            ax1.grid(True, alpha=0.3)
-
-            # 3D visualization with origin marked
-            ax2 = fig.add_subplot(122, projection="3d")
-            ax2.scatter(
-                sorted_relative_colors[:, 0],
-                sorted_relative_colors[:, 1],
-                sorted_relative_colors[:, 2],
-                c=range(len(sorted_relative_colors)),
-                cmap="viridis",
-                s=30,
-                alpha=0.7,
-            )
-            ax2.scatter(
-                sorted_relative_colors[origin_index, 0],
-                sorted_relative_colors[origin_index, 1],
-                sorted_relative_colors[origin_index, 2],
-                color="red",
-                s=200,
-                marker="*",
-                label="Detected Origin",
-            )
-            ax2.scatter(0, 0, 0, color="green", s=100, marker="x", label="True Origin")
-            ax2.set_xlabel("R")
-            ax2.set_ylabel("G")
-            ax2.set_zlabel("B")
-            ax2.set_title("Origin Detection in 3D")
-            ax2.legend()
-
-            plt.tight_layout()
-            if directory:
-                plt.savefig(directory / f"{name}_02_origin_detection.png", dpi=150)
-            plt.show()
-            plt.close()
-
         # Assume origin to be close to the extreme left, if extreme right, flip everything
         if origin_index > len(sorted_relative_colors) // 2:
             logger.info(
@@ -783,64 +908,6 @@ class LabelColorPathMapRegression:
             f"""embedding range: [{sorted_embedding[0]:.4f}, {sorted_embedding[-1]:.4f}]"""
         )
 
-        if verbose:
-            # Visualization 3: Sorted and trimmed colors
-            fig = plt.figure(figsize=(14, 5))
-
-            # Sorted embedding as path
-            ax1 = fig.add_subplot(121)
-            ax1.plot(
-                range(len(sorted_embedding)),
-                sorted_embedding,
-                "b-",
-                marker="o",
-                markersize=3,
-            )
-            ax1.scatter(
-                0,
-                sorted_embedding[0],
-                color="red",
-                s=100,
-                zorder=5,
-                label="Added Origin",
-            )
-            ax1.set_xlabel("Index")
-            ax1.set_ylabel("Embedding Value")
-            ax1.set_title("Sorted & Trimmed Embedding")
-            ax1.grid(True, alpha=0.3)
-            ax1.legend()
-
-            # 3D path
-            ax2 = fig.add_subplot(122, projection="3d")
-            ax2.plot(
-                sorted_relative_colors[:, 0],
-                sorted_relative_colors[:, 1],
-                sorted_relative_colors[:, 2],
-                "b-",
-                alpha=0.5,
-                linewidth=2,
-            )
-            ax2.scatter(
-                sorted_relative_colors[:, 0],
-                sorted_relative_colors[:, 1],
-                sorted_relative_colors[:, 2],
-                c=range(len(sorted_relative_colors)),
-                cmap="viridis",
-                s=50,
-            )
-            ax2.scatter(0, 0, 0, color="red", s=200, marker="*", label="Origin")
-            ax2.set_xlabel("R")
-            ax2.set_ylabel("G")
-            ax2.set_zlabel("B")
-            ax2.set_title("Sorted Path in 3D Color Space")
-            ax2.legend()
-
-            plt.tight_layout()
-            if directory:
-                plt.savefig(directory / f"{name}_03_sorted_path.png", dpi=150)
-            plt.show()
-            plt.close()
-
         # Add origin to the beginning
         sorted_embedding = np.hstack(
             (
@@ -855,9 +922,6 @@ class LabelColorPathMapRegression:
         w_total = sorted_weights.sum()
         if w_total > 0.0:
             sorted_weights = sorted_weights / w_total
-
-        # Initialize segments.
-        segments = []
 
         def segment_error(segment_range):
             """Calculate the quantile-based fitting error for a color segment.
@@ -884,28 +948,38 @@ class LabelColorPathMapRegression:
                 path, suggesting curved behavior that may benefit from splitting into
                 multiple segments
 
-            Args:
-                segment_range: A range object specifying indices of points in the segment
+            Parameters
+            ----------
+            segment_range : range
+                A range object specifying indices of points in the segment.
 
-            Returns:
-                float: The 80th percentile of L1 errors between linear regression
-                    predictions and actual colors. Values are typically in [0, 3]
-                    for normalized RGB color space.
+            Returns
+            -------
+            float
+                The 80th percentile of L1 errors between linear regression
+                predictions and actual colors. Values are typically in [0, 3]
+                for normalized RGB color space.
 
-            Note:
+            Notes
+            -----
                 The use of quantile (0.8) instead of mean makes this robust to outlier
                 colors that deviate from the main path. This is important for color paths
                 that may have occasional noisy measurements or artifacts.
-
             """
             segment_embedding = sorted_embedding[segment_range]
             segment_relative_colors = sorted_relative_colors[segment_range]
 
-            # Create proper arrays for LinearRegression
-            X = np.array([segment_embedding[0], segment_embedding[-1]]).reshape(-1, 1)
-            y = np.array([segment_relative_colors[0], segment_relative_colors[-1]])
-            segment_interpolator = LinearRegression().fit(X, y)
-            prediction = segment_interpolator.predict(segment_embedding.reshape(-1, 1))
+            # Line through the end points (the least-squares line through two points,
+            # centered as in LinearRegression; constant mean for equal end points)
+            x_start, x_end = segment_embedding[0], segment_embedding[-1]
+            c_start, c_end = segment_relative_colors[0], segment_relative_colors[-1]
+            x_mean = 0.5 * (x_start + x_end)
+            c_mean = 0.5 * (c_start + c_end)
+            if x_end != x_start:
+                slope = (c_end - c_start) / (x_end - x_start)
+            else:
+                slope = np.zeros_like(c_mean)
+            prediction = c_mean + (segment_embedding - x_mean)[:, None] * slope
             segment_errors = np.linalg.norm(
                 prediction - segment_relative_colors,
                 axis=1,
@@ -941,14 +1015,16 @@ class LabelColorPathMapRegression:
             The smoothing uses a Savitzky-Golay filter which preserves sharp features
             while removing high-frequency noise from the error curves.
 
-            Args:
-                segment_range: A range object specifying indices in the segment
+            Parameters
+            ----------
+            segment_range : range
+                A range object specifying indices in the segment.
 
-            Returns:
+            Returns
+            -------
                 Tuple of two dicts:
-                    - left_segment: {"range": range, "error": float, "length": float}
-                    - right_segment: {"range": range, "error": float, "length": float}
-
+                - left_segment: {"range": range, "error": float, "length": float}
+                - right_segment: {"range": range, "error": float, "length": float}
             """
             from scipy.signal import savgol_filter
 
@@ -1276,93 +1352,109 @@ class LabelColorPathMapRegression:
             plt.show()
             return left_segment, right_segment
 
-        segment_range = range(0, len(sorted_embedding))
-        _segment_error = segment_error(segment_range)
-        _segment_length = segment_length(segment_range)
-        segment = {
-            "range": segment_range,
-            "error": _segment_error,
-            "length": _segment_length,
-        }
-        segments.append(segment)
+        def auto_fit(n_segments: int) -> list[np.ndarray]:
+            """Run the automated segmentation for a given number of segments."""
+            segments: list[dict] = []
 
-        # Perform a Ramer-Douglas-Peucker-like segmentation based on weighted least squares
-        # error reduction
-        while len(segments) < num_segments:
-            # Eligible segments are those with at least 3 points
-            eligible_segments = [seg for seg in segments if len(seg["range"]) > 2]
+            segment_range = range(0, len(sorted_embedding))
+            _segment_error = segment_error(segment_range)
+            _segment_length = segment_length(segment_range)
+            segment = {
+                "range": segment_range,
+                "error": _segment_error,
+                "length": _segment_length,
+            }
+            segments.append(segment)
 
-            # Stop if no segment can be split further
-            if len(eligible_segments) == 0:
-                warn("Cannot split segments further. Stopping early.")
-                break
+            # Perform a Ramer-Douglas-Peucker-like segmentation based on weighted
+            # least squares error reduction
+            while len(segments) < n_segments:
+                # Eligible segments are those with at least 3 points
+                eligible_segments = [seg for seg in segments if len(seg["range"]) > 2]
 
-            # Identify the segment with the highest error, it needs to have at least 3 points
-            segment_to_split_index = np.argmax(
-                [seg["error"] for seg in eligible_segments]
-            )
-            segment_to_split = eligible_segments[segment_to_split_index]
-
-            # Split the segment
-            left_segment, right_segment = split_segment(segment_to_split["range"])
-
-            # Replace the selected segment with the two new segments
-            global_segment_to_split_index = segments.index(segment_to_split)
-            segments[global_segment_to_split_index] = left_segment
-            segments.insert(global_segment_to_split_index + 1, right_segment)
-
-        # Improve segments by re-evaluating their error
-        old_distances = []
-        for _ in range(10):
-            # Cache previous segments for convergence check
-            previous_segments = copy.deepcopy(segments)
-
-            # Segment by segment, try to improve by combining with neighbor segments
-            for i, segment in enumerate(segments):
-                if i == len(segments) - 1:
-                    continue  # Last segment, nothing to do
-                # Combine segment with neighbor segments
-                combined_range = range(
-                    segment["range"].start, segments[i + 1]["range"].stop
-                )
-                if len(combined_range) < 3:
-                    # Not enough points to split
-                    continue
-                # Find the best split point again
-                left_segment, right_segment = split_segment(combined_range)
-                # Replace segments
-                segments[i] = left_segment
-                segments[i + 1] = right_segment
-
-            # Check for convergence - if no change in segments, stop
-            if all(
-                segments[i]["range"] == previous_segments[i]["range"]
-                for i in range(len(segments))
-            ):
-                break
-            # Check for oscillation
-            elif False:
-                ...
-            else:
-                distance = sum(
-                    abs(
-                        segments[i]["range"].start - previous_segments[i]["range"].start
-                    )
-                    + abs(
-                        segments[i]["range"].stop - previous_segments[i]["range"].stop
-                    )
-                    for i in range(len(segments))
-                )
-                old_distances.append(distance)
-                if len(old_distances) > 5 and len(np.unique(old_distances[-5:])) == 1:
-                    # No change in the last 5 iterations - oscillation detected
+                # Stop if no segment can be split further
+                if len(eligible_segments) == 0:
+                    warn("Cannot split segments further. Stopping early.")
                     break
-                print(f"Segment smoothing distance: {distance}")
 
-        # Extract the key relative colors from the segments
-        key_relative_colors: list[np.ndarray] = [
-            sorted_relative_colors[segment["range"].start] for segment in segments
-        ] + [sorted_relative_colors[segments[-1]["range"].stop - 1]]
+                # Identify the segment with the highest error (at least 3 points)
+                segment_to_split_index = np.argmax(
+                    [seg["error"] for seg in eligible_segments]
+                )
+                segment_to_split = eligible_segments[segment_to_split_index]
+
+                # Split the segment
+                left_segment, right_segment = split_segment(segment_to_split["range"])
+
+                # Replace the selected segment with the two new segments
+                global_segment_to_split_index = segments.index(segment_to_split)
+                segments[global_segment_to_split_index] = left_segment
+                segments.insert(global_segment_to_split_index + 1, right_segment)
+
+            # Improve segments by re-evaluating their error
+            old_distances = []
+            for _ in range(10):
+                # Cache previous segments for convergence check
+                previous_segments = copy.deepcopy(segments)
+
+                # Segment by segment, try to improve by combining with neighbor segments
+                for i, segment in enumerate(segments):
+                    if i == len(segments) - 1:
+                        continue  # Last segment, nothing to do
+                    # Combine segment with neighbor segments
+                    combined_range = range(
+                        segment["range"].start, segments[i + 1]["range"].stop
+                    )
+                    if len(combined_range) < 3:
+                        # Not enough points to split
+                        continue
+                    # Find the best split point again
+                    left_segment, right_segment = split_segment(combined_range)
+                    # Replace segments
+                    segments[i] = left_segment
+                    segments[i + 1] = right_segment
+
+                # Check for convergence - if no change in segments, stop
+                if all(
+                    segments[i]["range"] == previous_segments[i]["range"]
+                    for i in range(len(segments))
+                ):
+                    break
+                # Check for oscillation
+                elif False:
+                    ...
+                else:
+                    distance = sum(
+                        abs(
+                            segments[i]["range"].start
+                            - previous_segments[i]["range"].start
+                        )
+                        + abs(
+                            segments[i]["range"].stop
+                            - previous_segments[i]["range"].stop
+                        )
+                        for i in range(len(segments))
+                    )
+                    old_distances.append(distance)
+                    if (
+                        len(old_distances) > 5
+                        and len(np.unique(old_distances[-5:])) == 1
+                    ):
+                        # No change in the last 5 iterations - oscillation detected
+                        break
+                    print(f"Segment smoothing distance: {distance}")
+
+            # Extract the key relative colors from the segments
+            return [
+                sorted_relative_colors[segment["range"].start] for segment in segments
+            ] + [sorted_relative_colors[segments[-1]["range"].stop - 1]]
+
+        if initial_key_relative_colors:
+            key_relative_colors = [
+                np.array(c, dtype=float) for c in initial_key_relative_colors
+            ]
+        else:
+            key_relative_colors = auto_fit(num_segments)
 
         # Determine the maximum error for information
         # TODO error quantification
@@ -1378,25 +1470,46 @@ class LabelColorPathMapRegression:
                 name=name,
             )
 
-        if mode not in ("auto", "manual"):
-            raise ValueError(
-                f"Unknown color-path mode '{mode}'. Allowed: 'auto', 'manual'."
-            )
+        return ColorPathInputs(
+            label=label,
+            name=name,
+            spectrum=spectrum,
+            ignore=ignore,
+            relative_colors=relative_colors,
+            colors=colors,
+            key_relative_colors=key_relative_colors,
+            base_color=spectrum.base_color,
+            auto_fit=auto_fit,
+            num_segments=num_segments,
+        )
 
-        if mode == "manual":
-            key_relative_colors = self._manual_postprocess_color_path(
-                relative_colors=relative_colors,
-                colors=colors,
-                key_relative_colors=key_relative_colors,
-                base_color=spectrum.base_color,
-                ignore=ignore,
-                num_dofs=num_dofs,
-                name=name,
-                label=label,
-                preview_image=preview_image,
-                preview_images=preview_images,
-                preview_baseline=preview_baseline,
-            )
+    def _path_from_keys(
+        self,
+        inputs: "ColorPathInputs",
+        key_relative_colors: list[np.ndarray],
+        directory: Path | None = None,
+        verbose: bool = False,
+    ) -> darsia.ColorPath:
+        """Color path through key colors; saves a plot of it (if `directory`).
+
+        Parameters
+        ----------
+        inputs : ColorPathInputs
+            Data of the label (spectrum, base color, name).
+        key_relative_colors : list[np.ndarray]
+            Key colors relative to the base color.
+        directory : Path, optional
+            Directory of the plot.
+        verbose : bool
+            Whether to print the key colors and show the plot.
+
+        Returns
+        -------
+        darsia.ColorPath
+            The relative color path.
+
+        """
+        spectrum, ignore, name = inputs.spectrum, inputs.ignore, inputs.name
 
         # Step 5: Define the corresponding absolute colors
         key_colors = [spectrum.base_color + c for c in key_relative_colors]
@@ -1417,49 +1530,26 @@ class LabelColorPathMapRegression:
             for i, (color, rel) in enumerate(zip(key_colors, key_relative_colors)):
                 print(f"Key color {i + 1}: RGB = {color}, relative: {rel}")
 
-        # Visualize
+        # Visualize: the spectrum as voxels (as in get_color_spectrum), the path on top.
+        # Without computed z-order, artists are drawn in zorder, so 3D depth sorting
+        # cannot hide the path behind voxels.
         fig = plt.figure(figsize=(8, 4))
-        ax = fig.add_subplot(111, projection="3d")
-
-        # Plot all significant colors
-        ax.scatter(
-            relative_colors[:, 0],
-            relative_colors[:, 1],
-            relative_colors[:, 2],
-            c=np.clip(colors, 0, 1),
-            s=10,
-            alpha=0.5,
-        )
+        ax = fig.add_subplot(111, projection="3d", computed_zorder=False)
+        self._plot_spectrum_voxels(ax, spectrum, ignore=ignore)
 
         # Plot key colors and connecting lines
-        if np.array(key_relative_colors).shape[0] == num_dofs:
-            ax.plot(*np.array(key_relative_colors).T, c="black", linewidth=2)
+        if len(key_relative_colors) >= 2:
+            ax.plot(*np.array(key_relative_colors).T, c="black", linewidth=2, zorder=10)
             ax.scatter(
                 *np.array(key_relative_colors).T,
                 c=np.clip(key_colors, 0, 1),
                 s=100,
+                edgecolors="black",
+                depthshade=False,
+                zorder=11,
             )
 
-        # Plot connecting lines for all points along the sorted embedding
-        ax.plot(*np.array(relative_colors).T, c="gray", linewidth=1, alpha=0.5)
-
-        # Band of ignored colors (in red)
-        if ignore is not None:
-            base_relative_colors = ignore.relative_colors
-            ax.scatter(
-                base_relative_colors[:, 0],
-                base_relative_colors[:, 1],
-                base_relative_colors[:, 2],
-                c="r",
-                s=10,
-                alpha=0.1,
-            )
-
-        # Some plot settings
         ax.set_title(name)
-        ax.set_xlabel("R")
-        ax.set_ylabel("G")
-        ax.set_zlabel("B")
 
         plt.tight_layout()
         if directory:
@@ -1472,6 +1562,138 @@ class LabelColorPathMapRegression:
 
         return relative_color_path
 
+    def _find_color_path(
+        self,
+        spectrum: darsia.ColorSpectrum,
+        label: int | None = None,
+        ignore: darsia.ColorSpectrum | None = None,
+        num_segments: int = 1,
+        name: str = "Color Path",
+        directory: Path | None = None,
+        weighting: Literal["threshold", "wls", "wls_sqrt", "wls_log"] = "threshold",
+        mode: Literal["auto", "manual"] = "auto",
+        verbose: bool = False,
+    ) -> darsia.ColorPath:
+        """Automatic color path of one label (see `_prepare_label`)."""
+        if mode == "manual":
+            raise ValueError(
+                "Manual color-path mode: use prepare_color_path_editing and "
+                "color_path_map with an interactive editor."
+            )
+        if mode != "auto":
+            raise ValueError(
+                f"Unknown color-path mode '{mode}'. Allowed: 'auto', 'manual'."
+            )
+        prepared = self._prepare_label(
+            spectrum=spectrum,
+            label=label,
+            ignore=ignore,
+            num_segments=num_segments,
+            name=name,
+            directory=directory,
+            weighting=weighting,
+            verbose=verbose,
+        )
+        if isinstance(prepared, darsia.ColorPath):
+            return prepared
+        return self._path_from_keys(
+            prepared, prepared.key_relative_colors, directory, verbose
+        )
+
+    def prepare_color_path_editing(
+        self,
+        color_spectrum: darsia.LabelColorSpectrumMap,
+        ignore: darsia.LabelColorSpectrumMap | None = None,
+        num_segments: int = 1,
+        weighting: Literal["threshold", "wls", "wls_sqrt", "wls_log"] = "threshold",
+        ignore_labels: list[int] | None = None,
+        initial_paths: dict[int, list[np.ndarray]] | None = None,
+        verbose: bool = False,
+    ) -> dict[int, "ColorPathInputs | darsia.ColorPath"]:
+        """Start of the manual calibration: the data to edit the paths of all labels.
+
+        Parameters
+        ----------
+        color_spectrum : LabelColorSpectrumMap
+            The color spectrum map to analyze.
+        ignore : LabelColorSpectrumMap | None
+            The color spectrum map to ignore.
+        num_segments : int
+            The number of segments of the automatic fit.
+        weighting : Literal
+            How to use histogram counts when fitting (see `_prepare_label`).
+        ignore_labels : list[int] | None
+            Labels with a zero path (not editable).
+        initial_paths : dict[int, list[np.ndarray]] | None
+            Previously calibrated relative key colors per label; start instead of the
+            automatic fit.
+        verbose : bool
+            Whether to print additional information.
+
+        Returns
+        -------
+        dict
+            Per label the inputs of the editor (`ColorPathInputs`), or a fixed path
+            (zero path of an ignored label, default path if no path can be fitted).
+
+        """
+        ignore_labels = ignore_labels or []
+        initial_paths = initial_paths or {}
+        prepared = {}
+        for label in color_spectrum.keys():
+            if label in ignore_labels:
+                prepared[label] = darsia.ColorPath(
+                    colors=[np.zeros(3), np.zeros(3)],
+                    mode="rgb",
+                    name=f"Zero Path for Label {label}",
+                )
+                continue
+            prepared[label] = self._prepare_label(
+                spectrum=color_spectrum[label],
+                label=label,
+                ignore=ignore[label] if ignore is not None else None,
+                num_segments=num_segments,
+                name=f"Color Path for Label {label}",
+                weighting=weighting,
+                initial_key_relative_colors=initial_paths.get(label),
+                verbose=verbose,
+            )
+        return prepared
+
+    def color_path_map(
+        self,
+        prepared: dict[int, "ColorPathInputs | darsia.ColorPath"],
+        keys: dict[int, list[np.ndarray]],
+        directory: Path | None = None,
+    ) -> darsia.LabelColorPathMap:
+        """Color paths of all labels from the edited key colors.
+
+        Parameters
+        ----------
+        prepared : dict
+            Result of `prepare_color_path_editing`.
+        keys : dict[int, list[np.ndarray]]
+            Relative key colors of the edited labels.
+        directory : Path, optional
+            Directory of the plots of the paths.
+
+        Returns
+        -------
+        LabelColorPathMap
+            Edited paths, and the fixed paths of the labels that are not editable.
+
+        """
+        return darsia.LabelColorPathMap(
+            {
+                label: (
+                    item
+                    if isinstance(item, darsia.ColorPath)
+                    else self._path_from_keys(item, keys[label], directory)
+                )
+                for label, item in prepared.items()
+            }
+        )
+
     @darsia.timing_decorator
     def find_color_path(
         self,
@@ -1481,532 +1703,83 @@ class LabelColorPathMapRegression:
         directory: Path | None = None,
         weighting: Literal["threshold", "wls", "wls_sqrt", "wls_log"] = "threshold",
         mode: Literal["auto", "manual"] = "auto",
-        preview_image: darsia.Image | None = None,
-        preview_images: list[darsia.Image] | None = None,
-        preview_baseline: darsia.Image | None = None,
+        ignore_labels: list[int] | None = None,
         verbose: bool = False,
     ) -> darsia.LabelColorPathMap:
-        """Find relative color paths for each label in the spectrum map.
+        """Find relative color paths for each label in the spectrum map (automatic).
 
-        Args:
-            label_color_spectrum_map (LabelColorSpectrumMap): The color spectrum map to
-                analyze.
-            ignore (LabelColorSpectrumMap | None): The color spectrum map to ignore.
-            num_segments (int): The number of segments for the color path.
-            weighting (Literal): How to use histogram counts when fitting each path.
-                ``"threshold"`` (default) uses binary 0/1 weights from the spectrum
-                threshold – counts are not used beyond that.
-                ``"wls"``, ``"wls_sqrt"``, and ``"wls_log"`` use count-weighted
-                average errors – see :meth:`_find_color_path` for details.
-            mode (Literal): Color-path selection mode.
-                ``"auto"`` returns the automated result.
-                ``"manual"`` enables interactive key-color postprocessing.
-            preview_image (darsia.Image | None): Calibration image for manual preview.
-            preview_images (list[darsia.Image] | None): Calibration images for manual
-                preview navigation.
-            preview_baseline (darsia.Image | None): Baseline used for relative color preview.
-            verbose (bool): Whether to print additional information.
+        For the manual calibration, see `prepare_color_path_editing` and
+        `color_path_map`.
 
-        Returns:
-            LabelColorPathMap: The relative color path map through the significant boxes.
+        Parameters
+        ----------
+        color_spectrum : LabelColorSpectrumMap
+            The color spectrum map to
+            analyze.
+        ignore : LabelColorSpectrumMap | None
+            The color spectrum map to ignore.
+        num_segments : int
+            The number of segments for the color path.
+        weighting : Literal
+            How to use histogram counts when fitting each path.
+            ``"threshold"`` (default) uses binary 0/1 weights from the spectrum
+            threshold – counts are not used beyond that.
+            ``"wls"``, ``"wls_sqrt"``, and ``"wls_log"`` use count-weighted
+            average errors – see :meth:`_find_color_path` for details.
+        mode : Literal
+            Only ``"auto"``; ``"manual"`` raises (see `prepare_color_path_editing`).
+        ignore_labels : list[int] | None
+            Label IDs to skip fitting and produce
+            zero-paths for instead. Defaults to None (no labels ignored).
+        verbose : bool
+            Whether to print additional information.
 
+        Returns
+        -------
+        LabelColorPathMap
+            The relative color path map through the significant boxes.
         """
+        if ignore_labels is None:
+            ignore_labels = []
+        if mode == "manual":
+            raise ValueError(
+                "Manual color-path mode: use prepare_color_path_editing and "
+                "color_path_map with an interactive editor."
+            )
+        if mode != "auto":
+            raise ValueError(
+                f"Unknown color-path mode '{mode}'. Allowed: 'auto', 'manual'."
+            )
+
+        # Helper to create a zero-path (all-zero color path for ignored labels)
+        def create_zero_path(label: int) -> darsia.ColorPath:
+            """Create a zero-path (constant zero colors) for an ignored label."""
+            return darsia.ColorPath(
+                colors=[np.zeros(3), np.zeros(3)],
+                mode="rgb",
+                name=f"Zero Path for Label {label}",
+            )
+
         label_color_path_map = darsia.LabelColorPathMap(
             dict(
                 (
                     label,
-                    self._find_color_path(
-                        spectrum=color_spectrum[label],
-                        label=label,
-                        ignore=ignore[label] if ignore is not None else None,
-                        num_segments=num_segments,
-                        name=f"Color Path for Label {label}",
-                        directory=directory,
-                        weighting=weighting,
-                        mode=mode,
-                        preview_image=preview_image,
-                        preview_images=preview_images,
-                        preview_baseline=preview_baseline,
-                        verbose=verbose,
+                    (
+                        create_zero_path(label)
+                        if label in ignore_labels
+                        else self._find_color_path(
+                            spectrum=color_spectrum[label],
+                            label=label,
+                            ignore=ignore[label] if ignore is not None else None,
+                            num_segments=num_segments,
+                            name=f"Color Path for Label {label}",
+                            directory=directory,
+                            weighting=weighting,
+                            verbose=verbose,
+                        )
                     ),
                 )
                 for label in color_spectrum.keys()
             )
         )
         return label_color_path_map
-
-    def _manual_postprocess_color_path(
-        self,
-        *,
-        relative_colors: np.ndarray,
-        colors: np.ndarray,
-        key_relative_colors: list[np.ndarray],
-        base_color: np.ndarray,
-        ignore: darsia.ColorSpectrum | None,
-        num_dofs: int,
-        name: str,
-        label: int | None,
-        preview_image: darsia.Image | None,
-        preview_images: list[darsia.Image] | None,
-        preview_baseline: darsia.Image | None,
-    ) -> list[np.ndarray]:
-        """Interactively adjust key relative colors and return the updated list."""
-
-        new_key_relative_colors = [
-            np.array(c, dtype=float).copy() for c in key_relative_colors
-        ]
-        if len(new_key_relative_colors) == 0:
-            return new_key_relative_colors
-
-        selected_index = 0
-        finalized = False
-
-        fig = plt.figure(figsize=(14, 8))
-        gs = fig.add_gridspec(
-            nrows=2,
-            ncols=2,
-            width_ratios=[1, 1],
-            height_ratios=[1, 1],
-            left=0.05,
-            right=0.98,
-            bottom=0.24,
-            top=0.95,
-            wspace=0.1,
-            hspace=0.12,
-        )
-        ax = fig.add_subplot(gs[:, 0], projection="3d")
-        ax_preview_image = fig.add_subplot(gs[0, 1])
-        ax_preview_interpretation = fig.add_subplot(gs[1, 1])
-        ax_preview_image.axis("off")
-        ax_preview_interpretation.axis("off")
-
-        preview_candidates = list(preview_images or [])
-        if len(preview_candidates) == 0 and preview_image is not None:
-            preview_candidates = [preview_image]
-        valid_preview_candidates = [
-            img
-            for img in preview_candidates
-            if img.img.shape[:2] == self.labels.img.shape
-        ]
-        preview_shape_matches = (
-            preview_baseline is not None
-            and preview_baseline.img.shape[:2] == self.labels.img.shape
-            and len(valid_preview_candidates) > 0
-        )
-        has_preview_data = (
-            label is not None and preview_baseline is not None and preview_shape_matches
-        )
-        min_preview_rows = 120
-        mask_interpolation_threshold = 0.5
-        preview_downsampling_factor = 4
-        if (
-            len(preview_candidates) > 0
-            and preview_baseline is not None
-            and not has_preview_data
-        ):
-            # Preview inputs were provided, but not all of them matched the label domain.
-            logger.warning(
-                "Skipping manual color-path preview because image dimensions do not "
-                "match the label map."
-            )
-
-        preview_signal: np.ndarray | None = None
-        preview_signal_is_stale = True
-        coarse_preview_images: list[darsia.Image] = []
-        coarse_preview_baseline: darsia.Image | None = None
-        coarse_labels: darsia.Image | None = None
-        coarse_mask: np.ndarray | None = None
-        coarse_shape = self.labels.img.shape
-        current_preview_idx = 0
-        if has_preview_data:
-            assert preview_baseline is not None
-            preview_rows = max(
-                min_preview_rows,
-                self.labels.img.shape[0] // preview_downsampling_factor,
-            )
-            preview_rows = min(preview_rows, self.labels.img.shape[0])
-            preview_cols = max(
-                1,
-                int(
-                    round(
-                        self.labels.img.shape[1]
-                        / self.labels.img.shape[0]
-                        * preview_rows
-                    )
-                ),
-            )
-            coarse_shape = (preview_rows, preview_cols)
-            coarse_preview_images = [
-                darsia.resize(img, shape=coarse_shape)
-                for img in valid_preview_candidates
-            ]
-            coarse_preview_baseline = darsia.resize(
-                preview_baseline, shape=coarse_shape
-            )
-            coarse_labels = darsia.resize(
-                self.labels, shape=coarse_shape, interpolation="inter_nearest"
-            )
-            float_mask = darsia.ScalarImage(
-                self.mask.img.astype(float), **self.mask.metadata()
-            )
-            resized_mask = darsia.resize(float_mask, shape=coarse_shape)
-            coarse_mask = resized_mask.img > mask_interpolation_threshold
-
-        def selected_label_mask() -> np.ndarray:
-            assert label is not None
-            assert coarse_labels is not None
-            assert coarse_mask is not None
-            return np.logical_and(coarse_labels.img == label, coarse_mask)
-
-        def selected_label_mask_full() -> np.ndarray:
-            assert label is not None
-            return np.logical_and(self.labels.img == label, self.mask.img)
-
-        def current_coarse_preview_image() -> darsia.Image:
-            assert len(coarse_preview_images) > 0
-            return coarse_preview_images[current_preview_idx]
-
-        def current_original_preview_image() -> darsia.Image:
-            assert len(valid_preview_candidates) > 0
-            return valid_preview_candidates[current_preview_idx]
-
-        def build_current_color_path() -> darsia.ColorPath:
-            return darsia.ColorPath(
-                colors=None,
-                relative_colors=new_key_relative_colors,
-                base_color=base_color,
-                mode="rgb",
-                name=name,
-            )
-
-        def compute_preview_signal() -> np.ndarray | None:
-            if not has_preview_data or label is None:
-                return None
-
-            assert coarse_preview_baseline is not None
-            current_label_mask = selected_label_mask()
-            if not np.any(current_label_mask):
-                return np.full(coarse_shape, np.nan, dtype=float)
-
-            relative_preview = current_coarse_preview_image().img.astype(
-                float
-            ) - coarse_preview_baseline.img.astype(float)
-            selected_relative_colors = relative_preview[current_label_mask].reshape(
-                (-1, 3)
-            )
-            if selected_relative_colors.shape[0] == 0:
-                return np.full(coarse_shape, np.nan, dtype=float)
-
-            color_path = build_current_color_path()
-            interpolation = darsia.ColorPathInterpolation(
-                color_path=color_path,
-                color_mode=darsia.ColorMode.RELATIVE,
-                values=color_path.equidistant_distances,
-                ignore_spectrum=ignore,
-            )
-            interpretation_values = interpolation(selected_relative_colors)
-            interpretation = np.full(coarse_shape, np.nan, dtype=float)
-            interpretation[current_label_mask] = interpretation_values
-            return interpretation
-
-        def redraw() -> None:
-            ax.cla()
-            ax.scatter(
-                relative_colors[:, 0],
-                relative_colors[:, 1],
-                relative_colors[:, 2],
-                c=np.clip(colors, 0, 1),
-                s=10,
-                alpha=0.5,
-            )
-
-            key_colors = [base_color + c for c in new_key_relative_colors]
-            if np.array(new_key_relative_colors).shape[0] == num_dofs:
-                key_arr = np.array(new_key_relative_colors)
-                ax.plot(*key_arr.T, c="black", linewidth=2)
-                ax.scatter(*key_arr.T, c=np.clip(key_colors, 0, 1), s=100)
-
-            ax.plot(*np.array(relative_colors).T, c="gray", linewidth=1, alpha=0.5)
-
-            if ignore is not None:
-                base_relative_colors = ignore.relative_colors
-                ax.scatter(
-                    base_relative_colors[:, 0],
-                    base_relative_colors[:, 1],
-                    base_relative_colors[:, 2],
-                    c="r",
-                    s=10,
-                    alpha=0.1,
-                )
-
-            ax.set_title(f"{name} (manual)")
-            ax.set_xlabel("R")
-            ax.set_ylabel("G")
-            ax.set_zlabel("B")
-
-            ax_preview_image.cla()
-            ax_preview_interpretation.cla()
-            ax_preview_image.axis("off")
-            ax_preview_interpretation.axis("off")
-
-            if has_preview_data and label is not None:
-                current_label_mask = selected_label_mask()
-                preview_rgb = current_coarse_preview_image().img.copy().astype(float)
-                if preview_rgb.ndim == 3:
-                    grayscale = np.sum(
-                        preview_rgb * np.array([0.299, 0.587, 0.114])[None, None, :],
-                        axis=2,
-                        keepdims=True,
-                    )
-                    preview_rgb[~current_label_mask] = (
-                        0.7 * grayscale[~current_label_mask]
-                        + 0.3 * preview_rgb[~current_label_mask]
-                    )
-                    ax_preview_image.imshow(preview_rgb)
-                else:
-                    ax_preview_image.imshow(preview_rgb, cmap="gray")
-                ax_preview_image.set_title(
-                    f"Calibration image {current_preview_idx + 1} / "
-                    f"{len(coarse_preview_images)} (selected label focus)"
-                )
-
-                if preview_signal is not None:
-                    preview_cmap = build_current_color_path().get_color_map()
-                    ax_preview_interpretation.imshow(
-                        preview_signal,
-                        cmap=preview_cmap,
-                        vmin=0,
-                        vmax=1,
-                    )
-                    title = "Native pH indicator interpretation"
-                    if preview_signal_is_stale:
-                        title += " (stale - click Re-run pH preview)"
-                    ax_preview_interpretation.set_title(title)
-                else:
-                    ax_preview_interpretation.text(
-                        0.5,
-                        0.5,
-                        "No preview available.\nClick Re-run pH preview.",
-                        ha="center",
-                        va="center",
-                        transform=ax_preview_interpretation.transAxes,
-                    )
-                    ax_preview_interpretation.set_title(
-                        "Native pH indicator interpretation"
-                    )
-            else:
-                ax_preview_image.text(
-                    0.5,
-                    0.5,
-                    "Manual preview unavailable.",
-                    ha="center",
-                    va="center",
-                    transform=ax_preview_image.transAxes,
-                )
-                ax_preview_interpretation.text(
-                    0.5,
-                    0.5,
-                    "Manual preview unavailable.",
-                    ha="center",
-                    va="center",
-                    transform=ax_preview_interpretation.transAxes,
-                )
-                ax_preview_image.set_title("Calibration image")
-                ax_preview_interpretation.set_title(
-                    "Native pH indicator interpretation"
-                )
-
-            fig.canvas.draw_idle()
-
-        index_ax = plt.axes([0.05, 0.12, 0.08, 0.06])
-        r_ax = plt.axes([0.15, 0.12, 0.09, 0.06])
-        g_ax = plt.axes([0.26, 0.12, 0.09, 0.06])
-        b_ax = plt.axes([0.37, 0.12, 0.09, 0.06])
-        update_ax = plt.axes([0.48, 0.12, 0.09, 0.06])
-        finalize_ax = plt.axes([0.59, 0.12, 0.09, 0.06])
-        pipette_ax = plt.axes([0.48, 0.04, 0.09, 0.06])
-        previous_preview_ax = plt.axes([0.70, 0.12, 0.10, 0.06])
-        next_preview_ax = plt.axes([0.82, 0.12, 0.10, 0.06])
-        rerun_preview_ax = plt.axes([0.70, 0.04, 0.22, 0.06])
-
-        index_box = TextBox(index_ax, "Index", initial=str(selected_index))
-        init_color = new_key_relative_colors[selected_index]
-        r_box = TextBox(r_ax, "R", initial=f"{init_color[0]:.6f}")
-        g_box = TextBox(g_ax, "G", initial=f"{init_color[1]:.6f}")
-        b_box = TextBox(b_ax, "B", initial=f"{init_color[2]:.6f}")
-        update_button = Button(update_ax, "Update")
-        finalize_button = Button(finalize_ax, "Finalize")
-        pipette_button = Button(pipette_ax, "Pipette")
-        previous_preview_button = Button(previous_preview_ax, "Previous")
-        next_preview_button = Button(next_preview_ax, "Next")
-        rerun_preview_button = Button(rerun_preview_ax, "Re-run pH preview")
-
-        def refresh_color_fields() -> None:
-            color = new_key_relative_colors[selected_index]
-            r_box.set_val(f"{color[0]:.6f}")
-            g_box.set_val(f"{color[1]:.6f}")
-            b_box.set_val(f"{color[2]:.6f}")
-
-        def on_index_submit(text: str) -> None:
-            nonlocal selected_index
-            try:
-                idx = int(float(text))
-            except ValueError:
-                idx = selected_index
-            idx = max(0, min(len(new_key_relative_colors) - 1, idx))
-            selected_index = idx
-            refresh_color_fields()
-
-        def on_update(_) -> None:
-            nonlocal preview_signal_is_stale
-            try:
-                new_color = np.array(
-                    [float(r_box.text), float(g_box.text), float(b_box.text)],
-                    dtype=float,
-                )
-            except ValueError:
-                logger.warning(
-                    "Manual color-path update skipped due to invalid RGB input."
-                )
-                return
-            new_key_relative_colors[selected_index] = new_color
-            preview_signal_is_stale = True
-            redraw()
-
-        def on_rerun_preview(_) -> None:
-            nonlocal preview_signal
-            nonlocal preview_signal_is_stale
-            preview_signal = compute_preview_signal()
-            preview_signal_is_stale = False
-            redraw()
-
-        def on_pipette(_) -> None:
-            nonlocal preview_signal_is_stale
-            if not has_preview_data or label is None:
-                logger.warning("Pipette unavailable without preview calibration data.")
-                return
-
-            assert preview_baseline is not None
-            current_label_mask = selected_label_mask_full()
-            if not np.any(current_label_mask):
-                logger.warning(
-                    "Pipette skipped because selected label has no active pixels."
-                )
-                return
-
-            coarse_rows, coarse_cols = current_coarse_preview_image().img.shape[:2]
-            if coarse_rows <= 0:
-                logger.warning(
-                    "Pipette skipped due to invalid preview image dimensions."
-                )
-                return
-            if coarse_cols <= 0:
-                logger.warning(
-                    "Pipette skipped due to invalid preview image dimensions."
-                )
-                return
-            coarse_col_limits = ax_preview_image.get_xlim()
-            coarse_row_limits = ax_preview_image.get_ylim()
-            coarse_col_start = int(np.floor(max(0.0, min(coarse_col_limits))))
-            coarse_col_stop = int(
-                np.ceil(min(float(coarse_cols), max(coarse_col_limits)))
-            )
-            coarse_row_start = int(np.floor(max(0.0, min(coarse_row_limits))))
-            coarse_row_stop = int(
-                np.ceil(min(float(coarse_rows), max(coarse_row_limits)))
-            )
-
-            if (
-                coarse_row_stop <= coarse_row_start
-                or coarse_col_stop <= coarse_col_start
-            ):
-                logger.warning(
-                    "Pipette skipped because the current zoom window is empty."
-                )
-                return
-
-            full_rows, full_cols = current_original_preview_image().img.shape[:2]
-            full_row_start = int(np.floor(coarse_row_start / coarse_rows * full_rows))
-            full_row_stop = int(np.ceil(coarse_row_stop / coarse_rows * full_rows))
-            full_col_start = int(np.floor(coarse_col_start / coarse_cols * full_cols))
-            full_col_stop = int(np.ceil(coarse_col_stop / coarse_cols * full_cols))
-            full_row_start = max(0, min(full_rows - 1, full_row_start))
-            full_row_stop = max(full_row_start + 1, min(full_rows, full_row_stop))
-            full_col_start = max(0, min(full_cols - 1, full_col_start))
-            full_col_stop = max(full_col_start + 1, min(full_cols, full_col_stop))
-            sample = (
-                slice(full_row_start, full_row_stop),
-                slice(full_col_start, full_col_stop),
-            )
-
-            current_original_preview = current_original_preview_image()
-            if current_original_preview.img.shape != preview_baseline.img.shape:
-                logger.warning(
-                    "Pipette skipped because preview and baseline dimensions differ."
-                )
-                return
-            current_relative_preview = np.subtract(
-                current_original_preview.img,
-                preview_baseline.img,
-                dtype=float,
-            )
-            sampled_relative_preview = current_relative_preview[sample]
-            sampled_label_mask = current_label_mask[sample]
-            characteristic_colors = darsia.extract_characteristic_data(
-                signal=sampled_relative_preview,
-                mask=sampled_label_mask,
-            )
-            if len(characteristic_colors) == 0:
-                logger.warning(
-                    "Pipette skipped because no characteristic color was found."
-                )
-                return
-
-            sampled_relative_color = np.asarray(characteristic_colors[0], dtype=float)
-            new_key_relative_colors[selected_index] = sampled_relative_color
-            refresh_color_fields()
-            preview_signal_is_stale = True
-            redraw()
-
-        def on_previous_preview(_) -> None:
-            nonlocal current_preview_idx
-            nonlocal preview_signal
-            nonlocal preview_signal_is_stale
-            if len(coarse_preview_images) == 0:
-                return
-            current_preview_idx = (current_preview_idx - 1) % len(coarse_preview_images)
-            preview_signal = compute_preview_signal()
-            preview_signal_is_stale = False
-            redraw()
-
-        def on_next_preview(_) -> None:
-            nonlocal current_preview_idx
-            nonlocal preview_signal
-            nonlocal preview_signal_is_stale
-            if len(coarse_preview_images) == 0:
-                return
-            current_preview_idx = (current_preview_idx + 1) % len(coarse_preview_images)
-            preview_signal = compute_preview_signal()
-            preview_signal_is_stale = False
-            redraw()
-
-        def on_finalize(_) -> None:
-            nonlocal finalized
-            finalized = True
-            plt.close(fig)
-
-        index_box.on_submit(on_index_submit)
-        update_button.on_clicked(on_update)
-        pipette_button.on_clicked(on_pipette)
-        previous_preview_button.on_clicked(on_previous_preview)
-        next_preview_button.on_clicked(on_next_preview)
-        rerun_preview_button.on_clicked(on_rerun_preview)
-        finalize_button.on_clicked(on_finalize)
-
-        preview_signal = compute_preview_signal()
-        preview_signal_is_stale = False
-        redraw()
-        plt.show()
-        if not finalized:
-            logger.info("Manual color-path editor closed without explicit finalize.")
-        return new_key_relative_colors

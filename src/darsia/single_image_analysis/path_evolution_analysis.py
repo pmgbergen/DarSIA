@@ -8,7 +8,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.spatial import distance_matrix
+from scipy.spatial.distance import cdist
 
 import darsia
 
@@ -25,9 +25,10 @@ PathUnit = namedtuple("PathUnit", ["time", "id", "position"])
 class PathEvolutionAnalysis:
     def __init__(self, verbosity: bool = False) -> None:
         """
-        Args:
-            verbosity (bool): verbosity - mostly useful for debugging.
-
+        Parameters
+        ----------
+        verbosity : bool
+            Verbosity - mostly useful for debugging.
         """
 
         self.points: dict[int, np.ndarray] = {}
@@ -42,11 +43,13 @@ class PathEvolutionAnalysis:
     def add(self, points: np.ndarray, time: float | None = None) -> None:
         """Add points for a new time point.
 
-        Args:
-            points (np.ndarray): pixels of points at the new time point.
-            time (float, optional): time corresponding to the new time point;
-                if None, index is used as time.
-
+        Parameters
+        ----------
+        points : np.ndarray
+            Pixels of points at the new time point.
+        time : float, optional
+            Time corresponding to the new time point;
+            if None, index is used as time.
         """
         # Add time to self.times and sort
         if time is None:
@@ -94,7 +97,9 @@ class PathEvolutionAnalysis:
         # Add paths
         color = kwargs.get("color", "viridis")
         if color in plt.colormaps():
-            cmap = plt.cm.get_cmap(color)
+            import matplotlib
+
+            cmap = matplotlib.colormaps[color]
         else:
             # Use a constant color if the provided color is not a valid colormap
             cmap = lambda x: color
@@ -208,7 +213,7 @@ class PathEvolutionAnalysis:
                 continue
 
             paired_slices = [(slice(0, len(pts_prev)), slice(0, len(pts_next)))]
-            dist = distance_matrix(pts_prev, pts_next)
+            dist = cdist(pts_prev, pts_next)
 
             for _ in range(max(len(pts_prev), len(pts_next))):
                 if len(paired_slices) == 0:

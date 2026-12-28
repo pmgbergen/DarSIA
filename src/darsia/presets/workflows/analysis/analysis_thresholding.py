@@ -11,12 +11,14 @@ from typing import Any
 
 import cv2
 import numpy as np
+import pandas as pd
 
 import darsia
 from darsia.presets.workflows.analysis.analysis_context import (
     AnalysisContext,
     infer_require_color_to_mass_from_config,
     prepare_analysis_context,
+    select_image_paths,
 )
 from darsia.presets.workflows.analysis.image_export_formats import ImageExportFormats
 from darsia.presets.workflows.analysis.progress import (
@@ -32,11 +34,18 @@ from darsia.presets.workflows.analysis.streaming import (
     publish_stream_images,
 )
 from darsia.presets.workflows.config.analysis import AnalysisThresholdingConfig
+from darsia.presets.workflows.config.physics import check_fluid_modes
 from darsia.presets.workflows.mode_resolution import (
     mode_requires_color_to_mass,
     resolve_mode_image,
 )
+from darsia.presets.workflows.results_folder import (
+    THRESHOLDING_EXTENT,
+    analysis_folder,
+    sparse_data_csv,
+)
 from darsia.presets.workflows.rig import Rig
+from darsia.utils.augmented_plotting import stretch_channels
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +167,6 @@ def analysis_thresholding_from_context(
     config = ctx.config
     experiment = ctx.experiment
     fluidflower = ctx.fluidflower
-    image_paths = ctx.image_paths
 
     if config.analysis.thresholding is None:
         config.analysis.thresholding = AnalysisThresholdingConfig().load(
@@ -167,7 +175,24 @@ def analysis_thresholding_from_context(
         )
 
     thresholding_config = config.analysis.thresholding
-    thresholding_config.folder.mkdir(parents=True, exist_ok=True)
+    check_fluid_modes(
+        config,
+        "Thresholding",
+        {
+            f"analysis.thresholding.layers.{name}.mode": layer.mode
+            for name, layer in thresholding_config.layers.items()
+        },
+    )
+
+    # Select image paths based on thresholding config's data_selection
+    image_paths = select_image_paths(
+        config,
+        experiment,
+        all=False,
+        sub_config=thresholding_config,
+    )
+    output_folder = analysis_folder(config.data.results, "thresholding")
+    output_folder.mkdir(parents=True, exist_ok=True)
     requires_color_to_mass = any(
         mode_requires_color_to_mass(layer.mode)
         for layer in thresholding_config.layers.values()
@@ -179,28 +204,50 @@ def analysis_thresholding_from_context(
         )
     color_to_mass_analysis = ctx.color_to_mass_analysis
 
+    # Respect this consumer's expert-knowledge toggle. Not restored afterwards,
+    # so if color_to_mass_analysis/ctx are shared with other analysis types in one
+    # run (--all path), disabling here can leak into the next consumer - acceptable
+    # known limitation.
+    if not thresholding_config.expert_knowledge:
+        if color_to_mass_analysis is not None:
+            color_to_mass_analysis.expert_knowledge_adapter = None
+        ctx.expert_knowledge_adapter = None
+
     layer_names = list(thresholding_config.layers.keys())
     requested_modes = {layer.mode for layer in thresholding_config.layers.values()}
     need_rescaled = requires_rescaled_modes(requested_modes)
-    exporter = ImageExportFormats.from_analysis_config(
-        config,
-        fallback_formats=thresholding_config.formats,
-    )
+    exporter = ImageExportFormats(config, thresholding_config.formats)
+
+    # Extent tracking: one combined CSV for all layers' x/y mask extent, under
+    # <results>/sparse_data/, following the same sparse-CSV pattern as mass/volume.
+    extent_enabled = thresholding_config.compute_extent and len(layer_names) > 0
+    if extent_enabled:
+        extent_columns = ["time", "datetime", "image_stem"]
+        for layer_name in layer_names:
+            extent_columns += [f"{layer_name}_extent_x", f"{layer_name}_extent_y"]
+        extent_df = pd.DataFrame(columns=extent_columns)
+        extent_csv_path = sparse_data_csv(config.data.results, THRESHOLDING_EXTENT)
+        extent_csv_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Loop over images and apply thresholding for each layer.
     step_started_at = time.monotonic()
     image_total = len(image_paths)
 
     # Random shuffle for faster preview of analysis.
-    if ctx.config.analysis.random_traverse:
+    if ctx.config.options and ctx.config.options.analysis.random_traverse:
         random.shuffle(image_paths)
 
     for image_index, path in enumerate(image_paths, start=1):
+        # Free the previous image before reading the next one
+        img = result = mode_images = background = img_bgr = None
+        master_preview = master_preview_image = stream_payload = None
+        mode_image = scalar = mask = mask_image = cc_labels = None
+        preview = preview_image = None
         image_started_at = time.monotonic()
         try:
-            img = fluidflower.read_image(path)
+            img = fluidflower.read(path)
         except Exception as e:
-            logger.error(f"Failed to read image '{path}': {e}")
+            logger.error(f"Failed to read image '{path}': {e!r}", exc_info=True)
             continue
 
         # Perform color-to-mass analysis if any layer requires it, and cache results for
@@ -213,13 +260,13 @@ def analysis_thresholding_from_context(
         if result is not None:
             scalar_kwargs = {}
             if need_rescaled:
-                co2_mass_analysis = None
-                if hasattr(color_to_mass_analysis, "co2_mass_analysis"):
-                    co2_mass_analysis = color_to_mass_analysis.co2_mass_analysis
+                fluid_model = None
+                if hasattr(color_to_mass_analysis, "fluid_model"):
+                    fluid_model = color_to_mass_analysis.fluid_model
                 scalar_kwargs = {
                     "geometry": fluidflower.geometry,
                     "injection_protocol": experiment.injection_protocol,
-                    "co2_mass_analysis": co2_mass_analysis,
+                    "fluid_model": fluid_model,
                     "date": img.date,
                 }
             mode_images, _ = analysis_scalar_products(
@@ -228,9 +275,20 @@ def analysis_thresholding_from_context(
                 expert_knowledge_adapter=ctx.expert_knowledge_adapter,
                 **scalar_kwargs,
             )
-        stream_payload: dict[str, Any] = {"thresholding_source_image": img}
-        img_bgr = _to_bgr_array(img)
+        # Picture under the contours; the thresholds use the fields of `img`
+        background = (
+            stretch_channels(img) if thresholding_config.filter_background else img
+        )
+        stream_payload: dict[str, Any] = {"thresholding_source_image": background}
+        img_bgr = _to_bgr_array(background)
         master_preview = img_bgr.copy()
+
+        if extent_enabled:
+            extent_row: dict[str, Any] = {
+                "time": img.time,
+                "datetime": img.date,
+                "image_stem": path.stem,
+            }
 
         for layer_name, layer in thresholding_config.layers.items():
             mode_image = resolve_mode_image(
@@ -239,6 +297,7 @@ def analysis_thresholding_from_context(
                 mass_analysis_result=result,
                 color_embedding_registry=getattr(config, "color", None),
                 color_embedding_runtime=getattr(ctx, "color_embedding_runtime", None),
+                restoration=getattr(ctx, "restoration", None),
                 scalar_products=mode_images,
             )
             scalar = _to_scalar_array(mode_image)
@@ -253,37 +312,50 @@ def analysis_thresholding_from_context(
             elif threshold_max is not None:
                 mask = (scalar <= threshold_max).astype(np.uint8)
 
-            for spec in exporter.formats:
-                if spec.type == "npz":
-                    out_dir = thresholding_config.folder / spec.folder_name / layer_name
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                    np.savez_compressed(
-                        out_dir / f"{path.stem}.npz",
-                        mask=mask,
-                        threshold_min=threshold_min,
-                        threshold_max=threshold_max,
-                        mode=layer.mode,
-                        layer=layer_name,
+            if extent_enabled:
+                # Measure only the largest connected component of the mask, not every
+                # thresholded pixel — a single stray/noisy pixel far from the real
+                # plume would otherwise dominate a plain min/max bounding box. Mirrors
+                # ContourAnalysis.reduce_to_main_contour's "largest area wins" logic
+                # (single_image_analysis/contouranalysis.py), adapted for a dense mask
+                # via connected-component labeling instead of contour extraction.
+                num_cc, cc_labels, cc_stats, _ = cv2.connectedComponentsWithStats(
+                    mask, connectivity=8
+                )
+                main_label = None
+                if num_cc > 1:
+                    # Label 0 is background; pick the largest foreground component.
+                    areas = cc_stats[1:, cv2.CC_STAT_AREA]
+                    main_label = 1 + int(np.argmax(areas))
+
+                if main_label is not None:
+                    pixels = np.argwhere(cc_labels == main_label)
+                    # argwhere already gives (row, col), which is exactly what
+                    # coordinatesystem.coordinate() expects (see its docstring:
+                    # "from (row,col) to (x,y)") — no flip here. (Unlike
+                    # analysis_fingers.py's contour-derived points, which come from
+                    # cv2 in (x, y)/(col, row) order and genuinely need flipping
+                    # first; argwhere's native order needs no such correction.)
+                    coords = img.coordinatesystem.coordinate(darsia.Voxel(pixels))
+                    extent_row[f"{layer_name}_extent_x"] = float(
+                        coords[:, 0].max() - coords[:, 0].min()
                     )
-                elif spec.type == "npy":
-                    out_dir = thresholding_config.folder / spec.folder_name / layer_name
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                    np.save(out_dir / f"{path.stem}.npy", mask)
-                elif spec.type == "csv":
-                    out_dir = thresholding_config.folder / spec.folder_name / layer_name
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                    fmt = spec.float_format.strip()
-                    if fmt.startswith("{:") and fmt.endswith("}"):
-                        fmt = "%" + fmt[2:-1]
-                    header = "" if spec.header in (None, "none") else str(spec.header)
-                    np.savetxt(
-                        out_dir / f"{path.stem}.csv",
-                        mask,
-                        delimiter=spec.delimiter,
-                        header=header,
-                        comments="",
-                        fmt=fmt,
+                    extent_row[f"{layer_name}_extent_y"] = float(
+                        coords[:, 1].max() - coords[:, 1].min()
                     )
+                else:
+                    # No (meaningfully sized) region detected: zero extent, not NaN.
+                    extent_row[f"{layer_name}_extent_x"] = 0.0
+                    extent_row[f"{layer_name}_extent_y"] = 0.0
+
+            mask_image = darsia.ScalarImage(img=mask)
+            exporter.export_image(
+                mask_image,
+                output_folder,
+                path.stem,
+                supported_types={"jpg", "png", "npz", "npy", "csv"},
+                subfolder=layer_name,
+            )
 
             preview = _overlay_layer(
                 img_bgr,
@@ -312,7 +384,7 @@ def analysis_thresholding_from_context(
             )
             exporter.export_image(
                 preview_image,
-                thresholding_config.folder,
+                output_folder,
                 path.stem,
                 supported_types={"jpg", "png"},
                 subfolder=layer_name,
@@ -330,6 +402,12 @@ def analysis_thresholding_from_context(
                 stroke_width=layer.stroke_width,
             )
 
+        if extent_enabled:
+            new_row = pd.DataFrame([extent_row])
+            extent_df = pd.concat([extent_df, new_row], ignore_index=True)
+            extent_df.sort_values(by="time", inplace=True)
+            extent_df.to_csv(extent_csv_path, index=False)
+
         master_preview = _apply_legend(
             master_preview,
             text="All layers",
@@ -340,7 +418,7 @@ def analysis_thresholding_from_context(
         )
         exporter.export_image(
             master_preview_image,
-            thresholding_config.folder,
+            output_folder,
             path.stem,
             supported_types={"jpg", "png"},
             subfolder="all",
@@ -378,6 +456,9 @@ def analysis_thresholding_from_context(
             image_total=image_total,
             image_duration_s=time.monotonic() - image_started_at,
             step_elapsed_s=time.monotonic() - step_started_at,
+            image_datetime=(
+                img.date.isoformat() if getattr(img, "date", None) else None
+            ),
         )
 
 

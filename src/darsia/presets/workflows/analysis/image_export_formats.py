@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 import darsia
+from darsia.presets.workflows.analysis.colormaps import resolve_cmap
 from darsia.presets.workflows.config.format_registry import (
     NAME_IDENTIFIER_PATTERN,
     SUPPORTED_EXPORT_FORMATS,
@@ -79,20 +80,7 @@ class ImageExportFormats:
         self.config = config
         self._registry = getattr(config, "format_registry", None)
         self.formats = self._resolve_formats(format_keys or [])
-
-    @classmethod
-    def from_analysis_config(
-        cls,
-        config: Any,
-        *,
-        fallback_formats: list[str] | None = None,
-    ) -> "ImageExportFormats":
-        format_keys = None
-        if getattr(config, "analysis", None) is not None:
-            format_keys = getattr(config.analysis, "formats", None)
-        if format_keys is None:
-            format_keys = fallback_formats
-        return cls(config, format_keys)
+        self._cmaps: dict[str, Any] = {}
 
     def _resolve_formats(self, format_keys: list[str]) -> list[ImageExportFormat]:
         resolved: list[ImageExportFormat] = []
@@ -111,7 +99,7 @@ class ImageExportFormats:
                         f"Unsupported export format key '{key}'. "
                         f"Known format types: {sorted(SUPPORTED_EXPORT_FORMATS)}."
                     )
-                specs = [ImageExportFormat(type=format_type, identifier=format_type)]
+                specs = [ImageExportFormat(type=format_type, name=format_type)]
             for spec in specs:
                 if spec.folder_name in seen:
                     continue
@@ -119,35 +107,20 @@ class ImageExportFormats:
                 resolved.append(spec)
         return resolved
 
-    def _load_color_path_cmap(self, cmap_name: str):
-        # Supported pattern: color_path.from_facies.5 or color_path.from_labels.5
-        parts = cmap_name.split(".")
-        if len(parts) != 3:
-            return None
-        basis = parts[1]
-        try:
-            label = int(parts[2])
-        except ValueError:
-            return None
-        if basis not in {"from_facies", "from_labels"}:
-            return None
-        if getattr(self.config, "data", None) is None:
-            return None
-        folder = self.config.data.results / "calibration" / "color_paths" / basis
-        path = folder / f"color_path_{label}.json"
-        if not path.exists():
-            return None
-        return darsia.ColorPath.load(path).get_color_map()
-
     def _resolve_cmap(self, cmap_name: str | None):
+        """Colormap of a cmap name (None: default), resolved once per name."""
         if cmap_name is None:
             return None
-        if cmap_name.startswith("matplotlib."):
-            import matplotlib.cm as cm
+        if cmap_name not in self._cmaps:
+            registry = getattr(self.config, "color", None)
+            self._cmaps[cmap_name] = resolve_cmap(cmap_name, registry)
+        return self._cmaps[cmap_name]
 
-            return cm.get_cmap(cmap_name.split(".", 1)[1])
-        if cmap_name.startswith("color_path."):
-            return self._load_color_path_cmap(cmap_name)
+    def preview_cmap(self):
+        """Colormap of the first jpg/png format with a cmap (live preview), or None."""
+        for spec in self.formats:
+            if spec.type in {"jpg", "png"} and spec.cmap:
+                return self._resolve_cmap(spec.cmap)
         return None
 
     def _prepare_image(
@@ -171,7 +144,7 @@ class ImageExportFormats:
     def _filename_stem(
         self, image: darsia.Image, stem: str, spec: ImageExportFormat
     ) -> str:
-        name = spec.name
+        name = spec.filename_pattern
         seconds = _seconds_from_image(image)
 
         if NAME_IDENTIFIER_PATTERN.search(name) is not None:
@@ -219,7 +192,7 @@ class ImageExportFormats:
                     logger.info(
                         "Skipping csv export for non-scalar image '%s' in format '%s'.",
                         stem,
-                        spec.identifier,
+                        spec.name,
                     )
                     continue
                 if hasattr(prepared, "to_csv"):

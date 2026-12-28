@@ -113,11 +113,14 @@ class CustomColorChecker(ColorChecker):
         3. Read from file
         The priority is as above.
 
-        Args:
-            colors (np.ndarray, optional): reference RGB colors
-            image (np.ndarray, optional): image restricted to color checker
-            path (Path, optional): path for storing and fetching reference colors
-
+        Parameters
+        ----------
+        reference_colors : np.ndarray, optional
+            Reference RGB colors.
+        image : np.ndarray, optional
+            Image restricted to color checker.
+        path : Path, optional
+            Path for storing and fetching reference colors.
         """
         # Assert only one argument is provided
         assert (
@@ -145,11 +148,15 @@ class CustomColorChecker(ColorChecker):
         Exepcts images to be restricted to the ROI such that the landmarks in the
         corners are also the corners of the image.
 
-        Args:
-            img: image of color checker.
+        Parameters
+        ----------
+        img : np.ndarray
+            Image of color checker.
 
-        Returns:
-            np.ndarray: 4 x 6 array with colour checker colors.
+        Returns
+        -------
+        np.ndarray
+            4 x 6 array with colour checker colors.
         """
         # Assert that the image is in uint8 or uint16 format
         if img.dtype in [np.uint8, np.uint16]:
@@ -219,20 +226,23 @@ class ColorCorrection(darsia.BaseCorrection):
         base: Optional[Union[darsia.Image, ColorChecker]] = None,
         config: Optional[dict] = None,
     ):
-        """
-        Constructor of converter, setting up a priori all data needed for fast conversion.
+        """Set up all data needed for fast colour conversion.
 
-        Args:
-            base (Image or ColorChecker, optional): reference defining a color checker; if
-                None provided, use CustomColorChecker.
-            config (dict, str, Path): config file for initialization of images; keys:
-                "roi" (tuple of slices, np.ndarray, or None): ROI containing a colour
-                    checker, provided either as intervals, corner points, or nothing. The
-                    recommended choice is to provide an array of coordinates.
-                "whitebalancing" (bool): apply white balancing based on the third bottom left
-                    swatch if True, default is True
-                "verbosity" (bool): flag controlling whether extracted ROIs of the colorchecker
-                    as well as the extracted swatch colors are displayed. Useful for debugging.
+        Parameters
+        ----------
+        base : darsia.Image or ColorChecker, optional
+            Reference defining a colour checker; if None, a
+            :class:`~darsia.CustomColorChecker` is used.
+        config : dict, optional
+            Configuration. Recognised keys::
+
+                roi (tuple of slices | ndarray | None)
+                    ROI containing the colour checker, as intervals or corner
+                    points; an array of coordinates is recommended.
+                whitebalancing (bool)   default True; white-balance on the
+                                        third bottom-left swatch
+                verbosity (bool)        display the extracted ROIs and swatch
+                                        colours (debugging)
         """
 
         # Define config
@@ -248,10 +258,11 @@ class ColorCorrection(darsia.BaseCorrection):
     ) -> None:
         """Auxiliary function for initialization from config.
 
-        Args:
-            base (Image or ColorChecker, optional): reference defining a color checker; if
-                None provided, use CustomColorChecker.
-
+        Parameters
+        ----------
+        base : Image or ColorChecker, optional
+            Reference defining a color checker; if
+            None provided, use CustomColorChecker.
         """
         self.active: bool = self.config.get("active", True)
         """Flag controlling whether correction is active"""
@@ -294,12 +305,16 @@ class ColorCorrection(darsia.BaseCorrection):
         user-input on the location of the color checker. Reference to the general workflow:
         https://github.com/colour-science/colour-checker-detection/blob/master/colour_checker_detection/examples/examples_detection.ipynb
 
-        Args:
-            img (np.ndarray): image in RGB space, with values in uint8,
-                uint16, float32, or float64.
+        Parameters
+        ----------
+        img : np.ndarray
+            Image in RGB space, with values in uint8,
+            uint16, float32, or float64.
 
-        Returns:
-            np.ndarray: corrected image
+        Returns
+        -------
+        np.ndarray
+            Corrected image.
         """
         if not self.active:
             return skimage.img_as_float(img).astype(np.float32)
@@ -397,8 +412,10 @@ class ColorCorrection(darsia.BaseCorrection):
         """
         Writes the config dictionary to a json-file.
 
-        Arguments:
-            path (Path): path to the json file
+        Parameters
+        ----------
+        path : Path
+            Path to the json file.
         """
         with open(Path(path), "w") as outfile:
             json.dump(self.config, outfile, indent=4)
@@ -406,9 +423,10 @@ class ColorCorrection(darsia.BaseCorrection):
     def save(self, path: Path) -> None:
         """Save the color correction to a file.
 
-        Args:
-            path (Path): path to the file
-
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
         """
         # Make sure that the path exists
         path.parents[0].mkdir(parents=True, exist_ok=True)
@@ -425,9 +443,10 @@ class ColorCorrection(darsia.BaseCorrection):
     def load(self, path: Path) -> None:
         """Load the color correction from a file.
 
-        Args:
-            path (Path): path to the file
-
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
         """
         assert path.exists(), f"File {path} does not exist."
         data = np.load(path, allow_pickle=True)
@@ -444,9 +463,10 @@ class ColorCorrection(darsia.BaseCorrection):
 
         Defines self.colorchecker.
 
-        Args:
-            base (Image or ColorChecker, optional): reference for color checker
-
+        Parameters
+        ----------
+        base : Image or ColorChecker, optional
+            Reference for color checker.
         """
         if base is None:
             # Choose a classic color checker
@@ -464,45 +484,17 @@ class ColorCorrection(darsia.BaseCorrection):
         """
         Auxiliary function to extract roi from image.
 
-        Args:
-            img (np.ndarray): input image
+        Parameters
+        ----------
+        img : np.ndarray
+            Input image.
 
-        Returns:
-            np.ndarray: restricted image
-
+        Returns
+        -------
+        np.ndarray
+            Restricted image.
         """
-        row_pixels = np.sort(self.roi[:, 0])
-        col_pixels = np.sort(self.roi[:, 1])
-        row_diff = max(row_pixels[1] - row_pixels[0], row_pixels[3] - row_pixels[2])
-        col_diff = max(col_pixels[1] - col_pixels[0], col_pixels[3] - col_pixels[2])
-        roi_is_box = row_diff < 0.01 * img.shape[0] and col_diff < 0.01 * img.shape[1]
-        atol = max(0.01 * img.shape[0], 0.01 * img.shape[1])
-        if roi_is_box:
-            # self.roi is more or less a box
-            roi_slices = (
-                slice(row_pixels[0], row_pixels[3]),
-                slice(col_pixels[0], col_pixels[3]),
-            )
-            box_img = img[roi_slices]
-            # need to extract a box with the brown sample first - assume the first
-            # voxel in self.roi is the brown sample
-            if np.allclose([row_pixels[0], col_pixels[0]], [self.roi[0]], atol=atol):
-                # brown sample is in the upper left corner
-                return box_img
-            elif np.allclose([row_pixels[0], col_pixels[3]], [self.roi[0]], atol=atol):
-                # brown sample is in the upper right corner - rotate 90 degrees clockwise
-                return np.rot90(box_img, 1)
-            elif np.allclose([row_pixels[3], col_pixels[3]], [self.roi[0]], atol=atol):
-                # brown sample is in the lower right corner - rotate 180 degrees
-                return np.rot90(box_img, -2)
-            elif np.allclose([row_pixels[3], col_pixels[0]], [self.roi[0]], atol=atol):
-                # brown sample is in the lower left corner - rotate 90 degrees counterclockwise
-                return np.rot90(box_img, -1)
-            else:
-                raise ValueError("The brown sample is not in the corner of the ROI.")
-
-        else:
-            # Use width and height (in cm - irrelevant) as provided by the manufacturer Xrite.
-            return darsia.extract_quadrilateral_ROI(
-                img, pts_src=self.roi, width=27.3, height=17.8, indexing="matrix"
-            )
+        # Use width and height (in cm - irrelevant) as provided by the manufacturer Xrite.
+        return darsia.restrict_image_to_landmarks(
+            img, self.roi, width=27.3, height=17.8, indexing="matrix"
+        )

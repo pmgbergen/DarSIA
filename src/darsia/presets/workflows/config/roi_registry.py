@@ -1,125 +1,249 @@
-"""Registry for ROI configurations loaded from a top-level [roi.*] TOML section."""
+"""Registry for ROI configurations loaded from a top-level [[roi]] TOML array-of-tables."""
 
 import logging
+import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from .roi import RoiAndLabelConfig, RoiAndSubroiConfig, RoiConfig
-from .utils import _get_section_from_toml
+from .roi import RoiConfig
+from .utils import _convert_none
 
 logger = logging.getLogger(__name__)
 
 
-class RoiRegistry:
-    """A registry of named ROI entries loaded from a top-level [roi.*] TOML section.
+def _load_roi_key_list(
+    sub_sec: dict,
+    key: str,
+    *,
+    context: str,
+    roi_registry: "RoiRegistry | None",
+    allow_str: bool = False,
+    none_if_absent: bool = False,
+) -> list[str] | None:
+    """Validate and normalize a ROI-registry-key-reference field.
 
-    Entries are auto-typed on load:
-    - If the entry has a ``label`` key → :class:`RoiAndLabelConfig`.
-    - If the entry has a ``subroi`` sub-section → :class:`RoiAndSubroiConfig`.
-    - Otherwise → :class:`RoiConfig`.
+    Reads `sub_sec[key]`, validates it's a list[str] (or a bare str if `allow_str`),
+    and validates each entry resolves in `roi_registry`. Returns the validated
+    list[str] unresolved (resolution to RoiConfig objects happens at point of use,
+    not here).
+
+    Parameters
+    ----------
+    sub_sec : dict
+        Section dict to read from.
+    key : str
+        Key name within the section.
+    context : str
+        Human-readable context for error messages (e.g. "analysis.mass.roi").
+    roi_registry : 'RoiRegistry | None'
+        ROI registry to validate keys against (required if keys are present).
+    allow_str : bool
+        If True, accept a bare string and wrap as single-entry list.
+    none_if_absent : bool
+        If True, return None when the key is absent. If False, return [].
+
+    Returns
+    -------
+        Validated list[str] (or None if `none_if_absent=True` and key is absent).
+
+    Raises
+    ------
+    ValueError
+        If the value is not a valid list[str]/str, if the registry is
+        missing when keys are present, or if any key doesn't resolve.
+    """
+    raw_value = _convert_none(sub_sec.get(key))
+
+    if raw_value is None:
+        return None if none_if_absent else []
+
+    # Normalize to list[str]
+    if isinstance(raw_value, str):
+        if not allow_str:
+            raise ValueError(f"{context} must be a list of ROI registry keys.")
+        roi_keys = [raw_value]
+    elif isinstance(raw_value, list):
+        roi_keys = [str(k).strip() for k in raw_value]
+    else:
+        msg = (
+            f"{context} must be None, a string, or a list of strings."
+            if allow_str
+            else f"{context} must be a list of ROI registry keys."
+        )
+        raise ValueError(msg)
+
+    if not roi_keys:
+        return None if none_if_absent else []
+
+    # Validate registry is available
+    if roi_registry is None:
+        raise ValueError(
+            f"{context} references ROI keys, but no ROI registry is available. "
+            "Define top-level [[roi]] entries."
+        )
+
+    # Validate each key resolves
+    resolved = roi_registry.resolve_rois(roi_keys)
+    missing_keys = [k for k in roi_keys if k not in resolved]
+    if missing_keys:
+        raise ValueError(f"{context} contains unknown ROI keys: {missing_keys}")
+
+    return roi_keys
+
+
+@dataclass
+class RoiRegistry:
+    """A registry of named ROI entries loaded from a top-level [[roi]] TOML array-of-tables.
+
+    Entries are loaded as :class:`RoiConfig` (with optional ``label`` field).
     """
 
-    def __init__(self) -> None:
-        self._registry: dict[
-            str, RoiConfig | RoiAndLabelConfig | RoiAndSubroiConfig
-        ] = {}
+    rois: dict[str, RoiConfig] = field(
+        default_factory=dict,
+        metadata={
+            "name": "ROIs",
+            "help": "Named ROI definitions with optional per-label restrictions.",
+            "widget": "dataclass_group_map",
+            "array_key": "roi",
+        },
+    )
+    """Dict of named ROI configurations."""
 
     def load(self, path: Path | list[Path]) -> "RoiRegistry":
-        """Load all ROI entries from the top-level ``[roi]`` section of a TOML file.
+        """Load all ROI entries from the top-level ``[[roi]]`` array-of-tables in TOML.
 
-        Args:
-            path: Path or list of Paths to TOML config file(s).
+        Hand-parses TOML (like FormatRegistry) since array-of-tables is not supported
+        by the generic _get_section_from_toml helper.
 
-        Returns:
-            self
+        Parameters
+        ----------
+        path : Path | list[Path]
+            Path or list of Paths to TOML config file(s).
+
+        Returns
+        -------
+            Self.
+
+        Raises
+        ------
+        ValueError
+            If the [roi] section is not an array-of-tables (strict format
+            enforcement).
+        ValueError
+            If any ROI entry has a duplicate name (checked during load).
         """
-        roi_sec = _get_section_from_toml(path, "roi")
-        self._registry = {}
-        for key, entry in roi_sec.items():
-            if "label" in entry:
-                self._registry[key] = RoiAndLabelConfig().load(entry)
-            elif "subroi" in entry:
-                self._registry[key] = RoiAndSubroiConfig().load(entry)
-            else:
-                self._registry[key] = RoiConfig().load(entry)
+        paths = [path] if isinstance(path, Path) else path
+        self.rois = {}
+        seen_names: set[str] = set()
+
+        for p in paths:
+            if not p.exists():
+                continue
+            with open(p, "rb") as f:
+                data = tomllib.load(f)
+
+            if "roi" not in data:
+                continue
+
+            roi_data = data["roi"]
+            # Strict format: [[roi]] is a list, not nested dicts like [roi.*]
+            if not isinstance(roi_data, list):
+                raise ValueError(
+                    "The [roi] section must be an array-of-tables format (use [[roi]]), not"
+                    "nested tables."
+                )
+
+            for entry in roi_data:
+                name = entry.get("name")
+                if name is None:
+                    raise ValueError(
+                        "Each [[roi]] entry must have a required 'name' field."
+                    )
+                name = str(name).strip()
+
+                if name in seen_names:
+                    raise ValueError(
+                        f"ROI name '{name}' is duplicated. ROI names must be globally unique."
+                    )
+                seen_names.add(name)
+
+                self.rois[name] = RoiConfig().load(entry)
+
         return self
 
-    def register(
-        self, key: str, roi: "RoiConfig | RoiAndLabelConfig | RoiAndSubroiConfig"
-    ) -> None:
+    def register(self, key: str, roi: RoiConfig) -> None:
         """Add a single ROI entry to the registry without overwriting existing entries.
 
         This is useful when inline ROI definitions (e.g. from a
         ``[color.path.<id>.roi.*]`` TOML sub-section) need to be injected into the
         shared registry so that they can later be resolved by key name.
 
-        Args:
-            key: The name to register the entry under.
-            roi: The ROI config object to register.
+        Parameters
+        ----------
+        key : str
+            The name to register the entry under.
+        roi : RoiConfig
+            The ROI config object to register.
 
-        Raises:
-            KeyError: If *key* is already present in the registry.
+        Raises
+        ------
+        KeyError
+            If *key* is already present in the registry.
         """
-        if key in self._registry:
+        if key in self.rois:
             raise KeyError(
                 f"ROI key '{key}' is already registered. "
                 f"Use a different key or remove the existing entry first."
             )
-        self._registry[key] = roi
+        self.rois[key] = roi
 
     def keys(self) -> list[str]:
         """Return all registered key names."""
-        return list(self._registry.keys())
+        return list(self.rois.keys())
 
-    def resolve(
-        self, keys: str | list[str]
-    ) -> dict[str, RoiConfig | RoiAndLabelConfig | RoiAndSubroiConfig]:
+    def resolve(self, keys: str | list[str]) -> dict[str, RoiConfig]:
         """Return a dict of the requested entries keyed by their registry name.
 
-        Args:
-            keys: A single key string or a list of key strings.
+        Parameters
+        ----------
+        keys : str | list[str]
+            A single key string or a list of key strings.
 
-        Returns:
+        Returns
+        -------
             Dict mapping each requested key to its loaded ROI config object.
 
-        Raises:
-            KeyError: If any requested key is not present in the registry.
+        Raises
+        ------
+        KeyError
+            If any requested key is not present in the registry.
         """
         if isinstance(keys, str):
             keys = [keys]
         result = {}
         for key in keys:
-            if key not in self._registry:
+            if key not in self.rois:
                 raise KeyError(
                     f"ROI key '{key}' not found in registry. "
-                    f"Available keys: {list(self._registry.keys())}"
+                    f"Available keys: {list(self.rois.keys())}"
                 )
-            result[key] = self._registry[key]
+            result[key] = self.rois[key]
         return result
 
     def resolve_rois(self, keys: str | list[str]) -> dict[str, RoiConfig]:
-        """Return only plain :class:`RoiConfig` entries for the given keys.
+        """Return the requested ROI entries, keyed by their registry name.
 
-        Args:
-            keys: A single key string or a list of key strings.
+        Historically filtered out entries with a (since-removed) `label`
+        restriction field; now a plain alias for `resolve`, kept so
+        existing call sites don't need to change.
 
-        Returns:
-            Dict containing only the entries that are plain :class:`RoiConfig`
-            instances (i.e. not subclasses).
+        Parameters
+        ----------
+        keys : str | list[str]
+            A single key string or a list of key strings.
+
+        Returns
+        -------
+            Dict mapping each requested key to its loaded ROI config object.
         """
-        resolved = self.resolve(keys)
-        return {k: v for k, v in resolved.items() if type(v) is RoiConfig}
-
-    def resolve_roi_and_labels(
-        self, keys: str | list[str]
-    ) -> dict[str, RoiAndLabelConfig]:
-        """Return only :class:`RoiAndLabelConfig` entries for the given keys.
-
-        Args:
-            keys: A single key string or a list of key strings.
-
-        Returns:
-            Dict containing only the entries that are :class:`RoiAndLabelConfig`
-            instances.
-        """
-        resolved = self.resolve(keys)
-        return {k: v for k, v in resolved.items() if isinstance(v, RoiAndLabelConfig)}
+        return self.resolve(keys)

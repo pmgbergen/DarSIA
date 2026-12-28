@@ -4,32 +4,169 @@
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Callable, get_args
 from warnings import warn
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import skimage
+from natsort import natsorted
 
 import darsia
-from darsia.presets.analysis.porosity import patched_porosity_analysis
+from darsia.corrections.color.axisilluminationcorrection import segment_report
 from darsia.presets.workflows.config.corrections import (
+    ILLUMINATION_SECTIONS,
+    AxisIlluminationCorrectionConfig,
+    ColorStatisticsIlluminationCorrectionConfig,
     CorrectionsConfig,
     IlluminationCorrectionConfig,
     PatchwiseIlluminationCorrectionConfig,
-    RelativeColorCorrectionConfig,
 )
+from darsia.presets.workflows.config.facies import RegionName
 from darsia.presets.workflows.config.image_porosity import ImagePorosityConfig
 from darsia.presets.workflows.facies_props import FaciesProps
-from darsia.presets.workflows.setup.illustrations import save_scalar_map_illustration
+from darsia.presets.workflows.setup.illustrations import (
+    display_step,
+    save_discrete_map_illustration,
+    save_photo_illustration,
+    save_scalar_map_illustration,
+)
+from darsia.presets.workflows.utils.roi_masks import geometric_keep_mask
+from darsia.signals.color.statistics import (
+    AxisQuantiles,
+    ChannelQuantiles,
+    PatchwiseColorStatistics,
+)
+
+if TYPE_CHECKING:
+    from darsia.presets.workflows.config.roi_registry import RoiRegistry
 
 logger = logging.getLogger(__name__)
+
+QUANTILE_WEIGHTS: dict[str, Callable[[float], float] | None] = {
+    "equal": None,
+    "normal": darsia.normal_quantile_weight,
+}
+"""Weight per quantile level for each `quantile_weights` of the illumination config."""
+
+
+def _resolve_named_roi_voxels(
+    roi_key: str | None,
+    roi_registry: "RoiRegistry | None",
+    image: darsia.Image,
+    as_landmarks: bool = False,
+) -> np.ndarray | None:
+    """Resolve a named ROI registry key to voxel coordinates for use as a
+    shape/color correction's 'roi' config value, as an alternative to
+    auto-detecting a color checker via :func:`darsia.find_colorchecker`.
+
+    Parameters
+    ----------
+    roi_key : str, optional
+        Registry key to resolve, or None to skip (caller falls back to
+        auto-detection).
+    roi_registry : RoiRegistry, optional
+        Registry to resolve `roi_key` against.
+    image : darsia.Image
+        Image providing the coordinate system for the physical-to-voxel
+        conversion (the registry stores ROIs in physical coordinates).
+    as_landmarks : bool
+        If True, return the box as 4 ordered corner voxels, anti-clockwise
+        from the top-left (row-min, col-min) corner - the convention
+        :class:`darsia.ColorCorrection` expects for its reference (brown
+        swatch) corner. If False, return the box corners/polygon vertices
+        directly, which is sufficient for :class:`darsia.DriftCorrection`
+        (it collapses any input to a bounding box anyway).
+
+    Returns
+    -------
+    np.ndarray or None
+        Voxel coordinates (matrix-indexed), or None if no key/registry given.
+    """
+    if roi_key is None or roi_registry is None:
+        return None
+    roi_config = roi_registry.resolve_rois([roi_key])[roi_key]
+    # RoiConfig.roi itself raises for shapes with no plain geometric
+    # representation (label/facies/intersection/union) - re-raise with
+    # context specific to this call site (which of those two config
+    # fields was involved, and that those shapes have no well-defined
+    # bounding box at this point in setup, before any labels/facies image
+    # exists).
+    try:
+        geometry = roi_config.roi
+    except ValueError as exc:
+        raise ValueError(
+            f"ROI '{roi_key}' has shape={roi_config.shape!r}, but "
+            "corrections.color.roi/corrections.drift.roi only support "
+            "shape='box'/'polygon' (label/facies/intersection/union ROIs "
+            "have no well-defined bounding box at this point in setup)."
+        ) from exc
+    # 'box' gives 2 corners, 'polygon' gives >= 3 vertices - both reduce to a
+    # bounding box the same way below, so no shape-specific branching needed.
+    voxels = image.coordinatesystem.voxel(geometry)
+    if not as_landmarks:
+        return voxels
+    return darsia.bounding_box_inverse(darsia.bounding_box(voxels))
+
 
 # TODO keep log? or use results?
 
 
 class Rig:
     """Rig object for CO2 analysis."""
+
+    # ! ---- MEMBERS LOADED ON FIRST USE ----
+
+    def _defer(self, names: tuple[str, ...], loader: Callable[[], None]) -> None:
+        """Register a loader which sets the members `names` on their first access.
+
+        Large members which only some workflows need (e.g. the permeability for
+        Wasserstein distances) are then read when a workflow uses them, and not by
+        every workflow loading the rig. Afterwards they are ordinary attributes.
+
+        Parameters
+        ----------
+        names : tuple of str
+            Members set by the loader.
+        loader : callable
+            Function without arguments setting all members `names`.
+
+        """
+        deferred = self.__dict__.setdefault("_deferred", {})
+        for name in names:
+            deferred[name] = (names, loader)
+
+    def _defer_file(
+        self,
+        name: str,
+        path: Path,
+        read: Callable[[Path], darsia.Image] = darsia.imread,
+    ) -> None:
+        """Register the image file `path` as member `name`, read on first access.
+
+        A missing file raises here, as reading it right away would.
+
+        """
+        if not Path(path).exists():
+            raise FileNotFoundError(f"File {path} does not exist.")
+        self._defer((name,), lambda: setattr(self, name, read(path)))
+
+    def __getattr__(self, name: str):
+        # Called only for attributes which are not set: load deferred members.
+        deferred = self.__dict__.get("_deferred")
+        if deferred is None or name not in deferred:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute '{name}'"
+            )
+        names, loader = deferred[name]
+        with darsia.timed(f"load {name}"):
+            loader()
+        for loaded in names:
+            deferred.pop(loaded, None)
+        return self.__dict__[name]
 
     @property
     def corrections(self) -> list[darsia.BaseCorrection]:
@@ -44,7 +181,7 @@ class Rig:
             correction,
             (
                 darsia.TypeCorrection,
-                darsia.Resize,
+                darsia.ResizeCorrection,
                 darsia.DriftCorrection,
                 darsia.CurvatureCorrection,
             ),
@@ -58,6 +195,9 @@ class Rig:
                 darsia.ColorCorrection,
                 darsia.RelativeColorCorrection,
                 darsia.IlluminationCorrection,
+                darsia.PatchwiseIlluminationCorrection,
+                darsia.ColorStatisticsIlluminationCorrection,
+                darsia.AxisIlluminationCorrection,
             ),
         )
 
@@ -66,14 +206,24 @@ class Rig:
         baseline_path: Path,
         experiment: darsia.ProtocolledExperiment,
         corrections_config: CorrectionsConfig | None = None,
+        roi_registry: "RoiRegistry | None" = None,
         log: Path | None = None,
         show_plot: bool = False,
+        dimensions: tuple[float, float] | None = None,
     ):
         # Cache experiment for protocol-based datetime lookup
         self.experiment = experiment
 
+        # Physical size (height, width) of the rig (`[rig]`); a crop correction sets
+        # its own size after reading.
+        size = (
+            {}
+            if dimensions is None
+            else {"height": dimensions[0], "width": dimensions[1]}
+        )
+
         # Setup (based on baseline image without any corrections applied)
-        pre_baseline = darsia.imread(baseline_path)
+        pre_baseline = darsia.imread(baseline_path, **size)
 
         if show_plot:
             # Allows to visually check the baseline image before any corrections
@@ -85,26 +235,27 @@ class Rig:
         self.setup_shape_corrections(
             pre_baseline=pre_baseline,
             corrections_config=corrections_config,
+            roi_registry=roi_registry,
         )
 
         # Define shape-corrected baseline.
         self.shape_corrected_baseline = darsia.imread(
-            baseline_path, transformations=self.shape_corrections
+            baseline_path, transformations=self.shape_corrections, **size
         )
         self.baseline = self.shape_corrected_baseline.copy()
 
-        # Plot corrected baseline - show and/or log.
-        plt.figure("Corrected baseline")
-        plt.imshow(self.baseline.img)
-        plt.title("Corrected baseline")
-        if show_plot:
-            plt.show()
+        # Plot corrected baseline - show and/or log (from every n-th pixel).
+        step = display_step(self.baseline.img.shape)
+        reduced = self.baseline.img[::step, ::step]
         if log:
-            plt.savefig(
-                log / "corrected_baseline.png",
-                dpi=500,
+            save_photo_illustration(
+                reduced, log / "corrected_baseline.jpg", "Corrected baseline"
             )
-        plt.close()
+        if show_plot:
+            plt.figure("Corrected baseline")
+            plt.imshow(reduced)
+            plt.title("Corrected baseline")
+            plt.show()
 
         logger.info("Reading setup completed.")
 
@@ -124,8 +275,8 @@ class Rig:
         self.shape_corrections = []
         self.color_corrections = []
 
-        shape_paths = sorted(folder.glob("shape_correction_*.npz"))
-        color_paths = sorted(folder.glob("color_correction_*.npz"))
+        shape_paths = natsorted(folder.glob("shape_correction_*.npz"))
+        color_paths = natsorted(folder.glob("color_correction_*.npz"))
         if shape_paths or color_paths:
             for correction_path in shape_paths:
                 correction = darsia.read_correction(correction_path)
@@ -150,7 +301,8 @@ class Rig:
             logger.info("Corrections loaded from split format.")
             return
 
-        for correction_path in sorted(folder.glob("correction_*.npz")):
+        # TODO: Remove the legacy mixed format after release v1.2.
+        for correction_path in natsorted(folder.glob("correction_*.npz")):
             correction = darsia.read_correction(correction_path)
             if self._is_shape_correction(correction):
                 self.shape_corrections.append(correction)
@@ -168,6 +320,7 @@ class Rig:
         self,
         pre_baseline: darsia.Image,
         corrections_config: CorrectionsConfig | None = None,
+        roi_registry: "RoiRegistry | None" = None,
     ) -> None:
         """Setup shape corrections that do not depend on labels/porosity."""
         if corrections_config is None:
@@ -189,79 +342,125 @@ class Rig:
             # Update corrections workflow
             self.shape_corrections.append(self.type_converter)
 
-        if True:  # corrections_config.resize:
-            # Define resize correction that resizes to the shape of the baseline image.
-            # This is needed to ensure that later curvature corrections or concentration
-            # analysis work correctly.
-            self.resize_correction = darsia.Resize(
-                shape=baseline_for_setup.shape[: baseline_for_setup.space_dim]
+        # Track the combined resize factor for downstream corrections (e.g.
+        # curvature).
+        self.resize_factor = 1.0
+
+        if corrections_config.resize:
+            # Apply user-configured resize if present.
+            current_shape = baseline_for_setup.shape[: baseline_for_setup.space_dim]
+            target_shape, self.resize_factor = corrections_config.resize.resolve(
+                current_shape
             )
-            """Resize correction to baseline shape."""
 
-            # TODO: Allow for config options for resizing, e.g. scaling or target shape.
-            # This is in part covered by the curvature correction.
-            if corrections_config.resize:
-                raise NotImplementedError("Custom resize options not implemented yet.")
-                self.rescale_correction = darsia.Resize(
-                    fx=corrections_config.resize.scale,
-                    fy=corrections_config.resize.scale,
-                    shape=corrections_config.resize.target_shape,
-                )
+            self.rescale_correction = darsia.ResizeCorrection(shape=target_shape)
+            """User-configured resize correction."""
 
-            self.resize_correction_inter_nearest = darsia.Resize(
-                shape=baseline_for_setup.shape[: baseline_for_setup.space_dim],
-                interpolation="inter_nearest",
-            )
-            """Resize for int data."""
+            # Update baseline and corrections workflow
+            baseline_for_setup = self.rescale_correction(baseline_for_setup)
+            self.shape_corrections.append(self.rescale_correction)
 
-            # Update corrections workflow
-            self.shape_corrections.append(self.resize_correction)
+        # Resize for consistency (drift, curvature). Free no-op when shapes
+        # already match, via early return in Resize.resize_array.
+        self.resize_correction = darsia.ResizeCorrection(
+            shape=baseline_for_setup.shape[: baseline_for_setup.space_dim]
+        )
+        """Resize correction to baseline shape (before drift/curvature)."""
+
+        # Update baseline and corrections workflow
+        baseline_for_setup = self.resize_correction(baseline_for_setup)
+        self.shape_corrections.append(self.resize_correction)
+
+        self.resize_correction_inter_nearest = darsia.ResizeCorrection(
+            shape=baseline_for_setup.shape[: baseline_for_setup.space_dim],
+            interpolation="inter_nearest",
+        )
+        """Resize for int data (labels/facies) before drift/curvature."""
 
         if corrections_config.drift:
-            # Define translation correction object based on color checker
-            try:
-                _, cc_voxels = darsia.find_colorchecker(
-                    baseline_for_setup, corrections_config.drift.colorchecker
+            # Define translation correction object, based on the configured
+            # reference mode: a named ROI, or auto-detected color checker.
+            if corrections_config.drift.mode == "roi":
+                roi_voxels = _resolve_named_roi_voxels(
+                    corrections_config.drift.roi, roi_registry, baseline_for_setup
                 )
                 self.drift_correction = darsia.DriftCorrection(
-                    baseline_for_setup, config={"roi": cc_voxels}
+                    baseline_for_setup, config={"roi": roi_voxels}
                 )
-                """Drift correction based on color checker alignment."""
-            except Exception as e:
-                warn(
-                    f"Color checker not found. Drift correction not setup. Error: {e}",
-                    UserWarning,
-                )
-                self.drift_correction = darsia.DriftCorrection(baseline_for_setup)
+                """Drift correction based on a named ROI."""
+            else:
+                try:
+                    _, cc_voxels = darsia.find_colorchecker(
+                        baseline_for_setup, corrections_config.drift.colorchecker
+                    )
+                    self.drift_correction = darsia.DriftCorrection(
+                        baseline_for_setup, config={"roi": cc_voxels}
+                    )
+                    """Drift correction based on color checker alignment."""
+                except Exception as e:
+                    warn(
+                        f"Color checker not found. Drift correction not setup. "
+                        f"Error: {e}",
+                        UserWarning,
+                    )
+                    self.drift_correction = darsia.DriftCorrection(baseline_for_setup)
 
-            # Update corrections workflow
+            # Update baseline and corrections workflow
+            ...  # baseline image does not need drift correction.
             self.shape_corrections.append(self.drift_correction)
 
         if corrections_config.curvature:
-            # Define curvature correction as derived from analysis of laser grid images
+            # Define curvature correction as derived from analysis of laser grid
+            # images. Pass resize_factor to rescale pixel-calibrated config values
+            # (crop corners, bulge/stretch offsets) if images were resized.
             self.curvature_correction = darsia.CurvatureCorrection(
-                config=corrections_config.curvature.config
+                config=corrections_config.curvature.to_dict(),
+                resize_factor=self.resize_factor,
             )
             """Curvature correction based on laser grid analysis."""
-            baseline_for_setup = self.curvature_correction(baseline_for_setup)
 
-            # Update corrections workflow
+            # Update baseline and corrections workflow
+            baseline_for_setup = self.curvature_correction(baseline_for_setup)
             self.shape_corrections.append(self.curvature_correction)
+
+        # Harmonize back to canonical baseline shape. Free no-op when shapes
+        # already match, via early return in Resize.resize_array.
+        self.resize_correction_final = darsia.ResizeCorrection(
+            shape=baseline_for_setup.shape[: baseline_for_setup.space_dim]
+        )
+        """Final resize correction harmonizing output to baseline shape."""
+
+        # Update baseline and corrections workflow
+        baseline_for_setup = self.resize_correction_final(baseline_for_setup)
+        self.shape_corrections.append(self.resize_correction_final)
+
+        self.resize_correction_inter_nearest_final = darsia.ResizeCorrection(
+            shape=baseline_for_setup.shape[: baseline_for_setup.space_dim],
+            interpolation="inter_nearest",
+        )
+        """Final nearest-interpolation harmonizer for label/facies data."""
 
         logger.info("Shape corrections setup complete.")
 
     def setup_color_corrections(
         self,
         corrections_config: CorrectionsConfig | None = None,
+        roi_registry: "RoiRegistry | None" = None,
         log: Path | None = None,
         show_plot: bool = False,
+        image_porosity_config: ImagePorosityConfig | None = None,
     ) -> None:
-        """Setup label-dependent color corrections after labels/porosity are available.
+        """Setup label-dependent color corrections after labels are available.
 
         Execution order is fixed:
         1) illumination, 2) relative color, 3) color correction.
         Relative color can either be loaded from a precomputed correction file or
         calibrated from configured images (interactive mode only).
+
+        With `[corrections.illumination] mask = "boolean_porosity"`, the illumination
+        correction is fitted on the boolean image porosity of the current baseline
+        (`[image_porosity]` method > `tol`), computed here and not kept; the stored image
+        porosity is a setup step of its own, after the rig.
         """
         if corrections_config is None:
             corrections_config = CorrectionsConfig()
@@ -271,89 +470,136 @@ class Rig:
             )
 
         self.color_corrections = []
-        """Color corrections initialized after labels and porosity are available."""
+        """Color corrections initialized after labels are available."""
 
-        # 1) Illumination correction.
+        # 1) Illumination correction, at most one method.
+        illumination = [
+            name for name in ILLUMINATION_SECTIONS if getattr(corrections_config, name)
+        ]
+        if len(illumination) > 1:
+            raise ValueError(
+                "Only one illumination correction can be active, got "
+                + ", ".join(f"[corrections.{name}]" for name in illumination)
+                + "."
+            )
         if corrections_config.illumination:
             self.illumination_correction = self.setup_illumination_correction(
                 corrections_config.illumination,
                 log=log,
                 show_plot=show_plot,
+                image_porosity_config=image_porosity_config,
             )
             self.color_corrections.append(self.illumination_correction)
 
         # 1b) patchwise illumination correction.
         if corrections_config.patchwise_illumination:
-            assert (
-                not corrections_config.illumination
-            ), "Can only use a single illumination correction method at a time."
             self.illumination_correction = self.setup_patchwise_illumination_correction(
                 corrections_config.patchwise_illumination,
                 show_plot=show_plot,
             )
             self.color_corrections.append(self.illumination_correction)
 
+        # 1c) illumination correction from colour statistics.
+        if corrections_config.color_statistics_illumination:
+            self.illumination_correction = (
+                self.setup_color_statistics_illumination_correction(
+                    corrections_config.color_statistics_illumination,
+                    roi_registry=roi_registry,
+                    log=log,
+                    show_plot=show_plot,
+                )
+            )
+            self.color_corrections.append(self.illumination_correction)
+
+        # 1d) Axis-based illumination correction: fitted on the baseline after the
+        # illumination correction of 1-1c (if any), applied after it.
+        if corrections_config.axis_illumination:
+            baseline = self.shape_corrected_baseline
+            for correction in self.color_corrections:
+                baseline = correction(baseline)
+            self.axis_illumination_correction = self.setup_axis_illumination_correction(
+                corrections_config.axis_illumination,
+                baseline,
+                roi_registry=roi_registry,
+                log=log,
+                show_plot=show_plot,
+            )
+            del baseline
+            self.color_corrections.append(self.axis_illumination_correction)
+
         # 2) Relative color correction (reserved in ordering; setup currently guarded).
         if corrections_config.relative_color:
             relative_config = corrections_config.relative_color
-            if isinstance(relative_config, bool):
-                warn(
-                    "relative_color=True requires a [corrections.relative_color] "
-                    "configuration table with either 'path' or 'images'.",
-                    UserWarning,
+            if relative_config.path is not None:
+                self.relative_color_correction = darsia.RelativeColorCorrection(
+                    self.shape_corrected_baseline
                 )
-            else:
-                assert isinstance(relative_config, RelativeColorCorrectionConfig)
-                if relative_config.path is not None:
-                    self.relative_color_correction = darsia.RelativeColorCorrection(
-                        self.shape_corrected_baseline
+                self.relative_color_correction.load(relative_config.path)
+                self.color_corrections.append(self.relative_color_correction)
+            elif relative_config.images:
+                if not relative_config.interactive:
+                    raise ValueError(
+                        "Interactive calibration is required when using "
+                        "corrections.relative_color.images. Set "
+                        "corrections.relative_color.interactive=true or provide "
+                        "corrections.relative_color.path."
                     )
-                    self.relative_color_correction.load(relative_config.path)
-                    self.color_corrections.append(self.relative_color_correction)
-                elif relative_config.images:
-                    if not relative_config.interactive:
-                        raise ValueError(
-                            "Interactive calibration is required when using "
-                            "corrections.relative_color.images. Set "
-                            "corrections.relative_color.interactive=true or provide "
-                            "corrections.relative_color.path."
-                        )
-                    relative_color_images = []
-                    for path in relative_config.images:
-                        img = darsia.imread(path)
-                        for correction in self.shape_corrections:
-                            img = correction(img)
-                        relative_color_images.append(img)
-                    self.relative_color_correction = darsia.RelativeColorCorrection(
-                        self.shape_corrected_baseline,
-                        relative_color_images,
-                        relative_config.options,
-                    )
-                    self.color_corrections.append(self.relative_color_correction)
+                relative_color_images = []
+                for path in relative_config.images:
+                    img = darsia.imread(path)
+                    for correction in self.shape_corrections:
+                        img = correction(img)
+                    relative_color_images.append(img)
+                self.relative_color_correction = darsia.RelativeColorCorrection(
+                    self.shape_corrected_baseline,
+                    relative_color_images,
+                    relative_config.to_options_dict(),
+                )
+                self.color_corrections.append(self.relative_color_correction)
 
         # 3) Color correction.
         if corrections_config.color:
-            # Define color correction based on color checker on shape-corrected baseline.
-            try:
-                _, cc_voxels = darsia.find_colorchecker(
-                    self.shape_corrected_baseline, corrections_config.color.colorchecker
+            # Define color correction, based on the configured reference
+            # mode: a named ROI (as 4 ordered landmark corners), or
+            # auto-detected color checker.
+            if corrections_config.color.mode == "roi":
+                roi_voxels = _resolve_named_roi_voxels(
+                    corrections_config.color.roi,
+                    roi_registry,
+                    self.shape_corrected_baseline,
+                    as_landmarks=True,
                 )
                 self.color_correction = darsia.ColorCorrection(
                     self.shape_corrected_baseline,
                     config={
-                        "roi": cc_voxels,
+                        "roi": roi_voxels,
                         "clip": False,
                     },
                 )
-            except Exception as e:
-                warn(
-                    f"Color checker not found. Color correction not setup. Error: {e}",
-                    UserWarning,
-                )
-                self.color_correction = darsia.ColorCorrection(
-                    self.shape_corrected_baseline
-                )
-            """Color correction based on color checker alignment."""
+                """Color correction based on a named ROI."""
+            else:
+                try:
+                    _, cc_voxels = darsia.find_colorchecker(
+                        self.shape_corrected_baseline,
+                        corrections_config.color.colorchecker,
+                    )
+                    self.color_correction = darsia.ColorCorrection(
+                        self.shape_corrected_baseline,
+                        config={
+                            "roi": cc_voxels,
+                            "clip": False,
+                        },
+                    )
+                    """Color correction based on color checker alignment."""
+                except Exception as e:
+                    warn(
+                        f"Color checker not found. Color correction not setup. "
+                        f"Error: {e}",
+                        UserWarning,
+                    )
+                    self.color_correction = darsia.ColorCorrection(
+                        self.shape_corrected_baseline
+                    )
             self.color_corrections.append(self.color_correction)
 
         # Apply the configured color correction pipeline to the shape-corrected baseline.
@@ -373,27 +619,29 @@ class Rig:
     ) -> None:
         """Setup depth map for the rig object.
 
-        Args:
-            path (Path | None): Path to the precomputed depth map file.
-                If provided, it will be loaded and used as the depth map.
-            log (Path | None): Path to the log folder where geometry images will be saved.
-
+        Parameters
+        ----------
+        path : Path | None
+            Path to the precomputed depth map file.
+            If provided, it will be loaded and used as the depth map.
+        log : Path | None
+            Path to the log folder where geometry images will be saved.
         """
-        # Load depth map from file and reshape to baseline shape
+        # Load depth map from file, on the grid of the baseline
         assert path.exists(), f"Path to depth map {path} does not exist."
-        pre_depth = darsia.imread(path)
-        self.depth: darsia.Image = darsia.resize(pre_depth, ref_image=self.baseline)
+        self.depth: darsia.Image = self.read_field(path)
         """Depth map for the rig object."""
 
         # Log results
         if log:
-            # Plot depth map
-            plt.figure()
-            plt.imshow(self.depth.img)
-            plt.colorbar()
-            plt.title("Depth map")
-            plt.savefig(log / "depth_map.png", dpi=500)
-            plt.close()
+            # Plot depth map (from every n-th pixel)
+            step = display_step(self.depth.img.shape)
+            save_scalar_map_illustration(
+                self.depth.img[::step, ::step],
+                Path(log) / "depth_map.jpg",
+                title="Depth map",
+                colorbar_label="Depth",
+            )
 
         logging.info("Depth map setup completed.")
 
@@ -415,67 +663,31 @@ class Rig:
 
         This method loads labels from a specified path and applies corrections if needed.
 
-        Args:
-            path (Path): Path to the labels file. If the file exists, it will be loaded.
-            apply_correction (bool): If True, applies corrections to the labels based on
-                the baseline image.
-            log (Path | None): Path to the log folder where label images will be saved.
-
+        Parameters
+        ----------
+        path : Path
+            Path to the labels file. If the file exists, it will be loaded.
+        apply_corrections : bool
+            If True, applies corrections to the labels based on
+            the baseline image.
+        log : Path | None
+            Path to the log folder where label images will be saved.
         """
         assert path.exists(), f"Labels file {path} does not exist."
-        if apply_corrections:
-            # Assume that the labels are based on non-corrected baseline image.
-            # Thus, need to apply the relevant corrections from the read routine.
-            plain_labels = darsia.imread(path)
-            labels = plain_labels
-            if hasattr(self, "resize_correction_inter_nearest"):
-                labels = self.resize_correction_inter_nearest(labels)
-            if hasattr(self, "curvature_correction"):
-                labels = self.curvature_correction(labels)
-            self.labels = labels
-
-        else:
-            # Assume the labels are aligned with the corrected baseline.
-            pre_labels = darsia.imread(path)
-            self.labels = darsia.resize(
-                pre_labels,
-                ref_image=self.baseline,
-                interpolation="inter_nearest",
-            )
+        # Drawn on the uncorrected baseline photo, or aligned with the corrected one
+        self.labels = self.read_field(path, on_photo=apply_corrections)
 
         if log:
-            # Plot labels
-            plt.figure()
-            plt.imshow(self.labels.img)
-            plt.colorbar()
-            plt.title("Labels")
-            plt.savefig(Path(log) / "labels.png", dpi=500)
-            plt.close()
+            # Plot labels (from every n-th pixel)
+            step = display_step(self.labels.img.shape)
+            save_discrete_map_illustration(
+                self.labels.img[::step, ::step],
+                Path(log) / "labels.jpg",
+                title="Labels",
+                colorbar_label="Label id",
+            )
 
         logger.info("Labels setup completed.")
-
-    def setup_inner_labels(self, log: Path | None = None) -> None:
-        """Define boolean mask which excludes the label boundaries."""
-        # Identify the boundary pixels.
-        boundary_mask = skimage.segmentation.find_boundaries(
-            self.labels.img, mode="outer", connectivity=1
-        )
-
-        # Extend the boundary pixels by a certain number of pixels (e.g., 2)
-        # to create a buffer zone.
-        # TODO: Allow for configuration of the buffer size and structuring element.
-        buffer_zone = skimage.morphology.binary_dilation(
-            boundary_mask, footprint=skimage.morphology.disk(2)
-        )
-
-        # Create a boolean mask where the inner labels (excluding the boundary)
-        # are True and the rest is False.
-        inner_labels = ~buffer_zone
-
-        self.inner_labels = darsia.Image(
-            inner_labels.astype(bool), **self.labels.metadata()
-        )
-        """Boolean mask for inner labels, excluding boundaries."""
 
     def setup_facies(
         self,
@@ -488,48 +700,35 @@ class Rig:
 
         This method loads facies from a specified path and applies corrections if needed.
 
-        Args:
-            path (Path): Path to the facies file. If the file exists, it will be loaded.
-            apply_correction (bool): If True, applies corrections to the facies based on
-                the baseline image.
-            log (Path | None): Path to the log folder where facies images will be saved.
-
+        Parameters
+        ----------
+        path : Path
+            Path to the facies file. If the file exists, it will be loaded.
+        apply_corrections : bool
+            If True, applies corrections to the facies based on
+            the baseline image.
+        log : Path | None
+            Path to the log folder where facies images will be saved.
         """
         assert path.exists(), f"Facies file {path} does not exist."
-        if apply_corrections:
-            # Assume that the facies are based on non-corrected baseline image.
-            # Thus, need to apply the relevant corrections from the read routine.
-            plain_facies = darsia.imread(path)
-            facies = plain_facies
-            if hasattr(self, "resize_correction_inter_nearest"):
-                facies = self.resize_correction_inter_nearest(facies)
-            if hasattr(self, "curvature_correction"):
-                facies = self.curvature_correction(facies)
-            self.facies = facies
+        # Drawn on the uncorrected baseline photo, or aligned with the corrected one
+        self.facies = self.read_field(path, on_photo=apply_corrections)
 
-        else:
-            # Assume the facies are aligned with the corrected baseline.
-            pre_facies = darsia.imread(path)
-            self.facies = darsia.resize(
-                pre_facies,
-                ref_image=self.baseline,
-                interpolation="inter_nearest",
-            )
-
+        step = display_step(self.facies.img.shape)
         if log:
-            # Plot facies
-            plt.figure()
-            plt.imshow(self.facies.img)
-            plt.colorbar()
-            plt.title("Facies")
-            plt.savefig(log / "facies.png", dpi=500)
-            plt.close()
+            # Plot facies (from every n-th pixel)
+            save_discrete_map_illustration(
+                self.facies.img[::step, ::step],
+                Path(log) / "facies.jpg",
+                title="Facies",
+                colorbar_label="Facies id",
+            )
 
         if show_plot:
             # Display facies on top of baseline for visual inspection.
             plt.figure()
-            plt.imshow(self.baseline.img)
-            plt.imshow(self.facies.img, alpha=0.5)
+            plt.imshow(self.baseline.img[::step, ::step])
+            plt.imshow(self.facies.img[::step, ::step], alpha=0.5)
             plt.title("Facies overlay on baseline")
             plt.show()
 
@@ -543,12 +742,14 @@ class Rig:
     ) -> None:
         """Define facies properties like porosity.
 
-        Args:
-            props_path (Path | None): Path to the facies properties CSV file.
-                If provided, it will load the facies properties from this path.
-            porosity (Path | None): Path to the porosity image file. If provided,
-                it will load the porosity image from this path.
-
+        Parameters
+        ----------
+        props_path : Path | None
+            Path to the facies properties CSV file.
+            If provided, it will load the facies properties from this path.
+        porosity : Path | None
+            Path to the porosity image file. If provided,
+            it will load the porosity image from this path.
         """
         if props_path:
             facies_props = FaciesProps.load(facies=self.facies, path=props_path)
@@ -559,8 +760,33 @@ class Rig:
         else:
             if not (porosity and permeability):
                 raise FileNotFoundError("No facies properties provided.")
-            self.porosity = darsia.imread(porosity)
-            self.permeability = darsia.imread(permeability)
+            self.porosity = self.read_field(porosity)
+            self.permeability = self.read_field(permeability)
+
+    def regions(self, name: RegionName) -> darsia.Image:
+        """Regions to group pixels by, on the grid of the labels.
+
+        Parameters
+        ----------
+        name : RegionName
+            "labels" (segments), "facies" (groups of labels; the labels without a
+            facies file) or "global" (one region 0, the whole image).
+
+        Returns
+        -------
+        darsia.Image
+            The labels or facies (not copies; not to be modified), or a new zero image.
+
+        """
+        if name == "labels":
+            return self.labels
+        if name == "facies":
+            return self.facies
+        if name == "global":
+            return darsia.zeros_like(self.labels, dtype=np.uint8)
+        raise ValueError(
+            f"Unknown regions {name!r}, use one of {get_args(RegionName)}."
+        )
 
     # ! ---- ILLUMINATION CORRECTION ----
     def setup_illumination_correction(
@@ -568,50 +794,84 @@ class Rig:
         config: IlluminationCorrectionConfig | None,
         log: Path | None = None,
         show_plot: bool = False,
+        image_porosity_config: ImagePorosityConfig | None = None,
     ) -> darsia.IlluminationCorrection:
         """Setup and return illumination correction.
 
-        Args:
-            config (IlluminationCorrectionConfig | None): Configuration for the illumination
-                correction. If provided, it will set up the illumination correction based
-                on this configuration.
-            log (Path | None): Path to the log folder where diagnostic plots will be saved.
-            show_plot (bool): Whether to show diagnostic plots during setup (default: False).
+        Parameters
+        ----------
+        config : IlluminationCorrectionConfig | None
+            Configuration for the illumination
+            correction. If provided, it will set up the illumination correction based
+            on this configuration.
+        log : Path | None
+            Path to the log folder where diagnostic plots will be saved.
+        show_plot : bool
+            Whether to show diagnostic plots during setup (default: False).
+        image_porosity_config : ImagePorosityConfig | None
+            `[image_porosity]`: with `config.mask = "boolean_porosity"`, the correction is
+            fitted on the boolean image porosity of the current baseline (method >
+            `tol`, before cutoff and boundary band), computed here and not kept. None
+            means the defaults.
 
-        Notes:
+        Notes
+        -----
             Illumination calibration in Rig intentionally uses the shape-corrected
             baseline as setup input.
-
         """
         illumination_correction = darsia.IlluminationCorrection()
 
-        # Fetch samples for illumination correction based on labels and baseline.
+        # Fetch samples for illumination correction per region ID (`config.labels`).
         if config is not None:
             sample_groups = []
             if not config.labels:
-                # If no labels specified, use random samples from the whole image.
+                # If no IDs specified, use random samples from the whole image.
                 samples = illumination_correction.select_random_samples(
                     mask=darsia.ones_like(self.shape_corrected_baseline, dtype=bool),
                     config=config,
                 )
                 sample_groups.append(samples)
             else:
+                regions = self.regions(config.regions)
                 for label in config.labels:
-                    assert (
-                        label in self.labels.img
-                    ), f"Label {label} not found in labels image."
-                    mask = self.labels.img == label
+                    assert label in regions.img, (
+                        f"Region {label} not found in the {config.regions} "
+                        "([corrections.illumination] regions)."
+                    )
+                    mask = regions.img == label
                     samples = illumination_correction.select_random_samples(
                         mask=mask, config=config
                     )
                     sample_groups.append(samples)
+                del regions
+
+            # Fit on the boolean image porosity of the current baseline, if asked for
+            if config.mask == "boolean_porosity":
+                from darsia.presets.workflows.processing.image_porosity import (
+                    boolean_image_porosity,
+                    detect_image_porosity,
+                )
+
+                porosity_config = image_porosity_config or ImagePorosityConfig()
+                mask = boolean_image_porosity(
+                    detect_image_porosity(
+                        self.baseline,
+                        self.regions(porosity_config.regions),
+                        porosity_config,
+                    ),
+                    porosity_config,
+                )
+            else:
+                mask = darsia.ones_like(
+                    self.shape_corrected_baseline, mode="voxels", dtype=bool
+                )
 
             # Determine illumination correction based on inputs
             illumination_correction.setup(
                 # Use shape-corrected baseline as explicit setup input.
                 base=self.shape_corrected_baseline,
                 sample_groups=sample_groups,
-                mask=self.boolean_porosity,
+                mask=mask,
                 outliers=config.outliers,
                 filter=lambda x: skimage.filters.gaussian(x, sigma=config.sigma),
                 colorspace=config.colorspace,
@@ -628,166 +888,263 @@ class Rig:
         config: PatchwiseIlluminationCorrectionConfig | None,
         show_plot: bool = False,
     ) -> darsia.PatchwiseIlluminationCorrection:
-        """Setup and return illumination correction.
+        """Setup and return patchwise illumination correction.
 
-        Args:
-            config (PatchwiseIlluminationCorrectionConfig | None): Configuration for
-                the illumination correction. If provided, it will set up the illumination
-                correction based on this configuration.
+        Parameters
+        ----------
+        config : PatchwiseIlluminationCorrectionConfig | None
+            Configuration for
+            the patchwise illumination correction. If provided, it will set up the
+            correction based on this configuration.
 
-        Notes:
-            Illumination calibration in Rig intentionally uses the shape-corrected
-            baseline as setup input.
-
+        Notes
+        -----
+            Patchwise illumination calibration uses the labels image to enable
+            per-label reference color computation within each patch, ensuring
+            heterogeneous regions contribute equally by material.
         """
-        # Preload image
-        image = self.read_image(config.image_path)
-        baseline_images = [self.read_image(path) for path in config.baseline_paths]
+        baseline_images = [self.read(path) for path in config.baseline_paths]
 
         illumination_correction = darsia.PatchwiseIlluminationCorrection(
-            image=image,
             baseline_images=baseline_images,
+            labels=self.labels,
             nw=config.nw,
-            limit=config.limit,
             eps=config.eps,
             show_images=show_plot,
         )
         return illumination_correction
 
-    # ! ---- POROSITY ----
-
-    def setup_image_porosity(
+    def setup_color_statistics_illumination_correction(
         self,
-        path: Path | None = None,
+        config: ColorStatisticsIlluminationCorrectionConfig,
+        roi_registry: "RoiRegistry | None" = None,
         log: Path | None = None,
-        config: ImagePorosityConfig | None = None,
         show_plot: bool = False,
-    ) -> None:
-        """Setup image porosity based on the baseline image.
+    ) -> darsia.ColorStatisticsIlluminationCorrection:
+        """Setup and return the illumination correction from colour statistics.
 
-        Behaviour is controlled by *config*:
+        Per channel, the quantiles `config.quantiles` (default: the median) of the
+        colour of every region (`config.regions`) are fitted per patch of the
+        shape-corrected baseline, inside `config.rois` and outside `config.no_rois`,
+        weighted as `config.quantile_weights`; see
+        `darsia.ColorStatisticsIlluminationCorrection` and `darsia.QuantileColors`.
 
-        * ``mode="full"`` (default): constant porosity of ``1`` over the full domain.
-        * ``mode="from_image"``: porosity derived from the baseline image via
-          :func:`~darsia.patched_porosity_analysis` using the parameters stored in
-          *config* (``patches``, ``num_clusters``, ``sample_width``,
-          ``tol_color_distance``, ``tol_color_gradient``).
+        Parameters
+        ----------
+        config : ColorStatisticsIlluminationCorrectionConfig
+            `[corrections.color_statistics_illumination]`.
+        roi_registry : RoiRegistry, optional
+            Registry of the keys in `config.rois` and `config.no_rois`.
+        log : Path, optional
+            Folder for the illustrations and diagnostics: `illumination_gain.jpg`,
+            `illumination_corrected_baseline.jpg` (with the outline of the fitted area,
+            if restricted), `illumination_light.jpg` (light and residual per patch) and
+            `illumination_regions.csv` (per region and level: fitted colour, spread
+            before and after the correction per channel).
+        show_plot : bool
+            Whether to show the gain and the light and residual per patch.
 
-        When *path* is provided the image is always loaded from disk regardless of
-        *config*, which is useful for restoring a previously saved rig.
-
-        Args:
-            path (Path | None): Path to a previously saved porosity ``.npz`` file.
-                When given, the file is loaded and *config* is not used.
-            log (Path | None): Folder for diagnostic output.  When given, a JPG
-                illustration is stored to ``log/image_porosity/image_porosity.jpg``.
-            config (ImagePorosityConfig | None): Porosity configuration.  Defaults to
-                ``ImagePorosityConfig()`` (i.e. ``mode="full"``) when not provided.
-            show_plot (bool): When ``True`` the image porosity is displayed interactively.
-                Pass ``True`` when calling from a GUI or user-interface workflow.
+        Returns
+        -------
+        darsia.ColorStatisticsIlluminationCorrection
+            The correction, set up.
 
         """
-        if config is None:
-            config = ImagePorosityConfig()
-        self._image_porosity_config = config
+        levels = tuple(config.quantiles)
+        statistics = PatchwiseColorStatistics(
+            ChannelQuantiles(levels),
+            patches=config.patches,
+            min_cover=config.min_cover,
+            smoothing=config.smoothing,
+        )
+        regions = self.regions(config.regions)
+        missing = [k for k in config.labels if k not in regions.img]
+        if missing:
+            raise ValueError(
+                f"[corrections.color_statistics_illumination] labels {missing} are not "
+                f"in the {config.regions} (regions)."
+            )
+        mask = geometric_keep_mask(
+            self.shape_corrected_baseline,
+            config.rois,
+            config.no_rois,
+            roi_registry,
+            "[corrections.color_statistics_illumination]",
+        )
+        correction = darsia.ColorStatisticsIlluminationCorrection().setup(
+            self.shape_corrected_baseline,
+            regions,
+            statistics,
+            ids=config.labels,
+            references=(
+                darsia.QuantileColors(
+                    levels, weight=QUANTILE_WEIGHTS[config.quantile_weights]
+                ),
+            ),
+            min_median=config.min_median,
+            map_resolution=config.map_resolution,
+            mask=mask,
+        )
+        del regions
 
-        if path is not None:
-            self.image_porosity = darsia.imread(path)
-        elif config.mode == "from_image":
-            self.image_porosity = patched_porosity_analysis(
-                baseline=self.baseline,
+        # Illustrations from every n-th pixel.
+        shape = self.shape_corrected_baseline.img.shape
+        step = display_step(shape)
+        gain = correction.gain(
+            np.arange(0, shape[0], step), np.arange(0, shape[1], step)
+        )
+        if log:
+            save_scalar_map_illustration(
+                gain.mean(axis=-1),
+                log / "illumination_gain.jpg",
+                "Illumination gain (mean of R, G, B)",
+                "gain",
+            )
+            # The correction as applied to every image (full size, a copy).
+            corrected = correction(self.shape_corrected_baseline)
+            save_photo_illustration(
+                corrected.img,
+                log / "illumination_corrected_baseline.jpg",
+                "Illumination-corrected baseline"
+                + ("" if mask is None else " (white line: edge of the fitted area)"),
+                step=step,
+                outline=None if mask is None else mask.img,
+            )
+            del corrected
+            correction.region_table().to_csv(
+                log / "illumination_regions.csv", index=False, float_format="%.5g"
+            )
+        del mask
+        if log or show_plot:
+            fit_figure = correction.fit_figure()
+            if log:
+                fit_figure.savefig(log / "illumination_light.jpg", dpi=200)
+            if not show_plot:
+                plt.close(fit_figure)
+        if show_plot:
+            plt.figure("Illumination gain")
+            plt.imshow(gain.mean(axis=-1))
+            plt.colorbar()
+            plt.title("Illumination gain (mean of R, G, B)")
+            plt.show()
+        return correction
+
+    def setup_axis_illumination_correction(
+        self,
+        config: AxisIlluminationCorrectionConfig,
+        baseline: darsia.Image,
+        roi_registry: "RoiRegistry | None" = None,
+        log: Path | None = None,
+        show_plot: bool = False,
+    ) -> darsia.AxisIlluminationCorrection:
+        """Setup and return the axis-based illumination correction.
+
+        Per patch of `baseline`, the colours of every region (`config.regions`) are
+        reduced to points along their main axis (`config.levels`), inside `config.rois`
+        and outside `config.no_rois`; see `darsia.AxisIlluminationCorrection`.
+
+        Parameters
+        ----------
+        config : AxisIlluminationCorrectionConfig
+            `[corrections.axis_illumination]`.
+        baseline : darsia.Image
+            Shape-corrected baseline after the illumination correction (if any).
+        roi_registry : RoiRegistry, optional
+            Registry of the keys in `config.rois` and `config.no_rois`.
+        log : Path, optional
+            Folder for the illustrations and diagnostics: `axis_illumination_map.jpg`
+            (size of the log map), `axis_illumination_corrected_baseline.jpg` and
+            `axis_illumination_segments.csv` (per region: tilt and misfit of the
+            segments over the patches, before and after the correction).
+        show_plot : bool
+            Whether to show the size of the log map.
+
+        Returns
+        -------
+        darsia.AxisIlluminationCorrection
+            The correction, set up.
+
+        """
+        context = "[corrections.axis_illumination]"
+
+        def statistics() -> PatchwiseColorStatistics:
+            return PatchwiseColorStatistics(
+                AxisQuantiles(tuple(config.levels)),
                 patches=config.patches,
-                labels=self.labels,
-                num_clusters=config.num_clusters,
-                sample_width=config.sample_width,
-                tol_color_distance=config.tol_color_distance,
-                tol_color_gradient=config.tol_color_gradient,
+                min_cover=config.min_cover,
             )
-        else:
-            # mode == "full"
-            self.image_porosity = darsia.ones_like(
-                self.baseline, mode="voxels", dtype=np.float32
-            )
-        """Image porosity for the rig object."""
 
+        regions = self.regions(config.regions)
+        missing = [k for k in config.labels if k not in regions.img]
+        if missing:
+            raise ValueError(
+                f"{context} labels {missing} are not in the {config.regions} (regions)."
+            )
+        mask = geometric_keep_mask(
+            baseline, config.rois, config.no_rois, roi_registry, context
+        )
+        references = (darsia.AxisQuantileColors(),)
+        fitted = statistics()
+        correction = darsia.AxisIlluminationCorrection().setup(
+            baseline,
+            regions,
+            fitted,
+            ids=config.labels,
+            references=references,
+            damping=config.damping,
+            map_resolution=config.map_resolution,
+            mask=mask,
+        )
+
+        # Illustrations from every n-th pixel.
+        shape = baseline.img.shape
+        step = display_step(shape)
+        rows, cols = np.arange(0, shape[0], step), np.arange(0, shape[1], step)
+        size = np.linalg.norm(
+            np.stack([field(rows, cols) for field in correction.fields[:9]]), axis=0
+        )
         if log:
-            out_dir = Path(log) / "image_porosity"
-            out_dir.mkdir(parents=True, exist_ok=True)
             save_scalar_map_illustration(
-                self.image_porosity.img,
-                out_dir / "image_porosity.jpg",
-                title="Image porosity",
-                colorbar_label="Porosity",
+                size,
+                log / "axis_illumination_map.jpg",
+                "Axis illumination: size of the log map |Lambda|",
+                "|Lambda|",
             )
-
+            # The correction as applied to every image (full size, a copy).
+            corrected = correction(baseline)
+            save_photo_illustration(
+                corrected.img,
+                log / "axis_illumination_corrected_baseline.jpg",
+                "Axis-illumination-corrected baseline"
+                + ("" if mask is None else " (white line: edge of the fitted area)"),
+                step=step,
+                outline=None if mask is None else mask.img,
+            )
+            after = statistics()
+            after.fit(corrected, regions, mask=mask)
+            del corrected
+            pd.concat(
+                [
+                    segment_report(fitted, references, config.labels).assign(
+                        baseline="before"
+                    ),
+                    segment_report(after, references, config.labels).assign(
+                        baseline="after"
+                    ),
+                ]
+            ).to_csv(
+                log / "axis_illumination_segments.csv", index=False, float_format="%.5g"
+            )
+        del regions, mask
         if show_plot:
-            self.image_porosity.show(title="Image porosity")
+            plt.figure("Axis illumination map")
+            plt.imshow(size)
+            plt.colorbar()
+            plt.title("Axis illumination: size of the log map |Lambda|")
+            plt.show()
+        return correction
 
-        logger.info("Porosity setup completed.")
-
-    def setup_boolean_image_porosity(
-        self,
-        threshold: float | None = None,
-        log: Path | None = None,
-        config: ImagePorosityConfig | None = None,
-        show_plot: bool = False,
-    ) -> None:
-        """Setup boolean porosity based on the defined threshold.
-
-        In ``mode="full"`` the boolean mask is always all-``True`` (full image domain),
-        regardless of *threshold* / *tol*.  In ``mode="from_image"`` the mask is
-        derived by thresholding ``self.image_porosity`` with the effective tolerance.
-
-        The effective tolerance is resolved in order of precedence:
-
-        1. *threshold* argument (when explicitly passed).
-        2. ``config.tol`` (when *config* is given).
-        3. ``self._image_porosity_config.tol`` (stored by :meth:`setup_image_porosity`).
-        4. ``0.9`` (hard-coded default).
-
-        Args:
-            threshold (float | None): Override tolerance value.  Deprecated in favour of
-                ``config.tol``; kept for backward compatibility.
-            log (Path | None): Folder for diagnostic output.  When given, a JPG
-                illustration is stored to
-                ``log/image_porosity/boolean_porosity.jpg``.
-            config (ImagePorosityConfig | None): Porosity configuration.  Falls back to
-                the config stored by the last call to :meth:`setup_image_porosity`, and
-                finally to ``ImagePorosityConfig()`` (``mode="full"``).
-            show_plot (bool): When ``True`` the boolean porosity is displayed
-                interactively.  Pass ``True`` when calling from a GUI or
-                user-interface workflow.
-
-        """
-        if config is None:
-            config = getattr(self, "_image_porosity_config", ImagePorosityConfig())
-
-        # Resolve effective threshold: explicit argument wins over config.
-        tol = threshold if threshold is not None else config.tol
-
-        if config.mode == "full":
-            # Always full boolean mask regardless of tol.
-            self.boolean_porosity = darsia.ones_like(
-                self.baseline, mode="voxels", dtype=bool
-            )
-        else:
-            # from_image: threshold the continuous porosity map.
-            self.boolean_porosity = self.image_porosity > tol
-
-        if log:
-            out_dir = Path(log) / "image_porosity"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            save_scalar_map_illustration(
-                self.boolean_porosity.img.astype(float),
-                out_dir / "boolean_porosity.jpg",
-                title="Boolean porosity",
-                colorbar_label="Porosity (boolean)",
-            )
-
-        if show_plot:
-            self.boolean_porosity.show(title="Boolean porosity")
-
-        logger.info("Boolean porosity setup completed.")
+    # ! ---- POROSITY ----
 
     def setup(
         self,
@@ -798,12 +1155,18 @@ class Rig:
         facies_path: Path | None = None,
         facies_props_path: Path | None = None,
         corrections_config: CorrectionsConfig | None = None,
+        roi_registry: "RoiRegistry | None" = None,
         image_porosity_config: ImagePorosityConfig | None = None,
         # ref_colorchecker_path: Path,
         log: Path | None = None,
         show_plot: bool = False,
+        dimensions: tuple[float, float] | None = None,
     ) -> None:
-        """Fast setup."""
+        """Fast setup.
+
+        `dimensions` is the physical size (height, width) of the rig (`[rig]`); without
+        it, and without a crop correction setting the size, images get the size 1 x 1.
+        """
         # Create log directory if it doesn't exist
         if log:
             assert isinstance(log, Path), "Log path must be a Path object."
@@ -820,8 +1183,10 @@ class Rig:
             baseline_path,
             experiment,
             corrections_config=corrections_config,
+            roi_registry=roi_registry,
             log=log,
             show_plot=show_plot,
+            dimensions=dimensions,
         )
 
         # Fetch depth map
@@ -834,11 +1199,6 @@ class Rig:
         self.setup_labels(
             path=labels_path,
             apply_corrections=True,
-            log=log,
-        )
-
-        # Setup inner labels
-        self.setup_inner_labels(
             log=log,
         )
 
@@ -859,53 +1219,22 @@ class Rig:
         # Define geometry for integration
         self.setup_geometry()
 
-        # Pre-setup image and boolean porosity based on baseline (redo after color correction)
-        self.setup_image_porosity(
-            log=log, config=image_porosity_config, show_plot=show_plot
-        )
-        self.setup_boolean_image_porosity(log=log, show_plot=show_plot)
-
-        # Setup color corrections (wait until here to use label and porosity information)
+        # Setup color corrections (wait until here to use label information; the
+        # illumination correction uses the image porosity configuration for its mask).
+        # The image porosity itself is a setup step of its own, after the rig.
         self.setup_color_corrections(
             corrections_config=corrections_config,
+            roi_registry=roi_registry,
             log=log,
             show_plot=show_plot,
+            image_porosity_config=image_porosity_config,
         )
-
-        # Redo the porosity setup after color corrections, as the latter can change the image.
-        if len(self.color_corrections) > 0:
-            self.setup_image_porosity(
-                log=log, config=image_porosity_config, show_plot=show_plot
-            )
-            self.setup_boolean_image_porosity(log=log, show_plot=show_plot)
 
         # TODO Setup concentration analysis and transformations?
         # self.co2_analysis = ...
         # self.co2_g_analysis = ...
 
-        # Setup co2 mass analysis.
-        # TODO Add?
-        # self.setup_mass_analysis(
-        #    atmospheric_pressure=kwargs.get("atmospheric_pressure", 1.010),
-        #    temperature=kwargs.get("temperature", 23.0),
-        # )
-
         logger.info("Rig setup completed.")
-
-        # ! ---- AVERAGING ----
-
-        # Use porosity-based averaging for restoration
-        restoration = darsia.porosity_based_averaging(
-            self.labels, self.image_porosity, self.baseline
-        )
-
-        # Cache
-        self.restoration = restoration
-        """Restoration model based on porosity-based averaging."""
-
-        clipping = darsia.ClipModel(min_value=0.0)
-        self.upscaling = darsia.CombinedModel([clipping] + 2 * [restoration])
-        logger.info("Upscaling setup completed.")
 
         # ! ---- COMBINED MODELS ----
 
@@ -916,19 +1245,6 @@ class Rig:
         #    [self.co2_g_analysis, self.upscaling]
         # )
         logger.info("Concentration analysis setup completed.")
-
-    def setup_mass_analysis(
-        self,
-        atmospheric_pressure,
-        atmospheric_temperature,
-    ) -> None:
-        # Define plain mass analysis (combining gas and aqueous phase)
-        self.co2_mass_analysis = darsia.CO2MassAnalysis(
-            self.baseline,
-            atmospheric_pressure=atmospheric_pressure,
-            atmospheric_temperature=atmospheric_temperature,
-        )
-        logger.info("Mass analysis setup completed.")
 
     # ! ---- ANALYSIS ----
 
@@ -963,7 +1279,16 @@ class Rig:
         if hasattr(self, "shape_corrected_baseline"):
             self.shape_corrected_baseline.save(folder / "shape_corrected_baseline.npz")
 
-        # Save split correction pipelines.
+        # Save split correction pipelines. Remove the files of an earlier save first:
+        # loading reads every correction file in the folder, so a stale one (e.g. a
+        # drift correction that is no longer active) would be applied again.
+        for pattern in (
+            "shape_correction_*.npz",
+            "color_correction_*.npz",
+            "correction_*.npz",  # TODO: Remove the legacy mixed format after release v1.2.
+        ):
+            for stale in folder.glob(pattern):
+                stale.unlink()
         for i, correction in enumerate(self.shape_corrections):
             correction_name = type(correction).__name__.lower()
             correction.save(folder / f"shape_correction_{i}_{correction_name}.npz")
@@ -1001,12 +1326,6 @@ class Rig:
         except Exception:
             warn("Permeability not available for saving.", UserWarning)
 
-        # Save porosity information
-        try:
-            self.image_porosity.save(folder / "image_porosity.npz")
-        except Exception:
-            warn("Image porosity not available for saving.", UserWarning)
-
         # Use green color and hyperlink
         folder_uri = Path(folder).absolute().as_uri()
         logger.info(
@@ -1016,14 +1335,25 @@ class Rig:
 
     @classmethod
     def load(
-        cls, folder: Path, corrections_config: CorrectionsConfig | None = None
+        cls,
+        folder: Path,
+        corrections_config: CorrectionsConfig | None = None,
     ) -> "Rig":
         """Load rig object from file.
 
         Mimick the save method.
 
-        Args:
-            folder (Path): Path to the folder where the rig object is saved.
+        Parameters
+        ----------
+        folder : Path
+            Path to the folder where the rig object is saved.
+        corrections_config : CorrectionsConfig | None
+            Corrections of the config (``[corrections]``).
+
+        Returns
+        -------
+        Rig
+            The loaded rig.
 
         """
         # Create rig object
@@ -1036,43 +1366,48 @@ class Rig:
         rig.baseline_path = Path(meta_data["baseline_path"])
 
         # Load data for reading images
-        rig.baseline = darsia.imread(folder / "baseline.npz")
-        if (folder / "shape_corrected_baseline.npz").exists():
-            rig.shape_corrected_baseline = darsia.imread(
-                folder / "shape_corrected_baseline.npz"
-            )
+        with darsia.timed("baseline"):
+            rig.baseline = darsia.imread(folder / "baseline.npz")
+
+        # Only needed to set up color corrections or to save the rig: read on first use
+        shape_corrected_path = folder / "shape_corrected_baseline.npz"
+        if shape_corrected_path.exists():
+            rig._defer_file("shape_corrected_baseline", shape_corrected_path)
         else:
-            rig.shape_corrected_baseline = rig.baseline.copy()
+            rig._defer(
+                ("shape_corrected_baseline",),
+                lambda: setattr(rig, "shape_corrected_baseline", rig.baseline.copy()),
+            )
         logger.info("Baseline setup complete.")
 
         # Load corrections
-        rig.load_corrections(folder, corrections_config=corrections_config)
+        with darsia.timed("corrections"):
+            rig.load_corrections(folder, corrections_config=corrections_config)
 
         # Load depth map
-        rig.setup_depth(path=folder / "depth.npz")
+        with darsia.timed("depth"):
+            rig.setup_depth(path=folder / "depth.npz")
 
         # Load labels information - corrections not needed assuming labels are aligned with
         # the corrected baseline.
-        rig.setup_labels(path=folder / "labels.npz", apply_corrections=False)
-
-        # Setup inner labels information
-        rig.setup_inner_labels()
+        with darsia.timed("labels"):
+            rig.setup_labels(path=folder / "labels.npz", apply_corrections=False)
 
         # Load facies information - corrections not needed assuming facies are aligned with
-        rig.setup_facies(path=folder / "facies.npz", apply_corrections=False)
+        with darsia.timed("facies"):
+            rig.setup_facies(path=folder / "facies.npz", apply_corrections=False)
 
-        # Load facies properties
-        rig.setup_facies_props(
-            porosity=folder / "porosity.npz",
-            permeability=folder / "permeability.npz",
-        )
+        # Load facies properties; the permeability (e.g. for Wasserstein distances) is
+        # read on first use.
+        with darsia.timed("facies properties"):
+            rig.porosity = rig.read_field(folder / "porosity.npz")
+            rig._defer_file(
+                "permeability", folder / "permeability.npz", read=rig.read_field
+            )
 
         # Setup geometry information
-        rig.setup_geometry()
-
-        # Load image porosity information
-        rig.setup_image_porosity(path=folder / "image_porosity.npz")
-        rig.setup_boolean_image_porosity()
+        with darsia.timed("geometry"):
+            rig.setup_geometry()
 
         # TODO setup color_analysis, and pw_transformation.
 
@@ -1081,154 +1416,122 @@ class Rig:
 
     # ! ---- I/O ----
 
-    def import_from_csv(
+    @darsia.timed("read image")
+    def read(
         self,
-        path: Path,
+        source: Path | bytes,
         *,
-        delimiter: str = ",",
-        date=None,
-        reference_date=None,
-        time=None,
-        name: str | None = None,
-        is_extensive: bool = False,
-    ) -> darsia.ScalarImage | darsia.ExtensiveImage:
-        """Import scalar result data from CSV."""
-        if not path.exists():
-            raise FileNotFoundError(f"CSV file {path} does not exist.")
+        date: datetime | None = None,
+        native: bool = False,
+    ) -> darsia.Image:
+        """Read an image, given as a file or as the bytes of a file, and apply the
+        corrections of the rig.
 
-        # Read csv
-        try:
-            data = np.loadtxt(path, delimiter=delimiter)
-        except ValueError:
-            data = np.loadtxt(path, delimiter=delimiter, skiprows=1)
+        The date of the image is, in this order: the given `date`; for a file, the date
+        of the imaging protocol if an experiment is loaded (see `load_experiment`; a
+        file missing from the protocol raises); otherwise none. The time of the image
+        counts from the start of the loaded experiment (the first injection); without
+        an experiment, from the date of the baseline. Without a date or such a
+        reference, the image has no time. Analyses which need the date or the time check
+        for it themselves.
 
-        # Apply lex sort
-        # Sort, such that 0th column changes fasters, then 1st column.
-        indices = np.lexsort((data[:, 0], data[:, 1]))
-        data = data[indices]
+        Parameters
+        ----------
+        source : Path or bytes
+            Image file, or the bytes of an image file (e.g. received over a network).
+        date : datetime, optional
+            Date of the image, instead of the one of the imaging protocol.
+        native : bool
+            Keep the data type resulting from the corrections (the integers of the
+            file without a type correction) instead of converting to float in the
+            end, see `darsia.imread_from_optical`. Saves memory when many images are
+            held; the user of the image has to support the type (`Image.as_float`).
 
-        # Extract coordinates (x, y) and values if in coordinate format,
-        # otherwise treat as array data
-        coordinates_x = data[:, 0]
-        coordinates_y = data[:, 1]
-        values = data[:, 2]
-
-        # Determine the shape = frequency of x_coordinates
-        # (fastest changing) and y_coordinates (slowest changing)
-        unique_x = np.unique(coordinates_x)
-        unique_y = np.unique(coordinates_y)
-
-        row = len(unique_y)
-        col = len(unique_x)
-        shape = (row, col)
-
-        # Determine the cell size in dx and dy direction
-        dx = np.min(np.diff(unique_x))
-        dy = np.min(np.diff(unique_y))
-
-        # Determine origin
-        origin = (unique_x[0] - dx / 2, unique_y[-1] + dy / 2)
-
-        # Determine the dimensions
-        dimensions = (
-            np.max(coordinates_y) - np.min(coordinates_y) + dy,
-            np.max(coordinates_x) - np.min(coordinates_x) + dx,
-        )
-
-        # Reshape values to the determined shape, remember that the
-        # values are ordered wrt. Euclidean coordinates, with x changing
-        # fastest, so we need to reshape accordingly. Also, we need to
-        # switch to row-col order, with origin at the top-left corner,
-        # so we need to flip the y-coordinates and reshape accordingly.
-        values_reshaped = values.reshape(
-            shape, order="C"
-        )  # Reshape to (row, col) with C order (x changes fastest)
-        values_reshaped = np.flip(values_reshaped, axis=0)  # Flip
-
-        # Collect the metadata
-        metadata = {
-            "origin": origin,
-            "cell_size": (dx, dy),
-            "dimensions": dimensions,
-            "name": name,
-            "time": time,
-            "date": date,
-            "reference_date": reference_date,
-            "series": False,
-            "scalar": True,
-        }
-
-        if is_extensive:
-            return darsia.ExtensiveImage(values_reshaped, **metadata)
-        else:
-            return darsia.ScalarImage(values_reshaped, **metadata)
-
-    def read_image(self, path: Path) -> darsia.Image:
-        """Read image from file and apply corrections.
-
-        The respective date is extracted from the path using the imaging protocol.
-
-        Args:
-            path (Path): Path to the image file.
-
-        Returns:
-            darsia.Image: Image object with applied corrections.
+        Returns
+        -------
+        darsia.Image
+            Image with the corrections of the rig applied.
 
         """
-        assert hasattr(
-            self, "experiment"
-        ), "Experiment not defined. Run load_experiment() first."
-        # Convert date from path
-        date = self.experiment.get_datetime(path)
+        experiment = getattr(self, "experiment", None)
+        if date is None and experiment is not None and not isinstance(source, bytes):
+            date = experiment.get_datetime(source)
+        if experiment is not None:
+            reference_date = self.reference_date
+        else:
+            baseline = getattr(self, "baseline", None)
+            reference_date = None if baseline is None else baseline.date
 
-        # Read image from file and apply corrections
-        img = darsia.imread(
-            path,
+        # Physical size of the baseline (from `[rig]` or a crop correction, which sets
+        # it again after reading)
+        size = {}
+        baseline = getattr(self, "baseline", None)
+        if baseline is not None:
+            size = {"height": baseline.dimensions[0], "width": baseline.dimensions[1]}
+        return darsia.imread(
+            source,
             transformations=self.corrections,
             date=date,
-            reference_date=self.reference_date,
-            name=path.name,
+            reference_date=reference_date,
+            native=native,
+            **size,
+            **({} if isinstance(source, bytes) else {"name": source.name}),
         )
 
-        return img
+    def read_field(self, path: Path, *, on_photo: bool = False) -> darsia.Image:
+        """Read a field of the rig (labels, facies, depth, porosity, ...) onto the
+        grid of the baseline.
+
+        Parameters
+        ----------
+        path : Path
+            File of the field.
+        on_photo : bool
+            Whether the field was drawn on the uncorrected baseline photo (e.g. labels
+            from the labeling step). Then the shape corrections for fields follow:
+            nearest neighbor resize, curvature correction, final nearest neighbor
+            resize. Drift and type corrections do not apply to fields drawn on the
+            baseline photo itself. Otherwise (default, e.g. saved rigs) the field lies
+            on the corrected baseline and is transferred to its grid
+            (`darsia.transfer`): center sampling for integer fields, area averaging
+            for float fields; the identity on the grid of the baseline.
+
+        Returns
+        -------
+        darsia.Image
+            The field on the grid of the baseline.
+
+        Raises
+        ------
+        ValueError
+            If a field on the corrected baseline covers another domain than the
+            baseline.
+
+        """
+        field = darsia.imread(path)
+        if not on_photo:
+            return darsia.transfer(field, self.baseline)
+        if hasattr(self, "resize_correction_inter_nearest"):
+            field = self.resize_correction_inter_nearest(field)
+        if hasattr(self, "curvature_correction"):
+            field = self.curvature_correction(field)
+        return self.resize_correction_inter_nearest_final(field)
 
     # ! ---- EXPERIMENT AND PROTOCOLS ----
 
     def load_experiment(self, experiment: darsia.ProtocolledExperiment) -> None:
         """Load experiment and associated protocols.
 
-        This is required to read images and compute the injected mass correctly.
+        This gives images read from files their date (`read`) and is required to
+        compute the injected mass correctly.
 
-        Args:
-            experiment (darsia.ProtocolledExperiment): Experiment object containing imaging,
-                injection, and pressure/temperature protocols.
-
+        Parameters
+        ----------
+        experiment : darsia.ProtocolledExperiment
+            Experiment object containing imaging,
+            injection, and pressure/temperature protocols.
         """
         self.experiment = experiment
         self.injection_protocol = experiment.injection_protocol
-        self.pressure_temperature_protocol = experiment.pressure_temperature_protocol
         self.reference_date = experiment.experiment_start
         logger.info("Experiment and protocols loaded.")
-
-    def update(self, path: Path) -> None:
-        """Update the state of the rig based on the image path.
-
-        This method updates the current date, time, pressure, and temperature
-        of the rig object based on the provided image path.
-
-        Args:
-            path (Path): Path to the image file.
-
-        """
-        # Convert date from path
-        date = self.experiment.get_datetime(path)
-        self.current_date = date
-        self.current_time = (date - self.reference_date).total_seconds() / 3600.0
-        state = self.pressure_temperature_protocol.get_state(date)
-        self.current_pressure = state.pressure
-        self.current_temperature = state.temperature
-        self.setup_mass_analysis(
-            atmospheric_pressure=self.current_pressure,
-            atmospheric_temperature=self.current_temperature,
-        )
-        logger.info(f"State updated to {self.current_date}.")

@@ -1,432 +1,494 @@
-"""Module with tools for CO2 mass analysis."""
+"""Module with tools for mass analysis of fluids (CO2, tracer)."""
 
+import copy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple
-from warnings import warn
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy import interpolate
 
 import darsia
+import darsia.multiphase.mass_kernels as _mass_kernels
 
 EPSILON = 1e-12
 
+GRAVITY = 9.81
+"""Gravitational acceleration in m/s^2."""
 
-class CO2MassAnalysis:
-    """Interpolation routines, based on NIST data."""
+PA2BAR = 1e-5
+"""Conversion factor from Pascal to bar."""
+
+
+class HydrostaticState:
+    """Pressure and temperature fields in the rig, shared by all fluid models.
+
+    The temperature varies with height by its gradient. The pressure is the
+    atmospheric pressure at the top plus the hydrostatic pressure of the aqueous phase.
+    """
 
     def __init__(
-        self,
-        baseline: darsia.Image,
-        atmospheric_pressure: float = 1.010,
-        atmospheric_temperature: float = 23.0,
-        atmospheric_pressure_gradient: float = 0.0,
-        atmospheric_temperature_gradient: float = 0.0,
+        self, baseline: darsia.Image, state: darsia.ThermodynamicState
     ) -> None:
-        """Initialization of mass analysis.
+        """Constructor.
 
-        Args:
-            baseline (Image): baseline image
-            atmospheric_pressure (float): atmospheric pressure in bar
-            atmospheric_temperature (float): temperature in Celsius
-
+        Parameters
+        ----------
+        baseline : Image
+            Baseline image, defining the geometry.
+        state : darsia.ThermodynamicState
+            Atmospheric pressure and temperature, and their gradients.
         """
         self.baseline = baseline
-        """Baseline image."""
-        self.atmospheric_pressure = atmospheric_pressure
-        """Atmospheric pressure in bar."""
-        self.atmospheric_temperature = atmospheric_temperature
-        """Temperature in Celsius."""
-        self.atmospheric_pressure_gradient = atmospheric_pressure_gradient
-        """Atmospheric pressure gradient in bar."""
-        self.atmospheric_temperature_gradient = atmospheric_temperature_gradient
-        """Temperature gradient in Celsius."""
-
-        # Setup water density at 20 and 23 degrees Celsius
-        self.setup_20_degrees_celsius()
-        self.setup_23_degrees_celsius()
-
-        # Setup density of gaseous CO2
-        self.setup_density_gaseous_co2()
-
-    def update_state(
-        self,
-        atmospheric_pressure: float | None = None,
-        atmospheric_temperature: float | None = None,
-        atmospheric_pressure_gradient: float | None = None,
-        atmospheric_temperature_gradient: float | None = None,
-    ) -> None:
-        """Update atmospheric pressure and temperature.
-
-        Args:
-            atmospheric_pressure (float): atmospheric pressure in bar
-            atmospheric_temperature (float): temperature in Celsius
-
-        """
-        self.atmospheric_pressure = atmospheric_pressure or self.atmospheric_pressure
-        self.atmospheric_temperature = (
-            atmospheric_temperature or self.atmospheric_temperature
-        )
-        self.atmospheric_pressure_gradient = (
-            atmospheric_pressure_gradient or self.atmospheric_pressure_gradient
-        )
-        self.atmospheric_temperature_gradient = (
-            atmospheric_temperature_gradient or self.atmospheric_temperature_gradient
-        )
-
-        # Setup density of gaseous CO2
-        self.setup_density_gaseous_co2()
-
-    def atmospheric_temperature_map(self) -> np.ndarray:
-        """Return atmospheric temperature map due to gradient."""
-        return np.ones_like(self.height_map) * self.atmospheric_temperature + (
-            self.atmospheric_temperature_gradient * self.height_map
-        )
-
-    def top_atmospheric_pressure(self) -> float:
-        return self.atmospheric_pressure + (
-            self.atmospheric_pressure_gradient * self.baseline.dimensions[0]
-        )
+        self.state = state
 
     @property
     def height_map(self) -> np.ndarray:
+        """Height of each voxel (along the first axis of the baseline)."""
         return np.linspace(0, self.baseline.dimensions[0], self.baseline.num_voxels[0])[
             :, None
         ] * np.ones(self.baseline.num_voxels)
 
-    def log(self, path: Path) -> None:
-        """Plot density, solubility, hydrostatic pressure, temperature.
+    @property
+    def height_column(self) -> np.ndarray:
+        """Height of each voxel row, of shape (rows, 1).
 
-        Args:
-            path (Path): path to save the plots
-
+        Height, temperature and pressure only vary along the first axis, so one
+        column holds all values of the maps.
         """
-        plt.figure("density")
-        plt.imshow(self.density_gaseous_co2)
-        plt.colorbar()
-        plt.title(
-            f"density gaseous CO2 - {self.atmospheric_pressure}"
-            + f" bar - {self.atmospheric_temperature} deg Celsius"
-        )
-        plt.savefig(path / "density_gaseous_co2.png")
-        plt.close()
+        return np.linspace(0, self.baseline.dimensions[0], self.baseline.num_voxels[0])[
+            :, None
+        ]
 
-        plt.figure("solubility")
-        plt.imshow(self.solubility_co2)
-        plt.colorbar()
-        plt.title(
-            f"solubility CO2 - {self.atmospheric_pressure}"
-            + f" bar - {self.atmospheric_temperature} deg Celsius"
-        )
-        plt.savefig(path / "solubility_co2.png")
-        plt.close()
+    def _height(self, column: bool) -> np.ndarray:
+        return self.height_column if column else self.height_map
 
-    def setup_20_degrees_celsius(self) -> None:
-        """Setup water density at 20 degrees Celsius and NIST data for CO2 density."""
+    def temperature_map(self, column: bool = False) -> np.ndarray:
+        """Temperature in Celsius in each voxel, due to the gradient.
 
-        self.water_density_20 = 998.21  # kg/m^3 at 20 deg Celsius
-        """Water derisity at 20 degrees Celsius."""
-
-        # NIST data for co2 density at fixed temperature and varying pressure
-        self.data_NIST_20 = (
-            # pressure (bar), density (kg/m^3); at 20 deg Celsius
-            [0.90 + 0.01 * i for i in range(61)],
-            [
-                1.6328,
-                1.6510,
-                1.6692,
-                1.6875,
-                1.7057,
-                1.7239,
-                1.7422,
-                1.7604,
-                1.7787,
-                1.7969,
-                1.8152,
-                1.8334,
-                1.8517,
-                1.8699,
-                1.8882,
-                1.9064,
-                1.9247,
-                1.9429,
-                1.9612,
-                1.9795,
-                1.9977,
-                2.0160,
-                2.0343,
-                2.0526,
-                2.0708,
-                2.0891,
-                2.1074,
-                2.1257,
-                2.1439,
-                2.1622,
-                2.1805,
-                2.1988,
-                2.2171,
-                2.2354,
-                2.2537,
-                2.2720,
-                2.2903,
-                2.3086,
-                2.3269,
-                2.3452,
-                2.3635,
-                2.3818,
-                2.4001,
-                2.4186,
-                2.4367,
-                2.4550,
-                2.4734,
-                2.4917,
-                2.5100,
-                2.5283,
-                2.5467,
-                2.5650,
-                2.5833,
-                2.6016,
-                2.6200,
-                2.6383,
-                2.6566,
-                2.6750,
-                2.6933,
-                2.7117,
-                2.7300,
-            ],
-        )
-
-        self.solubility_co2_20 = (
-            # pressure (bar), solubility (kg/m^3); at 20 deg Celsius
-            [0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5],
-            [1.53, 1.7, 1.87, 2.04, 2.21, 2.37, 2.54],
-        )
-
-    def setup_23_degrees_celsius(self) -> None:
-        self.water_density_23 = 997.62  # kg/m^3 at 23 deg Celsius
-
-        # NIST data for co2 density at fixed temperature and varying pressure
-        self.data_NIST_23 = (
-            # pressure (bar), density (kg/m^3); at 23 deg Celsius
-            [0.90 + 0.01 * i for i in range(61)],
-            [
-                1.6160,
-                1.6340,
-                1.6521,
-                1.6701,
-                1.6882,
-                1.7062,
-                1.7242,
-                1.7423,
-                1.7604,
-                1.7784,
-                1.7965,
-                1.8145,
-                1.8326,
-                1.8506,
-                1.8687,
-                1.8868,
-                1.9048,
-                1.9229,
-                1.9410,
-                1.9590,
-                1.9771,
-                1.9952,
-                2.0133,
-                2.0314,
-                2.0494,
-                2.0675,
-                2.0856,
-                2.1037,
-                2.1218,
-                2.1399,
-                2.1580,
-                2.1761,
-                2.1942,
-                2.2123,
-                2.2304,
-                2.2485,
-                2.2666,
-                2.2847,
-                2.3028,
-                2.3209,
-                2.3390,
-                2.3571,
-                2.3752,
-                2.3934,
-                2.4115,
-                2.4296,
-                2.4477,
-                2.4658,
-                2.4840,
-                2.5021,
-                2.5202,
-                2.5384,
-                2.5565,
-                2.5746,
-                2.5928,
-                2.6109,
-                2.6291,
-                2.6472,
-                2.6653,
-                2.6835,
-                2.7016,
-            ],
-        )
-
-        self.solubility_co2_23 = (
-            # pressure (bar), solubility (kg/m^3); at 23 deg Celsius
-            [0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5],
-            # [1.44, 1.6, 1.76, 1.92, 2.08],
-            [1.30, 1.45, 1.60, 1.75, 1.90, 2.05, 2.18],
-        )
-
-    def setup_density_gaseous_co2(self) -> None:
-        """Setup density of gaseous CO2 taking into account pressure variation.
-
-        NOTE: Fixed temperature at 23 deg Celsius.
-
+        Parameters
+        ----------
+        column : bool
+            Return one column of shape (rows, 1) instead of the full map.
         """
-
-        # Hydrostatic pressure distribution
-        g = 9.81  # m/s^2
-        pa2bar = 1e-5  # Conversion factor from Pascal to bar
-
-        # Determine the temperature distribution due to temperature gradient
-        atmospheric_temperature_map = self.atmospheric_temperature_map()
-
-        # Interpolate water density depending on temperature
-        water_density = self.water_density_20 * (
-            23 - atmospheric_temperature_map
-        ) / 3 + (self.water_density_23 * (atmospheric_temperature_map - 20) / 3)
-
-        # Determine hydrostatic pressure
-        hydrostatic_pressure = (
-            self.top_atmospheric_pressure()
-            + water_density * g * self.height_map * pa2bar
+        height = self._height(column)
+        return np.ones_like(height) * self.state.temperature + (
+            self.state.temperature_gradient * height
         )
 
-        # Interpolate NIST data: pressure -> density
-        self.co2_density_interpolator_20 = interpolate.interp1d(
-            self.data_NIST_20[0], self.data_NIST_20[1], kind="linear"
+    def top_pressure(self) -> float:
+        """Atmospheric pressure in bar at the top of the rig."""
+        return self.state.pressure + (
+            self.state.pressure_gradient * self.baseline.dimensions[0]
         )
 
-        # Interpolate NIST data: pressure -> density
-        self.co2_density_interpolator_23 = interpolate.interp1d(
-            self.data_NIST_23[0], self.data_NIST_23[1], kind="linear"
+    def pressure_map(
+        self, system: darsia.FluidSystem, column: bool = False
+    ) -> np.ndarray:
+        """Hydrostatic pressure in bar in each voxel.
+
+        The aqueous density is taken at the top pressure and the local temperature.
+
+        Parameters
+        ----------
+        system : darsia.FluidSystem
+            Fluid system providing the density of the aqueous phase.
+        column : bool
+            Return one column of shape (rows, 1) instead of the full map.
+        """
+        water_density = system.density_aqueous(
+            self.top_pressure(), self.temperature_map(column)
+        )
+        return (
+            self.top_pressure()
+            + water_density * GRAVITY * self._height(column) * PA2BAR
         )
 
-        self.co2_solubility_interpolator_20 = interpolate.interp1d(
-            self.solubility_co2_20[0], self.solubility_co2_20[1], kind="linear"
-        )
 
-        self.co2_solubility_interpolator_23 = interpolate.interp1d(
-            self.solubility_co2_23[0], self.solubility_co2_23[1], kind="linear"
-        )
+class FluidMassAnalysis:
+    """Mass analysis of a fluid system: one formula for all fluids.
 
-        # Define density of gaseous CO2 at hydrostatic pressure
-        density_gaseous_co2_20 = self.co2_density_interpolator_20(hydrostatic_pressure)
-        density_gaseous_co2_23 = self.co2_density_interpolator_23(hydrostatic_pressure)
-        solubility_co2_20 = self.co2_solubility_interpolator_20(hydrostatic_pressure)
-        solubility_co2_23 = self.co2_solubility_interpolator_23(hydrostatic_pressure)
+    The mass of the injected component per pore volume is
 
-        # Interpolate density of gaseous CO2 depending on atmospheric_temperature
-        self.density_gaseous_co2 = (
-            density_gaseous_co2_20 * (23 - atmospheric_temperature_map) / 3
-            + density_gaseous_co2_23 * (atmospheric_temperature_map - 20) / 3
-        )
+        m = rho_g s_g + chi_aq c_aq (1 - s_g),
 
-        self.solubility_co2 = (
-            solubility_co2_20 * (23 - atmospheric_temperature_map) / 3
-            + solubility_co2_23 * (atmospheric_temperature_map - 20) / 3
-        )
+    with the gas density rho_g and the aqueous capacity chi_aq, the mass per aqueous
+    volume at c_aq = 1: the solubility for a gas (CO2), the density of the injected
+    solution for a single-phase tracer. Both depend on pressure and temperature,
+    including their gradients (`HydrostaticState`), given by a thermodynamic state
+    (`darsia.ThermodynamicState`) that the fluid model updates for the date of each
+    analyzed image (`update`). A single-phase system has no gas, rho_g = s_g = 0.
+    """
 
-        if False:
-            self.solubility_co2[:, :] = 1.8
-            warn("constant solubility?")
-
-    def __call__(
+    def __init__(
         self,
-        chi_g: darsia.Image,
-        chi_aq: darsia.Image,
-    ) -> Tuple[darsia.Image, darsia.Image, darsia.Image]:
-        """Determine mass of CO2, given maps for dissolved and gaseous CO2.
+        baseline: darsia.Image | None = None,
+        state: darsia.ThermodynamicState | None = None,
+        system: darsia.FluidSystem | None = None,
+    ) -> None:
+        """Constructor.
 
-        Formulas are:
-        - Mass of gaseous CO2: ( m_g = chi_g x rho_co2_g )
-        - Mass of dissolved CO2: ( m_aq = chi_aq x solubility_co2 )
-        - Total mass of CO2: ( m = m_g + m_aq )
-
-        Args:
-            chi_g (Image): volumetric concentration in gas phase
-            chi_aq (Image): volumetric concentration in aqueous
-
-        Returns:
-            Tuple[Image, Image, Image]: mass map of CO2, mass map of gaseous CO2, mass map of
-                aqueous CO2
-
+        Parameters
+        ----------
+        baseline : Image, optional
+            Baseline image, defining the geometry of the pressure and temperature
+            fields. Without it, the properties are uniform at the atmospheric state.
+        state : darsia.ThermodynamicState, optional
+            Pressure and temperature conditions; default is a constant 1.010 bar and
+            20 Celsius without gradients.
+        system : darsia.FluidSystem, optional
+            Fluids and their properties; default is single-phase water.
         """
-        # Allocate mass maps
-        mass = darsia.zeros_like(chi_aq, mode="voxels", dtype=np.float32)
-        mass_g = mass.copy()
-        mass_aq = mass.copy()
+        self.system = darsia.FluidSystem.single_phase() if system is None else system
+        """Fluid system providing densities and the aqueous capacity."""
+        self.baseline = baseline
+        """Baseline image (geometry of the pressure and temperature fields)."""
+        self.state = (
+            darsia.ConstantThermodynamicState(pressure=1.010, temperature=20.0)
+            if state is None
+            else state
+        )
+        """Pressure and temperature conditions (shared with copies on other grids)."""
+        self._state_key: tuple | None = None
+        """State of the current properties, to skip recomputing an unchanged state."""
+        self.setup_state()
 
-        # Calculate mass of gaseous, dissolved and total CO2
-        mass_g.img = chi_g.img * self.density_gaseous_co2
-        mass_aq.img = chi_aq.img * self.solubility_co2
-        mass.img = mass_g.img + mass_aq.img
+    @property
+    def has_gas(self) -> bool:
+        """Whether the system has a gas phase."""
+        return self.system.is_multiphase
 
-        return mass, mass_g, mass_aq
+    @property
+    def hydrostatic_state(self) -> HydrostaticState | None:
+        """Pressure and temperature fields of the current state (None without baseline)."""
+        if self.baseline is None:
+            return None
+        return HydrostaticState(self.baseline, self.state)
+
+    def setup_state(self) -> None:
+        """Evaluate the fluid properties of the current state.
+
+        The temperature varies with height due to its gradient; the pressure is the
+        atmospheric pressure at the top plus the hydrostatic pressure of the aqueous
+        phase. The properties are looked up in the fluid system.
+
+        Pressure and temperature only vary with the height, so the properties are
+        evaluated for one column of voxels. The fields are read-only views of that
+        column in the shape of the baseline (the same values as a full evaluation).
+        """
+        self.scale = float(
+            self.system.density_aqueous(self.state.pressure, self.state.temperature)
+        )
+        """Reference density (kg/m3) of the aqueous phase at the atmospheric state, e.g.
+        to convert an injected volume to a mass."""
+
+        state = self.hydrostatic_state
+        if state is None:
+            pressure = self.state.pressure
+            temperature = self.state.temperature
+        else:
+            pressure = state.pressure_map(self.system, column=True)
+            temperature = state.temperature_map(column=True)
+
+        def field(values) -> np.ndarray:
+            values = np.asarray(values, dtype=float)
+            if state is None:
+                return values
+            return np.broadcast_to(values, tuple(self.baseline.num_voxels))
+
+        self.density_gas = field(self.system.density_gas(pressure, temperature))
+        """Gas density (kg/m3) in each voxel; zero without a gas phase."""
+        self.aqueous_capacity = field(
+            self.system.aqueous_capacity(pressure, temperature)
+        )
+        """Mass per aqueous volume (kg/m3) at c_aq = 1 in each voxel."""
+        self._state_key = self.state.key
+
+    def update(self, date: datetime | None = None) -> None:
+        """Set the state for a date and evaluate the properties if it changed.
+
+        Parameters
+        ----------
+        date : datetime, optional
+            Date, e.g. of the analyzed image; not needed for a constant state.
+
+        Raises
+        ------
+        ValueError
+            If the state follows a protocol that is not constant, and no date is given.
+        """
+        self.state.update(date)
+        if self.state.key != self._state_key:
+            self.setup_state()
+
+    def on_grid(self, baseline: darsia.Image) -> "FluidMassAnalysis":
+        """Fluid model with the pressure and temperature fields on the grid of `baseline`.
+
+        A copy of the same type, keeping the state and the fluid system. Without a
+        baseline (uniform properties, valid on any grid) or with a baseline of the
+        grid's shape, the fluid model itself.
+
+        Parameters
+        ----------
+        baseline : darsia.Image
+            Image on the desired grid, covering the domain of the current baseline.
+
+        Returns
+        -------
+        FluidMassAnalysis
+            The fluid model on the grid.
+        """
+        if (
+            self.baseline is None
+            or self.baseline.img.shape[:2] == baseline.img.shape[:2]
+        ):
+            return self
+        fluid_model = copy.copy(self)
+        fluid_model.baseline = baseline
+        fluid_model.setup_state()
+        return fluid_model
+
+    @property
+    def max_density(self) -> float:
+        """Largest mass per volume of a phase in kg/m3 (for example for plot ranges).
+
+        This is the larger one of the maximal aqueous capacity and gas density;
+        non-finite values are ignored.
+        """
+        values = np.concatenate(
+            [np.ravel(self.aqueous_capacity), np.ravel(self.density_gas)]
+        ).astype(float)
+        finite = values[np.isfinite(values)]
+        if finite.size == 0:
+            raise ValueError(
+                "Aqueous capacity and gas density contain no finite values."
+            )
+        return float(np.max(finite))
+
+    def log(self, path: Path) -> None:
+        """Plot the aqueous capacity and, with a gas phase, the gas density.
+
+        Parameters
+        ----------
+        path : Path
+            Path to save the plots.
+        """
+        state = (
+            f" - {self.state.pressure} bar" + f" - {self.state.temperature} deg Celsius"
+        )
+        plots = [("aqueous_capacity", self.aqueous_capacity)]
+        if self.has_gas:
+            plots.append(("density_gas", self.density_gas))
+        for name, values in plots:
+            plt.figure(name)
+            plt.imshow(np.atleast_2d(values))
+            plt.colorbar()
+            plt.title(name.replace("_", " ") + state)
+            plt.savefig(path / f"{name}.png")
+            plt.close()
+
+    def row_properties(
+        self, shape: tuple[int, ...]
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Gas density and aqueous capacity per pixel row, if they define the mass.
+
+        Compiled single-pass evaluations (`multiphase/mass_kernels.py`) rely on this and
+        replace `mass_analysis`. NOTE: Any new term in `mass_analysis` must return None
+        here, and a change of the formula must be mirrored in the kernel.
+
+        Parameters
+        ----------
+        shape : tuple
+            Shape (rows, cols) of the images to be analyzed.
+
+        Returns
+        -------
+        tuple or None
+            Gas density and aqueous capacity of each row; None without a gas phase, if
+            a property varies along rows (e.g. after assigning a full array), or if a
+            subclass defines its own `mass_analysis`.
+        """
+        if (
+            not self.has_gas
+            or type(self).mass_analysis is not FluidMassAnalysis.mass_analysis
+        ):
+            return None
+        density_gas = _mass_kernels.row_values(self.density_gas, shape)
+        aqueous_capacity = _mass_kernels.row_values(self.aqueous_capacity, shape)
+        if density_gas is None or aqueous_capacity is None:
+            return None
+        return density_gas, aqueous_capacity
 
     def mass_analysis(
-        self,
-        c_aq: darsia.Image,
-        s_g: darsia.Image,
-    ) -> None:  # darsia.SimpleMassAnalysisResults:
-        """Determine mass of CO2, given maps for dissolved and gaseous CO2."""
-        mass_g_array = self.density_gaseous_co2 * s_g.img
-        mass_aq_array = self.solubility_co2 * c_aq.img * np.clip(1 - s_g.img, 0, None)
+        self, c_aq: darsia.Image, s_g: darsia.Image | None = None
+    ) -> "darsia.SimpleMassAnalysisResults":
+        """Mass of the injected component, given the fields c_aq and s_g.
+
+        Parameters
+        ----------
+        c_aq : Image
+            Relative concentration in the aqueous phase.
+        s_g : Image, optional
+            Gas saturation; ignored (zero) without a gas phase.
+        """
+        if s_g is None or not self.has_gas:
+            s_g = darsia.zeros_like(c_aq)
+        mass_g_array = self.density_gas * s_g.img
+        mass_aq_array = self.aqueous_capacity * c_aq.img * np.clip(1 - s_g.img, 0, None)
         return darsia.SimpleMassAnalysisResults(
-            name=c_aq.name,  # TODO exclude?
-            date=c_aq.date,  # TODO exclude?
-            time=c_aq.time,  # TODO exclude?
+            name=c_aq.name,
+            date=c_aq.date,
+            time=c_aq.time,
             mass=darsia.full_like(c_aq, mass_g_array + mass_aq_array),
             mass_g=darsia.full_like(c_aq, mass_g_array),
             mass_aq=darsia.full_like(c_aq, mass_aq_array),
-            saturation_g=s_g,  # TODO exclude?
-            concentration_aq=c_aq,  # TODO exclude?
-            color_signal=None,  # Exclude! TODO
+            saturation_g=s_g,
+            concentration_aq=c_aq,
+            color_signal=None,
+        )
+
+    def _inverse_kernel_rows(
+        self, mass: darsia.Image
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Gas density and aqueous capacity per row for `mass_kernels.inverse_mass`.
+
+        Returns None if the kernel does not apply: without numba, for images other than
+        2D, if a property varies along rows, or if a subclass defines its own
+        `mass_analysis`.
+        """
+        if (
+            not _mass_kernels.NUMBA_AVAILABLE
+            or mass.img.ndim != 2
+            or type(self).mass_analysis is not FluidMassAnalysis.mass_analysis
+        ):
+            return None
+        shape = mass.img.shape
+        density_gas = _mass_kernels.row_values(self.density_gas, shape)
+        aqueous_capacity = _mass_kernels.row_values(self.aqueous_capacity, shape)
+        if density_gas is None or aqueous_capacity is None:
+            return None
+        return density_gas, aqueous_capacity
+
+    def inverse_mass_fields(
+        self, mass: darsia.Image, scale: float = 1.0, phase_masses: bool = False
+    ) -> dict[str, darsia.Image | None]:
+        """Fields of `inverse_mass_analysis(darsia.weight(mass, scale))`, as needed.
+
+        Parameters
+        ----------
+        mass : darsia.Image
+            Total mass map.
+        scale : float
+            Factor applied to the mass first.
+        phase_masses : bool
+            Whether to return the masses in the gas and in the aqueous phase.
+
+        Returns
+        -------
+        dict
+            "mass", "concentration_aq", "saturation_g" (None without a gas phase),
+            "mass_g" and "mass_aq" (None unless requested). All fields are new arrays,
+            shared neither with `mass` nor with each other.
+        """
+        rows = self._inverse_kernel_rows(mass)
+        if rows is None:
+            result = self.inverse_mass_analysis(darsia.weight(mass, scale))
+            return {
+                "mass": result.mass,
+                "concentration_aq": result.concentration_aq,
+                "saturation_g": result.saturation_g if self.has_gas else None,
+                "mass_g": result.mass_g if phase_masses else None,
+                "mass_aq": result.mass_aq if phase_masses else None,
+            }
+        c_aq, s_g, total, mass_g, mass_aq = _mass_kernels.inverse_mass(
+            mass.img,
+            *rows,
+            self.has_gas,
+            EPSILON,
+            scale=scale,
+            phase_masses=phase_masses,
+            saturation=self.has_gas,
+        )
+        metadata = mass.metadata()
+
+        def image(array: np.ndarray | None) -> darsia.Image | None:
+            return None if array is None else type(mass)(array, **metadata)
+
+        return {
+            "mass": image(total),
+            "concentration_aq": image(c_aq),
+            "saturation_g": image(s_g),
+            "mass_g": image(mass_g),
+            "mass_aq": image(mass_aq),
+        }
+
+    def _fast_inverse_mass_analysis(
+        self, mass: darsia.Image
+    ) -> "darsia.SimpleMassAnalysisResults | None":
+        """`inverse_mass_analysis` in one compiled pass (`mass_kernels.inverse_mass`).
+
+        Returns None if not applicable (see `_inverse_kernel_rows`).
+        """
+        rows = self._inverse_kernel_rows(mass)
+        if rows is None:
+            return None
+        c_aq, s_g, total, mass_g, mass_aq = _mass_kernels.inverse_mass(
+            mass.img, *rows, self.has_gas, EPSILON
+        )
+        metadata = mass.metadata()
+
+        def image(array: np.ndarray) -> darsia.Image:
+            return type(mass)(array, **metadata)
+
+        return darsia.SimpleMassAnalysisResults(
+            name=mass.name,
+            date=mass.date,
+            time=mass.time,
+            mass=image(total),
+            mass_g=image(mass_g),
+            mass_aq=image(mass_aq),
+            saturation_g=image(s_g),
+            color_signal=None,
+            concentration_aq=image(c_aq),
         )
 
     def inverse_mass_analysis(
         self, mass: darsia.Image
     ) -> "darsia.SimpleMassAnalysisResults":
-        """Determine phase maps from a total mass map and recompute components.
+        """Fields c_aq and s_g from a (rescaled) total mass map; recompute the masses.
 
-        Args:
-            mass (darsia.Image): Total CO2 mass map.
+        Up to the aqueous capacity, the mass is dissolved (c_aq = m / chi_aq); the excess
+        is gas (s_g = (m - chi_aq) / (rho_g - chi_aq)). Without a gas phase, s_g = 0.
 
-        Returns:
-            darsia.SimpleMassAnalysisResults: Reconstructed concentrations, saturation,
-                and component masses.
+        Parameters
+        ----------
+        mass : darsia.Image
+            Total mass map.
 
+        Returns
+        -------
+        darsia.SimpleMassAnalysisResults
+            Reconstructed concentration, saturation, and component masses.
         """
-        solubility = self.solubility_co2
-        density = self.density_gaseous_co2
+        fast = self._fast_inverse_mass_analysis(mass)
+        if fast is not None:
+            return fast
 
+        capacity = np.broadcast_to(self.aqueous_capacity, mass.img.shape)
         c_aq_array = np.divide(
             mass.img,
-            solubility,
+            capacity,
             out=np.zeros_like(mass.img, dtype=float),
-            where=np.abs(solubility) > EPSILON,
+            where=np.abs(capacity) > EPSILON,
         )
         c_aq_array = np.clip(c_aq_array, 0.0, 1.0)
+        if not self.has_gas:
+            return self.mass_analysis(darsia.full_like(mass, c_aq_array))
 
-        numerator = np.clip(mass.img - solubility, 0.0, None)
-        denominator = density - solubility
+        density = self.density_gas
+        numerator = np.clip(mass.img - capacity, 0.0, None)
+        denominator = density - capacity
         s_g_array = np.divide(
             numerator,
             denominator,
@@ -436,7 +498,7 @@ class CO2MassAnalysis:
         s_g_array = np.clip(s_g_array, 0.0, 1.0)
 
         mass_g_array = density * s_g_array
-        mass_aq_array = solubility * c_aq_array * np.clip(1 - s_g_array, 0.0, None)
+        mass_aq_array = capacity * c_aq_array * np.clip(1 - s_g_array, 0.0, None)
 
         return darsia.SimpleMassAnalysisResults(
             name=mass.name,
@@ -451,7 +513,119 @@ class CO2MassAnalysis:
         )
 
 
+class CO2MassAnalysis(FluidMassAnalysis):
+    """Mass analysis of CO2 in water (two-phase `FluidMassAnalysis`).
+
+    Kept for compatibility: CO2-specific names of the generic properties.
+    """
+
+    def __init__(
+        self,
+        baseline: darsia.Image,
+        *args,
+        system: darsia.FluidSystem | None = None,
+        **kwargs,
+    ) -> None:
+        """Constructor, see `FluidMassAnalysis`; default system is water and CO2."""
+        system = darsia.FluidSystem.two_phase() if system is None else system
+        super().__init__(baseline, *args, system=system, **kwargs)
+
+    @property
+    def density_gaseous_co2(self) -> np.ndarray:
+        """Density of gaseous CO2 (alias of `density_gas`)."""
+        return self.density_gas
+
+    @density_gaseous_co2.setter
+    def density_gaseous_co2(self, value: np.ndarray) -> None:
+        self.density_gas = value
+
+    @property
+    def solubility_co2(self) -> np.ndarray:
+        """Solubility of CO2 in water (alias of `aqueous_capacity`)."""
+        return self.aqueous_capacity
+
+    @solubility_co2.setter
+    def solubility_co2(self, value: np.ndarray) -> None:
+        self.aqueous_capacity = value
+
+    def setup_density_gaseous_co2(self) -> None:
+        """Evaluate the properties of the current state (alias of `setup_state`)."""
+        self.setup_state()
+
+    def atmospheric_temperature_map(self) -> np.ndarray:
+        """Return atmospheric temperature map due to gradient."""
+        return self.hydrostatic_state.temperature_map()
+
+    def top_atmospheric_pressure(self) -> float:
+        return self.hydrostatic_state.top_pressure()
+
+    @property
+    def height_map(self) -> np.ndarray:
+        return self.hydrostatic_state.height_map
+
+    def __call__(
+        self,
+        chi_g: darsia.Image,
+        chi_aq: darsia.Image,
+    ) -> Tuple[darsia.Image, darsia.Image, darsia.Image]:
+        """Determine mass of CO2, given maps for dissolved and gaseous CO2.
+
+        Formulas are:
+        - Mass of gaseous CO2: ( m_g = chi_g x rho_co2_g )
+        - Mass of dissolved CO2: ( m_aq = chi_aq x solubility_co2 )
+        - Total mass of CO2: ( m = m_g + m_aq )
+
+        Parameters
+        ----------
+        chi_g : Image
+            Volumetric concentration in gas phase.
+        chi_aq : Image
+            Volumetric concentration in aqueous.
+
+        Returns
+        -------
+        Tuple[Image, Image, Image]
+            Mass map of CO2, mass map of gaseous CO2, mass map of
+            aqueous CO2.
+        """
+        # Allocate mass maps
+        mass = darsia.zeros_like(chi_aq, mode="voxels", dtype=np.float32)
+        mass_g = mass.copy()
+        mass_aq = mass.copy()
+
+        # Calculate mass of gaseous, dissolved and total CO2
+        mass_g.img = chi_g.img * self.density_gaseous_co2
+        mass_aq.img = chi_aq.img * self.solubility_co2
+        mass.img = mass_g.img + mass_aq.img
+
+        return mass, mass_g, mass_aq
+
+
+class TracerMassAnalysis(FluidMassAnalysis):
+    """Mass analysis of a single-phase tracer (single-phase `FluidMassAnalysis`).
+
+    The concentration is relative to the injected solution; integrating the mass over
+    the geometry yields the volume times the density of the solution. Kept for
+    compatibility: tracer-specific names of the generic properties.
+    """
+
+    @property
+    def density_aqueous(self) -> np.ndarray:
+        """Density of the solution in each voxel (alias of `aqueous_capacity`)."""
+        return self.aqueous_capacity
+
+    @density_aqueous.setter
+    def density_aqueous(self, value: np.ndarray) -> None:
+        self.aqueous_capacity = value
+
+    def setup_density(self) -> None:
+        """Evaluate the properties of the current state (alias of `setup_state`)."""
+        self.setup_state()
+
+
 class AdvancedCO2MassAnalysis:
+    """CO2 mass analysis combining gas/aqueous concentration analyses and a flash."""
+
     def __init__(
         self,
         concentration_analysis_g,
@@ -476,12 +650,15 @@ class AdvancedCO2MassAnalysis:
     ) -> tuple[darsia.Image, darsia.Image, darsia.Image, darsia.Image, darsia.Image]:
         """Analyze mass of CO2, given maps for dissolved and gaseous CO2.
 
-        Args:
-            img (Image): input image
+        Parameters
+        ----------
+        img : Image
+            Input image.
 
-        Returns:
-            tuple: mass of CO2, mass map of CO2
-
+        Returns
+        -------
+        tuple
+            Mass of CO2, mass map of CO2.
         """
         c_g = self.concentration_analysis_g(img)
         c_aq = self.concentration_analysis_aq(img)
@@ -500,21 +677,25 @@ class AdvancedCO2MassAnalysis:
     def mass(self, img: darsia.Image) -> darsia.Image:
         """Analyze mass of CO2, given maps for dissolved and gaseous CO2.
 
-        Args:
-            img (Image): input image
+        Parameters
+        ----------
+        img : Image
+            Input image.
 
-        Returns:
-            Image: mass of CO2
-
+        Returns
+        -------
+        Image
+            Mass of CO2.
         """
         return self(img)[0]
 
     def ndofs(self) -> int:
         """Return number of degrees of freedom of the mass analysis.
 
-        Returns:
-            int: number of degrees of freedom
-
+        Returns
+        -------
+        int
+            Number of degrees of freedom.
         """
         return (
             self.concentration_analysis_g.ndofs()
@@ -524,9 +705,10 @@ class AdvancedCO2MassAnalysis:
     def update_parameters(self, params: np.ndarray) -> None:
         """Update parameters of the mass analysis.
 
-        Args:
-            params (np.ndarray): parameters
-
+        Parameters
+        ----------
+        params : np.ndarray
+            Parameters.
         """
         ndofs_g = self.concentration_analysis_g.ndofs()
         ndofs_aq = self.concentration_analysis_aq.ndofs()

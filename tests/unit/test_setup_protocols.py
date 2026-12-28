@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from PIL import Image
 
-from darsia.presets.workflows.config.protocol import ProtocolConfig
+from darsia.presets.workflows.config.protocols import ProtocolsConfig
 from darsia.presets.workflows.setup.setup_protocols import (
     preview_protocol_setup_conflicts,
     setup_imaging_protocol,
@@ -34,14 +34,16 @@ baseline = "img_0001.JPG"
 results = "{(tmp_path / "results").as_posix()}"
 
 [protocols]
-imaging = "{(tmp_path / "protocols" / "imaging_protocol.csv").as_posix()}"
 injection = "{(tmp_path / "protocols" / "injection_protocol.csv").as_posix()}"
 pressure_temperature = "{(tmp_path / "protocols" / "pressure_temperature_protocol.csv").as_posix()}"
 imaging_mode = "ctime"
+
+[protocols.imaging]
+"{(tmp_path / "images").as_posix()}" = "{(tmp_path / "protocols" / "imaging_protocol.csv").as_posix()}"
 """
 
 
-def test_setup_imaging_protocol_generates_all_csv_templates(tmp_path: Path) -> None:
+def test_setup_imaging_protocol_generates_the_csv_templates(tmp_path: Path) -> None:
     now = 1_700_000_000
     image_1 = tmp_path / "images" / "img_0001.JPG"
     image_2 = tmp_path / "images" / "img_0002.JPG"
@@ -58,11 +60,14 @@ def test_setup_imaging_protocol_generates_all_csv_templates(tmp_path: Path) -> N
     pressure_path = tmp_path / "protocols" / "pressure_temperature_protocol.csv"
     assert imaging_path.exists()
     assert injection_path.exists()
-    assert pressure_path.exists()
+    # A constant pressure and temperature is stored with the results, not at the
+    # path of the user's file
+    assert not pressure_path.exists()
+    assert (tmp_path / "results" / "setup" / "protocols").is_dir()
 
     imaging_df = pd.read_csv(imaging_path)
-    assert set(imaging_df.columns) == {"path", "image_id", "datetime"}
-    assert imaging_df["image_id"].tolist() == [1, 2]
+    assert set(imaging_df.columns) == {"path", "datetime"}
+    assert imaging_df["path"].tolist() == ["img_0001.JPG", "img_0002.JPG"]
 
     injection_df = pd.read_csv(injection_path)
     assert set(injection_df.columns) == {
@@ -74,17 +79,6 @@ def test_setup_imaging_protocol_generates_all_csv_templates(tmp_path: Path) -> N
         "rate_kg/s",
     }
     assert injection_df["rate_kg/s"].iloc[0] == 0.0
-
-    pressure_df = pd.read_csv(pressure_path)
-    assert set(pressure_df.columns) == {
-        "datetime",
-        "pressure_bar",
-        "temperature_celsius",
-        "pressure_gradient_bar",
-        "temperature_gradient_celsius",
-    }
-    assert pressure_df["pressure_bar"].iloc[0] == 1.013
-    assert pressure_df["temperature_celsius"].iloc[0] == 20.0
 
 
 def test_setup_imaging_protocol_requires_force_for_existing_files(
@@ -114,7 +108,7 @@ def test_preview_protocol_setup_conflicts_lists_existing_targets(
     setup_imaging_protocol(config_path, force=False)
     conflicts = preview_protocol_setup_conflicts(config_path)
 
-    assert len(conflicts) == 3
+    assert len(conflicts) == 2
     assert all(path.exists() for path in conflicts)
 
 
@@ -124,11 +118,11 @@ def test_protocol_config_defaults_to_exif_mode(tmp_path: Path) -> None:
         config_path,
         """
 [protocols]
-imaging = "imaging_protocol.csv"
+injection = "injection_protocol.csv"
 """,
     )
 
-    config = ProtocolConfig().load(config_path)
+    config = ProtocolsConfig().load(config_path)
     assert config.imaging_mode == "exif"
 
 
@@ -145,7 +139,7 @@ def test_protocol_config_supports_per_folder_imaging_mapping(tmp_path: Path) -> 
 """,
     )
 
-    config = ProtocolConfig().load(config_path)
+    config = ProtocolsConfig().load(config_path)
     assert isinstance(config.imaging, dict)
     assert config.imaging[folder_a] == tmp_path / "protocols" / "imaging_a.csv"
     assert config.imaging[folder_b] == (
@@ -213,3 +207,45 @@ imaging_mode = "ctime"
 
     with pytest.raises(ValueError, match="per-folder table"):
         setup_imaging_protocol(config_path, force=False)
+
+
+def test_protocol_config_treats_blank_strings_as_absent(tmp_path: Path) -> None:
+    """Blank/empty-string protocol files should load as None, matching absent-key behavior."""
+    config_path = tmp_path / "config.toml"
+    _write_config(
+        config_path,
+        """
+[protocols]
+injection = ""
+blacklist = ""
+pressure_temperature = ""
+""",
+    )
+
+    config = ProtocolsConfig().load(config_path)
+    assert config.injection is None
+    assert config.blacklist is None
+    assert config.pressure_temperature is None
+
+
+def test_protocol_config_real_path_values_still_parse(tmp_path: Path) -> None:
+    """Real non-blank protocol paths should still parse to Path objects."""
+    config_path = tmp_path / "config.toml"
+    injection_file = tmp_path / "injection.csv"
+    blacklist_file = tmp_path / "blacklist.csv"
+    pressure_file = tmp_path / "pressure.csv"
+
+    _write_config(
+        config_path,
+        f"""
+[protocols]
+injection = "{injection_file.as_posix()}"
+blacklist = "{blacklist_file.as_posix()}"
+pressure_temperature = "{pressure_file.as_posix()}"
+""",
+    )
+
+    config = ProtocolsConfig().load(config_path)
+    assert config.injection == injection_file
+    assert config.blacklist == blacklist_file
+    assert config.pressure_temperature == pressure_file

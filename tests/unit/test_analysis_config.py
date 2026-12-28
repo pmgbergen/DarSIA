@@ -9,8 +9,6 @@ from darsia.presets.workflows.config.color_embedding_registry import (
 )
 from darsia.presets.workflows.config.data_registry import DataRegistry
 from darsia.presets.workflows.config.format_registry import FormatRegistry
-from darsia.presets.workflows.config.roi import RoiConfig
-from darsia.presets.workflows.config.roi_registry import RoiRegistry
 
 
 def _write(path: Path, content: str) -> Path:
@@ -52,7 +50,7 @@ def test_analysis_cropping_formats_reject_invalid_entries(tmp_path: Path) -> Non
         """
 [analysis]
 [analysis.cropping]
-formats = ["npz", "png"]
+formats = ["npz", "xyz"]
 """.strip(),
     )
 
@@ -73,13 +71,15 @@ def test_analysis_thresholding_layers_and_formats_are_loaded(tmp_path: Path) -> 
 [analysis]
 [analysis.thresholding]
 formats = ["jpg", "npz"]
-[analysis.thresholding.layer.gas]
+[[analysis.thresholding.layers]]
+name = "gas"
 mode = "saturation_g"
 threshold_min = 0.15
 label = "Gas plume"
 fill = [255, 0, 0]
 stroke = [255, 255, 255]
-[analysis.thresholding.layer.aq]
+[[analysis.thresholding.layers]]
+name = "aq"
 mode = "concentration_aq"
 threshold_max = 0.05
 label = "Aqueous plume"
@@ -119,7 +119,8 @@ def test_analysis_thresholding_rejects_invalid_layer_mode(tmp_path: Path) -> Non
         """
 [analysis]
 [analysis.thresholding]
-[analysis.thresholding.layer.bad]
+[[analysis.thresholding.layers]]
+name = "bad"
 mode = "not_supported"
 threshold_min = 0.1
 """.strip(),
@@ -146,8 +147,9 @@ def test_analysis_thresholding_rejects_invalid_formats(tmp_path: Path) -> None:
         """
 [analysis]
 [analysis.thresholding]
-formats = ["jpg", "png"]
-[analysis.thresholding.layer.gas]
+formats = ["jpg", "xyz"]
+[[analysis.thresholding.layers]]
+name = "gas"
 mode = "saturation_g"
 threshold_min = 0.1
 """.strip(),
@@ -167,12 +169,16 @@ def test_analysis_thresholding_accepts_extended_modes(tmp_path: Path) -> None:
     config_path = _write(
         tmp_path / "config.toml",
         """
-[color.channel.red_channel]
+[[color_path]]
+type = "channel"
+name = "red_channel"
 mode = "absolute"
 color_space = "RGB"
 channel = "r"
 
-[color.range.green_band]
+[[color_path]]
+type = "range"
+name = "green_band"
 mode = "relative"
 color_space = "RGB"
 range = [[0.0, 1.0], [0.2, 0.8], [0.0, 1.0]]
@@ -180,19 +186,24 @@ range = [[0.0, 1.0], [0.2, 0.8], [0.0, 1.0]]
 [analysis]
 
 [analysis.thresholding]
-[analysis.thresholding.layer.mass_rescaled]
+[[analysis.thresholding.layers]]
+name = "mass_rescaled"
 mode = "rescaled_mass"
 threshold_min = 0.1
-[analysis.thresholding.layer.gas_rescaled]
+[[analysis.thresholding.layers]]
+name = "gas_rescaled"
 mode = "rescaled_saturation_g"
 threshold_min = 0.1
-[analysis.thresholding.layer.aq_rescaled]
+[[analysis.thresholding.layers]]
+name = "aq_rescaled"
 mode = "rescaled_concentration_aq"
 threshold_min = 0.1
-[analysis.thresholding.layer.red]
+[[analysis.thresholding.layers]]
+name = "red"
 mode = "red_channel"
 threshold_min = 0.2
-[analysis.thresholding.layer.green_band]
+[[analysis.thresholding.layers]]
+name = "green_band"
 mode = "green_band"
 threshold_min = 0.5
 """.strip(),
@@ -223,14 +234,17 @@ def test_analysis_thresholding_rejects_invalid_color_mode_token(tmp_path: Path) 
     config_path = _write(
         tmp_path / "config.toml",
         """
-[color.channel.red_channel]
+[[color_path]]
+type = "channel"
+name = "red_channel"
 mode = "absolute"
 color_space = "RGB"
 channel = "r"
 
 [analysis]
 [analysis.thresholding]
-[analysis.thresholding.layer.bad]
+[[analysis.thresholding.layers]]
+name = "bad"
 mode = "red_channel"
 threshold_min = 0.1
 """.strip(),
@@ -257,6 +271,9 @@ def test_analysis_segmentation_accepts_rescaled_mode(tmp_path: Path) -> None:
         """
 [analysis]
 [analysis.segmentation]
+
+[[analysis.segmentation.config]]
+name = "gas"
 label = "Gas contour"
 mode = "rescaled_saturation_g"
 thresholds = [0.1]
@@ -271,7 +288,7 @@ color = [255, 0, 0]
     )
 
     assert config.segmentation is not None
-    assert config.segmentation.config.mode == "rescaled_saturation_g"
+    assert config.segmentation.config["gas"].mode == "rescaled_saturation_g"
 
 
 def test_analysis_segmentation_rejects_invalid_mode(tmp_path: Path) -> None:
@@ -280,6 +297,9 @@ def test_analysis_segmentation_rejects_invalid_mode(tmp_path: Path) -> None:
         """
 [analysis]
 [analysis.segmentation]
+
+[[analysis.segmentation.config]]
+name = "bad"
 label = "Bad contour"
 mode = "invalid_mode"
 thresholds = [0.1]
@@ -301,6 +321,9 @@ def test_analysis_segmentation_rejects_invalid_color_mode_token(tmp_path: Path) 
         """
 [analysis]
 [analysis.segmentation]
+
+[[analysis.segmentation.config]]
+name = "bad"
 label = "Bad contour"
 mode = "color.rgb.r"
 thresholds = [0.1]
@@ -324,17 +347,19 @@ def test_analysis_data_can_be_resolved_from_data_registry(tmp_path: Path) -> Non
         tmp_path / "config.toml",
         """
 [analysis]
-data = "analysis_set"
+[analysis.cropping]
+data_selection = "analysis_set"
 """.strip(),
     )
     data_registry = DataRegistry().load(
         {
-            "time": {
-                "analysis_set": {
+            "data_time": [
+                {
+                    "name": "analysis_set",
                     "times": ["01:00:00", "02:00:00"],
                     "tol": "00:05:00",
                 }
-            }
+            ]
         }
     )
 
@@ -342,44 +367,67 @@ data = "analysis_set"
         path=config_path,
         data=tmp_path,
         results=tmp_path,
-        data_registry=data_registry,
     )
 
-    assert config.data is not None
-    assert config.data.image_times == pytest.approx([1.0, 2.0])
+    assert config.cropping is not None
+    assert config.cropping.data_selection == "analysis_set"
+    # Verify resolution works when called downstream
+    resolved = data_registry.resolve(config.cropping.data_selection)
+    assert resolved.image_times == pytest.approx([1.0, 2.0])
 
 
 def test_analysis_formats_load_from_registry_identifiers(tmp_path: Path) -> None:
     config_path = _write(
         tmp_path / "config.toml",
         """
-[analysis]
-formats = ["my_npy", "4k"]
+[[color_path]]
+type = "channel"
+name = "my_colorpath"
+mode = "absolute"
+basis = "global"
+color_space = "RGB"
+channel = "r"
 
-[format.npy.my_npy]
+[analysis]
+[analysis.mass]
+formats = ["my_npy", "4k"]
+color = "my_colorpath"
+
+[[format]]
+type = "npy"
+name = "my_npy"
+filename_pattern = "stem"
 dtype = "np.float32"
 
-[format.jpg.4k]
+[[format]]
+type = "jpg"
+name = "4k"
+filename_pattern = "stem"
 resolution = [2160, 4096]
 """.strip(),
     )
     format_registry = FormatRegistry().load(config_path)
+    color_registry = _load_color_registry(config_path, tmp_path)
 
     config = AnalysisConfig().load(
         path=config_path,
         data=tmp_path,
         results=tmp_path,
         format_registry=format_registry,
+        color_embedding_registry=color_registry,
     )
 
-    assert config.formats == ["my_npy", "4k"]
+    assert config.mass is not None
+    assert config.mass.formats == ["my_npy", "4k"]
 
 
 def test_analysis_mass_export_defaults_to_none(tmp_path: Path) -> None:
     config_path = _write(
         tmp_path / "config.toml",
         """
-[color.channel.my_colorpath]
+[[color_path]]
+type = "channel"
+name = "my_colorpath"
 mode = "absolute"
 basis = "global"
 color_space = "RGB"
@@ -407,7 +455,9 @@ def test_analysis_mass_export_accepts_supported_modes(tmp_path: Path) -> None:
     config_path = _write(
         tmp_path / "config.toml",
         """
-[color.channel.my_colorpath]
+[[color_path]]
+type = "channel"
+name = "my_colorpath"
 mode = "absolute"
 basis = "global"
 color_space = "RGB"
@@ -440,7 +490,9 @@ def test_analysis_mass_export_rejects_unsupported_modes(tmp_path: Path) -> None:
     config_path = _write(
         tmp_path / "config.toml",
         """
-[color.channel.my_colorpath]
+[[color_path]]
+type = "channel"
+name = "my_colorpath"
 mode = "absolute"
 basis = "global"
 color_space = "RGB"
@@ -465,64 +517,3 @@ export = ["mass", "not_supported"]
         )
 
 
-def test_analysis_expert_knowledge_defaults_to_empty_lists(tmp_path: Path) -> None:
-    config_path = _write(
-        tmp_path / "config.toml",
-        """
-[analysis]
-""".strip(),
-    )
-
-    config = AnalysisConfig().load(
-        path=config_path,
-        data=tmp_path,
-        results=tmp_path,
-    )
-
-    assert config.expert_knowledge.saturation_g == []
-    assert config.expert_knowledge.concentration_aq == []
-
-
-def test_analysis_expert_knowledge_resolves_roi_registry_keys(tmp_path: Path) -> None:
-    config_path = _write(
-        tmp_path / "config.toml",
-        """
-[analysis]
-[analysis.expert_knowledge]
-saturation_g = ["storage"]
-concentration_aq = ["storage"]
-""".strip(),
-    )
-    roi = RoiConfig().load(
-        {"name": "storage", "corner_1": [0.0, 0.0], "corner_2": [1.0, 1.0]}
-    )
-    roi_registry = RoiRegistry()
-    roi_registry.register("storage", roi)
-
-    config = AnalysisConfig().load(
-        path=config_path,
-        data=tmp_path,
-        results=tmp_path,
-        roi_registry=roi_registry,
-    )
-
-    assert config.expert_knowledge.saturation_g == ["storage"]
-    assert config.expert_knowledge.concentration_aq == ["storage"]
-
-
-def test_analysis_expert_knowledge_rejects_non_list_values(tmp_path: Path) -> None:
-    config_path = _write(
-        tmp_path / "config.toml",
-        """
-[analysis]
-[analysis.expert_knowledge]
-saturation_g = "storage"
-""".strip(),
-    )
-
-    with pytest.raises(ValueError, match="analysis\\.expert_knowledge\\.saturation_g"):
-        AnalysisConfig().load(
-            path=config_path,
-            data=tmp_path,
-            results=tmp_path,
-        )

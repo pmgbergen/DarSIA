@@ -28,21 +28,39 @@ class KernelInterpolation(darsia.Model):
         kernel: darsia.BaseKernel,
         supports: Optional[np.ndarray] = None,
         values: Optional[np.ndarray] = None,
+        regularization: float = 0.0,
+        deduplicate: bool = True,
     ):
         """Setup of the kernel-based interpolation.
 
-        Args:
-            kernel (darsia.BaseKernel): kernel
-            supports (np.ndarray): support points
-            values (np.ndarray): goal points
+        Parameters
+        ----------
+        kernel : darsia.BaseKernel
+            Kernel.
+        supports : np.ndarray
+            Support points.
+        values : np.ndarray
+            Goal points.
+        regularization : float
+            Ridge term added to the diagonal of the kernel matrix. Zero means exact
+            interpolation; positive values stabilize close supports.
+        deduplicate : bool
+            Whether to remove duplicate supports (and their values) before solving.
+            Without removal, duplicate supports need a positive regularization (or
+            equal values) to be solvable.
 
-        Raises:
-            AssertionError: if the input data is not compatible, i.e., the number of
-                supports and values does not match.
-
+        Raises
+        ------
+        AssertionError
+            If the input data is not compatible, i.e., the number of
+            supports and values does not match.
         """
         self.kernel = kernel
         """Kernel."""
+        self.regularization = regularization
+        """Ridge term of the kernel matrix."""
+        self.deduplicate = deduplicate
+        """Flag for removing duplicate supports."""
         self.supports = supports
         """Support points."""
         self.values = values
@@ -62,12 +80,16 @@ class KernelInterpolation(darsia.Model):
     ) -> None:
         """Update kernel and interpolation weights.
 
-        Args:
-            kernel (darsia.BaseKernel, optional): kernel
-            supports (np.ndarray, optional): support points
-            values (np.ndarray, optional): goal points
-            append (bool): flag to append new data to existing data
-
+        Parameters
+        ----------
+        kernel : darsia.BaseKernel, optional
+            Kernel.
+        supports : np.ndarray, optional
+            Support points.
+        values : np.ndarray, optional
+            Goal points.
+        append : bool
+            Flag to append new data to existing data.
         """
         # Convert to arrays if necessary
         if isinstance(supports, list):
@@ -99,9 +121,10 @@ class KernelInterpolation(darsia.Model):
     def update_kernel(self, kernel: darsia.BaseKernel) -> None:
         """Update kernel.
 
-        Args:
-            kernel (darsia.BaseKernel): kernel
-
+        Parameters
+        ----------
+        kernel : darsia.BaseKernel
+            Kernel.
         """
         self.kernel = kernel
 
@@ -111,21 +134,23 @@ class KernelInterpolation(darsia.Model):
             len(self.values) == self.num_supports
         ), f"Input data not compatible: {len(self.values)} != {self.num_supports}."
 
-        # Reduce to unique supports for unique solvability
-        self.supports, indices, counts = np.unique(
-            np.round(self.supports, decimals=5),
-            return_index=True,
-            return_counts=True,
-            axis=0,
-        )
-        # Warn the user that some supports were removed
-        if not np.allclose(counts, 1):
-            warn(
-                f"Supports are not unique. {np.sum(counts - 1)} supports were removed."
+        if self.deduplicate:
+            # Reduce to unique supports for unique solvability
+            self.supports, indices, counts = np.unique(
+                np.round(self.supports, decimals=5),
+                return_index=True,
+                return_counts=True,
+                axis=0,
             )
-        # Adapt the remaining values
-        self.num_supports = self.supports.shape[0]
-        self.values = self.values[indices]
+            # Warn the user that some supports were removed
+            if not np.allclose(counts, 1):
+                warn(
+                    f"Supports are not unique. {np.sum(counts - 1)} supports were "
+                    "removed."
+                )
+            # Adapt the remaining values
+            self.num_supports = self.supports.shape[0]
+            self.values = self.values[indices]
 
         # Solve the interpolation problem, i.e., set up the kernel matrix, and solve
         # for the interpolation weights
@@ -133,15 +158,18 @@ class KernelInterpolation(darsia.Model):
         for i in range(self.num_supports):
             for j in range(self.num_supports):
                 self.X[i, j] = self.kernel(self.supports[i], self.supports[j])
+        if self.regularization > 0:
+            self.X = self.X + self.regularization * np.eye(self.num_supports)
         self.Xinv = np.linalg.inv(self.X)
 
     def update_interpolation(self) -> None:
         """Update interpolation weights.
 
-        Raises:
-            AssertionError: if the input data is not compatible, i.e., the number of
-                supports and values does not match.
-
+        Raises
+        ------
+        AssertionError
+            If the input data is not compatible, i.e., the number of
+            supports and values does not match.
         """
         if not hasattr(self, "Xinv"):
             self.setup_kernel_problem()
@@ -152,7 +180,7 @@ class KernelInterpolation(darsia.Model):
         parameters: np.ndarray,
         dofs: Optional[Union[list[Literal["kernel", "values"]], Literal["all"]]] = None,
     ) -> None:
-        if "supports" in dofs:
+        if dofs is not None and "supports" in dofs:
             raise ValueError("Supports cannot be updated. Use update method.")
 
         if dofs is None or dofs == "all" or set(dofs) == set(["kernel", "values"]):
@@ -170,16 +198,19 @@ class KernelInterpolation(darsia.Model):
     def __call__(self, signal: np.ndarray) -> np.ndarray:
         """Apply interpolation.
 
-        Args:
-            signal (np.ndarray): signal to be interpolated
+        Parameters
+        ----------
+        signal : np.ndarray
+            Signal to be interpolated.
 
-        Returns:
-            np.ndarray: interpolated signal
-
+        Returns
+        -------
+        np.ndarray
+            Interpolated signal.
         """
         if self.supports is None or self.interpolation_weights is None:
             # NOTE: Currently only scalar output supported - forced here.
-            return np.zeros(signal.shape[:1], dtype=np.float32)
+            return np.zeros(signal.shape[:-1], dtype=np.float32)
         else:
             return self.kernel.linear_combination(
                 signal.astype(np.float32),
@@ -189,6 +220,7 @@ class KernelInterpolation(darsia.Model):
 
 
 class AdvancedKernelInterpolation(KernelInterpolation):
+    """Kernel interpolation with support for fixed (non-calibrated) support points."""
 
     def __init__(self, kernel: darsia.BaseKernel) -> None:
         super().__init__(kernel=kernel)
@@ -214,12 +246,16 @@ class AdvancedKernelInterpolation(KernelInterpolation):
     ) -> None:
         """Update support points.
 
-        Args:
-            fixed_supports (np.ndarray, optional): fixed support points
-            fixed_values (np.ndarray, optional): fixed goal points
-            variable_supports (np.ndarray, optional): variable support points
-            variable_values (np.ndarray, optional): variable goal points
-
+        Parameters
+        ----------
+        fixed_supports : np.ndarray, optional
+            Fixed support points.
+        fixed_values : np.ndarray, optional
+            Fixed goal points.
+        variable_supports : np.ndarray, optional
+            Variable support points.
+        variable_values : np.ndarray, optional
+            Variable goal points.
         """
         # Convert to arrays if necessary
         if isinstance(fixed_supports, list):

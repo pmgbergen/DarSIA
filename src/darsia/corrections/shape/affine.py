@@ -33,13 +33,17 @@ class AffineTransformation(darsia.BaseTransformation):
     ) -> None:
         """Constructor for identity encoded as affine transformation.
 
-        Args:
-            dim (int): dimension of the Euclidean space
+        Parameters
+        ----------
+        dim : int
+            Dimension of the Euclidean space.
 
-        Raises:
-            ValueError: if not sufficient input data is provided.
-            ValueError: if dimension not 2 or 3.
-
+        Raises
+        ------
+        ValueError
+            If not sufficient input data is provided.
+        ValueError
+            If dimension not 2 or 3.
         """
         # Pre-define management of input/output types
         super().__init__()
@@ -66,13 +70,16 @@ class AffineTransformation(darsia.BaseTransformation):
     ) -> None:
         """Set-access of parameters of map.
 
-        Args:
-            translation (array, optional): translation vector.
-            scaling (float, optional): scaling value.
-            rotation (array, optional): rotation angles in radians for the rotation
-                around the x, y, and z axis, respectively. In 2d, the length is 1. In
-                3d, the length is 3.
-
+        Parameters
+        ----------
+        translation : array, optional
+            Translation vector.
+        scaling : float, optional
+            Scaling value.
+        rotation : array, optional
+            Rotation angles in radians for the rotation
+            around the x, y, and z axis, respectively. In 2d, the length is 1. In
+            3d, the length is 3.
         """
         if translation is not None:
             self.translation = translation
@@ -123,12 +130,13 @@ class AffineTransformation(darsia.BaseTransformation):
     def set_parameters_as_vector(self, parameters: np.ndarray) -> None:
         """Wrapper for set_parameters.
 
-        Args:
-            parameters (array): all parameters concatenated as array. In 2d, the length
-                is either 3 (translation, rotation) or 4 (translation, scaling,
-                rotation). In 3d, the length is either 6 (translation, rotation) or 7
-                (translation, scaling, rotation).
-
+        Parameters
+        ----------
+        parameters : array
+            All parameters concatenated as array. In 2d, the length
+            is either 3 (translation, rotation) or 4 (translation, scaling,
+            rotation). In 3d, the length is either 6 (translation, rotation) or 7
+            (translation, scaling, rotation).
         """
         num_rotations_dofs: int = 1 if self.dim == 2 else self.dim
         if self.isometry:
@@ -147,25 +155,25 @@ class AffineTransformation(darsia.BaseTransformation):
         pts_dst: Union[darsia.VoxelArray, darsia.CoordinateArray],
         fit_options: dict = {},
     ) -> bool:
-        """Least-squares parameter fit based on source and target coordinates.
+        """Least-squares fit of the forward and inverse map.
 
-        Fits both forward and inverse map.
+        Parameters
+        ----------
+        pts_src : VoxelArray or CoordinateArray
+            Source points.
+        pts_dst : VoxelArray or CoordinateArray
+            Target points.
+        fit_options : dict, optional
+            ``"preconditioning"`` (bool) -- precondition the optimisation with a
+            better initial translation guess.
+            ``"tol"`` (float) -- optimisation tolerance.
+            ``"maxiter"`` (int) -- maximum optimisation iterations.
+            ``"isometry"`` (bool) -- whether the transformation is an isometry.
 
-        Args:
-            pts_src (VoxelArray or CoordinateArray): source points
-            pts_dst (VoxelArray or CoordinateArray): target points
-            fit_options (dict): options for the fit routine
-                preconditioning (bool): Flag controlling whether the optimization
-                    problem is preconditioned by estimating a better initial guess for
-                    the translation.
-                tol (float): tolerance for optimization
-                maxiter (int): maximum number of iterations for optimization
-                isometry (bool): Flag controlling whether the underlying transformation
-                    is an isometry.
-
-        Returns:
-            bool: success of parameter fit
-
+        Returns
+        -------
+        bool
+            Whether the fit succeeded.
         """
         # Check input
         assert pts_src.shape == pts_dst.shape, "Shape mismatch."
@@ -265,12 +273,15 @@ class AffineTransformation(darsia.BaseTransformation):
     def call_array(self, x: np.ndarray) -> np.ndarray:
         """Application of map to arrays.
 
-        Args:
-            x (np.ndarray): (collection of) dim-dimensional Euclidean vector
+        Parameters
+        ----------
+        x : np.ndarray
+            (collection of) dim-dimensional Euclidean vector.
 
-        Returns:
-            np.ndarray: function values of affine map
-
+        Returns
+        -------
+        np.ndarray
+            Function values of affine map.
         """
         num, dim = x.shape
         assert dim == self.dim
@@ -283,12 +294,15 @@ class AffineTransformation(darsia.BaseTransformation):
     def inverse_array(self, x: np.ndarray) -> np.ndarray:
         """Application of inverse of the map to arrays.
 
-        Args:
-            x (np.ndarray): (collection of) dim-dimensional Euclidean vector,
+        Parameters
+        ----------
+        x : np.ndarray
+            (collection of) dim-dimensional Euclidean vector,
 
-        Returns:
-            np.ndarray: function values of affine inverse map
-
+        Returns
+        -------
+        np.ndarray
+            Function values of affine inverse map.
         """
         num, dim = x.shape
         assert dim == self.dim
@@ -306,10 +320,7 @@ class AffineTransformation(darsia.BaseTransformation):
 
 
 class AffineCorrection(darsia.TransformationCorrection):
-    """Affine correction based on affine transformation (translation, scaling,
-    rotation).
-
-    """
+    """Affine correction (translation, scaling, rotation)."""
 
     def __init__(
         self,
@@ -323,20 +334,21 @@ class AffineCorrection(darsia.TransformationCorrection):
         ],
         fit_options: dict = {},
     ) -> None:
-        """Constructor.
+        """Set up the affine correction.
 
-        Args:
-            coordinatesystem_src (CoordinateSystem): coordinate system corresponding
-                to voxels_src
-            coordinatesystem_dst (CoordinateSystem): coordinate system corresponding
-                to voxels_dst
-            pts_src (CoordinateArray, VoxelArray, or VoxelCenterArray): source points
-            pts_dst (CoordinateArray, VoxelArray, or VoxelCenterArray): target points
-            fit_options (dict): options for the fit routine
-                isometry (bool): Flag controlling whether the underlying transformation
-                    is an isometry - in this case, the underlying transformation will
-                    operate in the Coordinate space.
-
+        Parameters
+        ----------
+        coordinatesystem_src : darsia.CoordinateSystem
+            Coordinate system of ``pts_src``.
+        coordinatesystem_dst : darsia.CoordinateSystem
+            Coordinate system of ``pts_dst``.
+        pts_src : CoordinateArray, VoxelArray or VoxelCenterArray
+            Source points.
+        pts_dst : CoordinateArray, VoxelArray or VoxelCenterArray
+            Target points.
+        fit_options : dict, optional
+            ``"isometry"`` (bool) -- whether the transformation is an isometry;
+            if so it operates in Coordinate space.
         """
         # Cache coordinate systems
         self.coordinatesystem_src = coordinatesystem_src
@@ -369,17 +381,19 @@ class AffineCorrection(darsia.TransformationCorrection):
     def save(self, path: Path) -> None:
         """Save the correction to npz file.
 
-        Args:
-            path (Path): path to the file
-
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
         """
         raise NotImplementedError("Method not implemented yet.")
 
     def load(self, path: Path) -> None:
         """Load the correction from npz file.
 
-        Args:
-            path (Path): path to the file
-
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
         """
         raise NotImplementedError("Method not implemented yet.")

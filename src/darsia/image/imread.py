@@ -1,21 +1,29 @@
-"""Module containing routines to read images from file to DarSIA. Several file types
-are supported:
+"""Module containing routines to read images to DarSIA.
 
-* optical images: *jpg, *jpeg, *png, *tif, *tiff
+The entry is :func:`imread`. It reads files, folders and lists of files (series), and
+the bytes of an image file. Supported file types:
+
+* optical images: *jpg, *jpeg, *png, *tif, *tiff (also as bytes)
+* images saved by DarSIA: *npz
+* numpy arrays: *npy
 * DICOM images: *dcm
 * simulation data: anything which can be read by meshio, e.g. *vtu
-* numpy images: *npy
+* scalar grids: *csv (one row per cell: coordinates and value, see
+  :func:`_imread_from_csv`)
+
+Dates of optical images: a given `date` is used as is (also `None`); without one,
+the date is taken from the EXIF data of the file (or bytes), see :func:`exif_date`.
 
 """
 
 from __future__ import annotations
 
+import io
 import logging
 import time
 from datetime import datetime
 from operator import itemgetter
 from pathlib import Path
-from subprocess import check_output
 from typing import Optional, Union
 
 import cv2
@@ -31,22 +39,60 @@ logger = logging.getLogger(__name__)
 # ! ---- Interface to subroutines - general reading routine
 
 
-def imread(path: Union[str, Path, list[str], list[Path]], **kwargs) -> darsia.Image:
-    """Determine and call reading routine depending on filetype.
-    Provide interface for numpy arrays, standard optical image formats,
-    dicom images, and vtu images.
+def imread(
+    path: Union[str, Path, list[str], list[Path], bytes], **kwargs
+) -> darsia.Image:
+    """Read an image: the single entry for all sources and file types.
 
-    Args:
-        path (str, Path or list of such): path(s) to file(s).
-        kwargs: keyword arguments tailored to the file format.
+    The reader is chosen by the type of the source (the bytes of an image file, or
+    paths) and, for paths, by the file type (suffix, lower case; `suffix` overrides
+    it). See the module docstring for the supported file types and the dates.
 
-    Returns:
-        Image, or list of such: image of collection of images.
+    Parameters
+    ----------
+    path : str, Path, list of such, or bytes
+        Path of a file, of a folder (all its files, sorted), a list of paths (a
+        series), or the bytes of an image file (e.g. received over a network).
+    **kwargs
+        Keyword arguments tailored to the file type, e.g. `transformations`, `date`,
+        `native` for optical images.
 
+    Returns
+    -------
+    Image
+        The image; a series (space-time image) for several files.
     """
     # Monitor time for performance analysis
     tic = time.time()
+    if isinstance(path, bytes):
+        image = imread_from_bytes(path, **kwargs)
+    else:
+        image = _imread_from_paths(path, **kwargs)
+    logger.debug(
+        "Reading %s took %.2f seconds.",
+        "bytes" if isinstance(path, bytes) else path,
+        time.time() - tic,
+    )
+    return image
 
+
+def _imread_from_paths(
+    path: Union[str, Path, list[str], list[Path]], **kwargs
+) -> darsia.Image:
+    """Read an image from paths, with the reader of the file type, see `imread`.
+
+    Parameters
+    ----------
+    path : str, Path or list of such
+        Path of a file, of a folder (all its files, sorted), or a list of paths.
+    **kwargs
+        Keyword arguments tailored to the file type; `suffix` overrides the file type.
+
+    Returns
+    -------
+    Image
+        The image; a series (space-time image) for several files.
+    """
     # Convert to path
     if isinstance(path, list):
         path = [Path(p) for p in path]
@@ -69,7 +115,7 @@ def imread(path: Union[str, Path, list[str], list[Path]], **kwargs) -> darsia.Im
         assert path.exists(), f"File {path} does not exist."
 
     # Determine file type of images
-    suffix = kwargs.get("suffix", None)
+    suffix = kwargs.pop("suffix", None)
 
     if suffix is None:
         if isinstance(path, list):
@@ -92,44 +138,89 @@ def imread(path: Union[str, Path, list[str], list[Path]], **kwargs) -> darsia.Im
         image = imread_from_dicom(path, **kwargs)
     elif suffix in [".vtu"]:
         image = imread_from_vtu(path, **kwargs)
+    elif suffix == ".csv":
+        image = _imread_from_csv(path, **kwargs)
     else:
         raise NotImplementedError(f"Filetype {suffix} not supported.")
-
-    logger.info(f"Image reading for {path} took %.2f seconds.", time.time() - tic)
     return image
 
 
 def imread_from_bytes(
     data: bytes,
     transformations: Optional[list] = None,
+    native: bool = False,
     **kwargs,
 ) -> darsia.Image:
-    """Initialization of Image by reading from byte string.
+    """Initialization of Image by reading from the bytes of an image file.
 
-    Args:
-        data (bytes): byte string of image.
-        transformations (list of callables): transformations.
-        kwargs: keyword arguments.
+    The image is read like a single optical image file (see `imread_from_optical`):
+    color space RGB unless given, the date from the EXIF data unless given (also
+    `None`), and floats unless `native`.
 
-    Returns:
-        darsia.Image: image; scalar or optical, depending on the number of channels.
+    Parameters
+    ----------
+    data : bytes
+        Bytes of an image file (any format OpenCV decodes, e.g. jpg, png, tif).
+    transformations : list of callables
+        Transformations.
+    native : bool
+        Keep the data type resulting from the transformations instead of converting
+        to float in the end, see `imread_from_optical`.
+    **kwargs
+        Keyword arguments accepted by Image, e.g. `date`, `reference_date`, `name`.
 
+    Returns
+    -------
+    darsia.Image
+        Image; scalar or optical, depending on the number of channels.
     """
     # Read image from byte string, convert to RGB
     array = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    if "date" not in kwargs:
+        kwargs["date"] = exif_date(data)
 
     if len(array.shape) == 3 and array.shape[-1] == 3:
         # If multichromatic, convert to RGB (Assume BGR format from cv2)
         array = cv2.cvtColor(array, cv2.COLOR_BGR2RGB)
-        return darsia.OpticalImage(img=array, transformations=transformations, **kwargs)
+        kwargs.setdefault("color_space", "RGB")
+        image = darsia.OpticalImage(
+            img=array, transformations=transformations, **kwargs
+        )
     elif len(array.shape) == 2:
-        return darsia.ScalarImage(img=array, transformations=transformations, **kwargs)
+        image = darsia.ScalarImage(img=array, transformations=transformations, **kwargs)
     elif len(array.shape) == 3 and array.shape[-1] == 1:
-        return darsia.ScalarImage(
+        image = darsia.ScalarImage(
             img=array[..., 0], transformations=transformations, **kwargs
         )
     else:
         raise NotImplementedError
+    return image if native else image.img_as(float)
+
+
+def exif_date(source: Path | bytes) -> datetime | None:
+    """Date of an image file from its EXIF data (tag 306, DateTime).
+
+    Parameters
+    ----------
+    source : Path or bytes
+        Image file, or the bytes of an image file.
+
+    Returns
+    -------
+    datetime or None
+        The date, or None if the file has no EXIF date (or no EXIF data).
+    """
+    stream = io.BytesIO(source) if isinstance(source, bytes) else source
+    try:
+        with PIL_Image.open(stream) as pil_img:
+            value = pil_img.getexif().get(306)
+    except (OSError, ValueError):
+        value = None
+    if value is None:
+        logger.debug("No EXIF date found.")
+        return None
+    # Format of the EXIF standard, e.g. "2022:08:29 23:10:27"
+    return datetime.strptime(value, "%Y:%m:%d %H:%M:%S")
 
 
 # ! ---- Numpy arrays
@@ -140,11 +231,11 @@ def imread_from_numpy(
 ) -> Union[darsia.Image, list[darsia.Image]]:
     """Converter from npy format to darsia.Image.
 
-    Args:
-        path (Path or list of Path): path(s) to npy files.
+    Parameters
+    ----------
+    path : Path or list of Path
+        Path(s) to npy files.
         keyword arguments:
-
-
     """
     if isinstance(path, list):
         raise NotImplementedError
@@ -159,9 +250,10 @@ def imread_from_npz(
 ) -> darsia.Image:
     """Converter from npz format to darsia.Image.
 
-    Args:
-        path (Path or list of Path): path(s) to npz files.
-
+    Parameters
+    ----------
+    path : Path or list of Path
+        Path(s) to npz files.
     """
     npzdata = np.load(path, allow_pickle=True)
     array = npzdata["array"]
@@ -179,6 +271,81 @@ def imread_from_npz(
     return image
 
 
+# ! ---- Scalar grids in CSV format
+
+
+def _imread_from_csv(
+    path: Path,
+    delimiter: str = ",",
+    extensive: bool = False,
+    **kwargs,
+) -> darsia.ScalarImage | darsia.ExtensiveImage:
+    """Read a 2D scalar grid from a CSV file, one row per cell.
+
+    There is no standard for images in CSV format. DarSIA follows the reporting
+    format of the 11th SPE Comparative Solution Project (SPE11): one row per cell, with
+    the coordinates of the cell center and the value as columns (x, y, value), and an
+    optional header row. The cells form a regular grid; the rows may come in any
+    order. This is the format written by `ScalarImage.to_csv` (2D).
+
+    Parameters
+    ----------
+    path : Path
+        CSV file.
+    delimiter : str
+        Delimiter of the columns.
+    extensive : bool
+        Return an `ExtensiveImage` (values are amounts per cell, e.g. masses) instead
+        of a `ScalarImage`.
+    **kwargs
+        Keyword arguments accepted by Image, e.g. `date`, `reference_date`, `time`,
+        `name`.
+
+    Returns
+    -------
+    darsia.ScalarImage or darsia.ExtensiveImage
+        The grid, with origin and dimensions from the cell centers.
+    """
+    # Read csv, with or without header
+    try:
+        data = np.loadtxt(path, delimiter=delimiter)
+    except ValueError:
+        data = np.loadtxt(path, delimiter=delimiter, skiprows=1)
+
+    # Sort, such that the 0th column (x) changes fastest, then the 1st column (y)
+    data = data[np.lexsort((data[:, 0], data[:, 1]))]
+    coordinates_x, coordinates_y, values = data[:, 0], data[:, 1], data[:, 2]
+
+    # The shape from the number of distinct coordinates, the cell size from their
+    # spacing
+    unique_x = np.unique(coordinates_x)
+    unique_y = np.unique(coordinates_y)
+    shape = (len(unique_y), len(unique_x))
+    dx = np.min(np.diff(unique_x))
+    dy = np.min(np.diff(unique_y))
+
+    # Origin (top left corner) and dimensions from the cell centers
+    origin = (unique_x[0] - dx / 2, unique_y[-1] + dy / 2)
+    dimensions = (
+        np.max(coordinates_y) - np.min(coordinates_y) + dy,
+        np.max(coordinates_x) - np.min(coordinates_x) + dx,
+    )
+
+    # The values are ordered with x changing fastest (C order); the rows of an image
+    # count from the top, so flip the y direction
+    array = np.flip(values.reshape(shape, order="C"), axis=0)
+
+    image_type = darsia.ExtensiveImage if extensive else darsia.ScalarImage
+    return image_type(
+        array,
+        origin=origin,
+        dimensions=dimensions,
+        series=False,
+        scalar=True,
+        **kwargs,
+    )
+
+
 # ! ---- Optical images
 
 
@@ -186,34 +353,44 @@ def imread_from_optical(
     path: Union[Path, list[Path]],
     time: Optional[Union[int, float, list]] = None,
     transformations: Optional[list] = None,
+    native: bool = False,
     **kwargs,
 ) -> Union[darsia.OpticalImage, list[darsia.OpticalImage]]:
     """Reading functionality from jpg, png, tif format to optical images.
 
-    Args:
-        path (Path or list of such): path(s) to image(s).
-        time (scalar or list of such): user-specified physical times;
-            automatically detected from metadata if 'None'.
-        transformations (list of callables): transformations for 2d images.
+    Parameters
+    ----------
+    path : Path or list of such
+        Path(s) to image(s).
+    time : scalar or list of such
+        User-specified physical times;
+        automatically detected from metadata if 'None'.
+    transformations : list of callables
+        Transformations for 2d images.
+    native : bool
+        Keep the data type resulting from the transformations (the integers of the
+        file, e.g. 8-bit or 16-bit, unless a transformation converts the type) instead
+        of converting to float in the end. The conversion carries no further
+        information, but takes 8 (8-bit) or 4 (16-bit) times the memory. Use
+        `Image.as_float` where floats are needed. Only for single paths.
         keyword arguments:
-            date (datetime): custom datetime; otherwise read from metadata
-            color_space (str): custom color space; RGB is assumed otherwise
-            any arguments accepted by Image
+        date (datetime): custom datetime; otherwise read from metadata
+        color_space (str): custom color space; RGB is assumed otherwise
+        any arguments accepted by Image
 
-    Returns:
+    Returns
+    -------
         OpticalImage (or list of such): converted image, list of such, or
-            space-time image, depending on the flag 'series'.
-
+        space-time image, depending on the flag 'series'.
     """
     # TODO check method for grayscale images. shape of array?
 
     if isinstance(path, Path):
-        # Read single image incl. date from metadata of the image
-        array, date = _read_single_optical_image(path)
-
-        # Use the date only if not provided separately
+        # Read single image; the date from its EXIF data only if not provided
+        with darsia.timed("decode file"):
+            array = _read_single_optical_image(path)
         if "date" not in kwargs:
-            kwargs["date"] = date
+            kwargs["date"] = exif_date(path)
 
         # Enhance metadata
         kwargs["series"] = False
@@ -221,24 +398,28 @@ def imread_from_optical(
             kwargs["color_space"] = "RGB"
 
         # Define image
-        image = darsia.OpticalImage(
-            img=array,
-            time=time,
-            transformations=transformations,
-            **kwargs,
-        ).img_as(float)
+        with darsia.timed("corrections"):
+            image = darsia.OpticalImage(
+                img=array,
+                time=time,
+                transformations=transformations,
+                **kwargs,
+            )
+        if not native:
+            with darsia.timed("convert to float"):
+                image = image.img_as(float)
 
         return image
 
     elif isinstance(path, list):
         # Collection of images
 
-        # Read from file
-        data = [_read_single_optical_image(p) for p in path]
-
-        # Create a space-time optical image through stacking along the time axis
-        space_time_array = np.stack([d[0] for d in data], axis=2)
-        dates = [d[1] for d in data]
+        # Read from file; the dates from the EXIF data only if not provided
+        space_time_array = np.stack(
+            [_read_single_optical_image(p) for p in path], axis=2
+        )
+        if "date" not in kwargs:
+            kwargs["date"] = [exif_date(p) for p in path]
 
         # Fix metadata
         kwargs["series"] = True
@@ -247,7 +428,6 @@ def imread_from_optical(
         # Define image
         image = darsia.OpticalImage(
             img=space_time_array,
-            date=dates,
             time=time,
             transformations=transformations,
             **kwargs,
@@ -258,18 +438,20 @@ def imread_from_optical(
         raise NotImplementedError
 
 
-def _read_single_optical_image(path: Path) -> tuple[np.ndarray, Optional[datetime]]:
+def _read_single_optical_image(path: Path) -> np.ndarray:
     """Utility function for setting up a single optical image.
 
-    Args:
-        path (Path): path to single optical image.
+    Parameters
+    ----------
+    path : Path
+        Path to single optical image.
 
-    Returns:
-        np.ndarray: data array in RGB format
-        date (optional): date
-
+    Returns
+    -------
+    np.ndarray
+        Data array in RGB format.
     """
-    # Read image and convert to RGB and float ([0,1])
+    # Read image and convert to RGB
     try:
         array = cv2.cvtColor(
             cv2.imread(str(path), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGR2RGB
@@ -284,41 +466,7 @@ def _read_single_optical_image(path: Path) -> tuple[np.ndarray, Optional[datetim
         array = cv2.cvtColor(
             cv2.imdecode(img_bytes, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB
         )
-
-    # Prefered: Read time from exif metafile.
-    pil_img = PIL_Image.open(path)
-    exif = pil_img.getexif()
-    if exif.get(306) is not None:
-        # Hardcoded way of retrieving the datetime of "2022:08:29 23:10:27"
-        date = datetime.strptime(exif.get(306), "%Y:%m:%d %H:%M:%S")
-    else:
-        date = None
-
-    # Alternatively, use terminal output.
-    # Credit to: https://stackoverflow.com/questions/27929025/...
-    # ...exif-python-pil-return-empty-dictionary
-    if date is None:
-        try:
-            # The following code requires the ImageMagick package. If not installed,
-            # the following line will raise a NotFileFoundError.
-            output = check_output(f"identify -verbose {str(path)}".split())
-            meta = {}
-            for line in output.splitlines()[:-1]:
-                spl = line.decode().split(":", 1)
-                k, v = spl
-                meta[k.lstrip()] = v.strip()
-
-            date_with_info = meta["date"]
-            spl = date_with_info.split(":", 1)
-            # Hardcoded way of retrieving the datetime of "2022-10-12T11:02:40+02:00"
-            date = datetime.strptime(spl[1][1:], "%Y-%m-%dT%H:%M:%S%z")
-        except FileNotFoundError:
-            print(
-                "Warning: No exif metafile found. "
-                "Please install ImageMagick to read metadata from terminal."
-            )
-
-    return array, date
+    return array
 
 
 # ! ---- DICOM images
@@ -342,22 +490,28 @@ def imread_from_dicom(
     images is not consistent with the matrix indexing of darsia.Image. The
     transformation of coordinate axes is performed here.
 
-    Args:
-        path (Path, or list of such): path to dicom stacks
-        dim (int): spatial dimensionality of the images.
-        transformations (list of callables): transformations.
-        kwargs: keyword arguments.
+    Parameters
+    ----------
+    path : Path, or list of such
+        Path to dicom stacks.
+    dim : int
+        Spatial dimensionality of the images.
+    transformations : list of callables
+        Transformations.
+    **kwargs
+        Keyword arguments.
 
+    Returns
+    -------
+    darsia.Image
+        3d space-time image.
 
+    Raises
+    ------
+    ImportError
+        If pydicom is not installed.
 
     NOTE: Merely scalar data can be handled.
-
-    Returns:
-        darsia.Image: 3d space-time image
-
-    Raises:
-        ImportError: if pydicom is not installed
-
     """
     # ! ---- Image type
 
@@ -540,23 +694,26 @@ def imread_from_vtu(
     shape: tuple[int],
     **kwargs,
 ) -> darsia.Image:
-    """Reading routine for data readible with meshio.
+    """Read data with ``meshio`` and map it onto a pixel grid.
 
-    NOTE: Only for 1d and 2d vtu images. Actually since meshio is used here, any format
-    should work, but it is only tested for vtu images.
+    Only 1d and 2d vtu images are supported. Any format ``meshio`` can read
+    should work in principle, but only vtu is tested.
 
-    Includes mapping onto a pixelated grid.
+    Parameters
+    ----------
+    path : Path or list of Path
+        Path(s) to the file(s).
+    key : str
+        Identifier addressing the data field in the vtu file.
+    shape : tuple of int
+        Shape of the target 2d pixel array, in matrix indexing.
+    **kwargs
+        ``series`` (bool) -- create a time series of images.
 
-    Args:
-        path (Path or list of such): path(s) to file(s).
-        key (str): identifier to address the data in the vtu file.
-        shape (tuple of int): shape of target 2d pixelated array, in matrix indexing.
-            series (bool): flag controlling whether a time series of images
-                is created.
-
-    Returns:
-        darsia.Image: scalar image (space-time if list provided)
-
+    Returns
+    -------
+    darsia.Image
+        Scalar image (space-time if a list of paths is given).
     """
     if isinstance(path, Path):
         # Read from file
@@ -588,23 +745,32 @@ def imread_from_vtu(
 def _read_single_vtu_image(
     path: Path, key: str, shape: tuple[int], **kwargs
 ) -> tuple[np.ndarray, dict]:
-    """Utility function for setting up a single vtu image.
+    """Set up a single vtu image.
 
-    Args:
-        path (Path): path to single vtu file.
-        key (str): key to address data.
-        shape (tuple of int): shape of target 2d pixelated array, in matrix indexing.
-            series (bool): flag controlling whether a time series of images
-                is created.
+    Parameters
+    ----------
+    path : Path
+        Path to the single vtu file.
+    key : str
+        Key addressing the data field.
+    shape : tuple of int
+        Shape of the target 2d pixel array, in matrix indexing.
+    **kwargs
+        ``series`` (bool) -- create a time series of images.
 
-    Returns:
-        np.ndarray: data array
-        dict: meta
+    Returns
+    -------
+    numpy.ndarray
+        Data array.
+    dict
+        Metadata.
 
-    Raises:
-        ImportError: if meshio is not installed
-        NotImplementedError: if 3d VTU image is provided.
-
+    Raises
+    ------
+    ImportError
+        If meshio is not installed.
+    NotImplementedError
+        If a 3d VTU image is provided.
     """
     try:
         import meshio
@@ -680,13 +846,18 @@ def _resample_data(
 ) -> np.ndarray:
     """Sampling of data on arbitrary mesh to regular voxel grids (in 2d and 3d).
 
-    Args:
-        data (array): data array.
-        points (array): coordinates of triangulation.
-        cells (array): connectivity of triangulation.
-        shape (tuple of int): size of the target quad mesh in matrix indexing.
-        meta (dict): meta data dictionary associated to image.
-
+    Parameters
+    ----------
+    data : array
+        Data array.
+    points : array
+        Coordinates of triangulation.
+    cells : array
+        Connectivity of triangulation.
+    shape : tuple of int
+        Size of the target quad mesh in matrix indexing.
+    meta : dict
+        Meta data dictionary associated to image.
     """
     # Fetch meta data
     dim = meta["space_dim"]
@@ -792,22 +963,34 @@ def _embed_data(
         of the lower dimensional object. One can imagine, that a weighted
         interpolation approach is more accurate. TODO.
 
-    Args:
-        data (array): data array.
-        points (array): coordinates of triangulation.
-        cells (array): connectivity of triangulation.
-        shape (tuple of int): size of the target quad mesh in matrix indexing.
-        meta (dict): meta data dictionary associated to image.
-        width (float): width of the lower dimensional object.
+    Parameters
+    ----------
+    data : array
+        Data array.
+    points : array
+        Coordinates of triangulation.
+    cells : array
+        Connectivity of triangulation.
+    shape : tuple of int
+        Size of the target quad mesh in matrix indexing.
+    meta : dict
+        Meta data dictionary associated to image.
+    width : float
+        Width of the lower dimensional object.
 
-    Returns:
-        np.ndarray: embedded data array complying with embedded space.
-        list of float: dimenions of embedded data (Cartesian indexing)
-        list of float: Cartesian coordinates of the voxel origin of the embedded data.
+    Returns
+    -------
+    np.ndarray
+        Embedded data array complying with embedded space.
+    list of float
+        Dimenions of embedded data (Cartesian indexing).
+    list of float
+        Cartesian coordinates of the voxel origin of the embedded data.
 
-    Raises:
-        NotImplementedError: if ambient dimension is not 2d.
-
+    Raises
+    ------
+    NotImplementedError
+        If ambient dimension is not 2d.
     """
     # Fetch meta data
     dim = meta["space_dim"]

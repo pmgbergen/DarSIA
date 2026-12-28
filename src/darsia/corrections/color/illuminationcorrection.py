@@ -31,11 +31,13 @@ class IlluminationCorrection(darsia.BaseCorrection):
     ) -> list[tuple[slice, ...]]:
         """Select random samples for illumination correction.
 
-        Args:
-            mask: Mask to restrict sampling to certain areas.
-            config: Configuration for the illumination correction, containing parameters
-                such as sample width and number of samples.
-
+        Parameters
+        ----------
+        mask : darsia.Image | np.ndarray
+            Mask to restrict sampling to certain areas.
+        config : IlluminationCorrectionConfig
+            Configuration for the illumination correction, containing parameters
+            such as sample width and number of samples.
         """
         # Fix random seed for reproducibility.
         np.random.seed(config.seed)
@@ -97,19 +99,31 @@ class IlluminationCorrection(darsia.BaseCorrection):
     ):
         """Initialize an illumination correction.
 
-        Args:
-            base: Image or list of images to use for correction.
-            sample_groups: List of groups of samples, where each group is a list of slices
-                defining the sample regions.
-            mask: Mask to restrict sampling to certain areas (optional).
-            outliers: Fraction of outliers to remove from samples (default: 0.0).
-            filter: Callable to apply to the sampled colors (default: identity).
-            colorspace: Colorspace to use for sampling and correction (default: "hsl-scalar").
-            interpolation: Interpolation method for correction (default: "quartic").
-            bounds: Bounds for the illumination correction factors (default: (0.5, 2.0)).
-            show_plot: Whether to show diagnostic plots during setup (default: False).
-            log: Path to save logs or diagnostic plots (optional).
-
+        Parameters
+        ----------
+        base : darsia.Image | list[darsia.Image]
+            Image or list of images to use for correction.
+        sample_groups : list[list[tuple[slice, ...]]]
+            List of groups of samples, where each group is a list of slices
+            defining the sample regions.
+        mask : darsia.Image | np.ndarray | None
+            Mask to restrict sampling to certain areas (optional).
+        outliers : float
+            Fraction of outliers to remove from samples (default: 0.0).
+        filter : callable
+            Callable to apply to the sampled colors (default: identity).
+        colorspace : str
+            Colour space for sampling and correction: one of ``"rgb"``,
+            ``"rgb-scalar"``, ``"lab"``, ``"lab-scalar"``, ``"hsl"``,
+            ``"hsl-scalar"``, ``"gray"`` (default: ``"hsl-scalar"``).
+        interpolation : Literal['rbf', 'quartic', 'illumination']
+            Interpolation method for correction (default: "quartic").
+        bounds : tuple[float, float]
+            Bounds for the illumination correction factors (default: (0.5, 2.0)).
+        show_plot : bool
+            Whether to show diagnostic plots during setup (default: False).
+        log : Path | None
+            Path to save logs or diagnostic plots (optional).
         """
         # Cache input parameters
         if isinstance(base, darsia.Image):
@@ -117,21 +131,23 @@ class IlluminationCorrection(darsia.BaseCorrection):
 
         # Convert image to requested format
         self.colorspace = colorspace.lower()
-        images = self._convert_images(base)
+        with darsia.timed("illumination: colour conversion"):
+            images = self._convert_images(base)
 
         # Fetch characteristic colors from samples
         characteristic_colors = {}
         # reference_colors = []
-        for group_id, samples in enumerate(sample_groups):
-            for image_id, image in enumerate(images):
-                colors = darsia.extract_characteristic_data(
-                    signal=image,
-                    mask=mask,
-                    samples=samples,
-                    filter=filter,
-                    show_plot=show_plot,
-                )
-                characteristic_colors[(group_id, image_id)] = colors
+        with darsia.timed("illumination: sample colours (k-means)"):
+            for group_id, samples in enumerate(sample_groups):
+                for image_id, image in enumerate(images):
+                    colors = darsia.extract_characteristic_data(
+                        signal=image,
+                        mask=mask,
+                        samples=samples,
+                        filter=filter,
+                        show_plot=show_plot,
+                    )
+                    characteristic_colors[(group_id, image_id)] = colors
 
         # Find skipped groups
         skipped_groups = []
@@ -305,21 +321,24 @@ class IlluminationCorrection(darsia.BaseCorrection):
 
         logger.info("Starting optimization for illumination correction...")
         tic = time.time()
-        opt_result = scipy.optimize.minimize(
-            objective_function,
-            np.ones(num_vars),
-            bounds=vector_bounds,
-            # method="Powell", # slower for large number of samples
-            method="L-BFGS-B",
-            tol=1e-6,
-            options={"maxiter": 1000, "disp": True, "ftol": 1e-10, "gtol": 1e-8},
-        )
+        with darsia.timed("illumination: optimization"):
+            opt_result = scipy.optimize.minimize(
+                objective_function,
+                np.ones(num_vars),
+                bounds=vector_bounds,
+                # method="Powell", # slower for large number of samples
+                method="L-BFGS-B",
+                tol=1e-6,
+                options={"maxiter": 1000, "disp": True, "ftol": 1e-10, "gtol": 1e-8},
+            )
         toc = time.time()
         logger.info(
-            f"Finished optimization for illumination correction in {toc - tic} seconds."
+            f"Finished optimization for illumination correction in {toc - tic} seconds "
+            f"({opt_result.nfev} evaluations of the objective)."
         )
         reshaped_scaling = np.reshape(opt_result.x, (-1, color_components))
-        self.local_scaling = _interpolate_scaling(reshaped_scaling, base[0])
+        with darsia.timed("illumination: interpolation to the image"):
+            self.local_scaling = _interpolate_scaling(reshaped_scaling, base[0])
 
         # Evaluate deviation for all samples (skip empty/skipped groups).
         for group_id, samples in enumerate(sample_groups):
@@ -352,6 +371,21 @@ class IlluminationCorrection(darsia.BaseCorrection):
                     f"""{original_deviation} -> {corrected_deviation}"""
                 )
 
+        with darsia.timed("illumination: figures"):
+            self._save_figures(
+                base, mask, sample_groups, reshaped_scaling, show_plot, log
+            )
+
+    def _save_figures(
+        self,
+        base: list[darsia.Image],
+        mask: darsia.Image | np.ndarray | None,
+        sample_groups: list[list[tuple[slice, ...]]],
+        reshaped_scaling: np.ndarray,
+        show_plot: bool,
+        log: Path | None,
+    ) -> None:
+        """Diagnostic figures: scaling, samples, before and after."""
         # Plot the determined scaling
         fig, ax = plt.subplots()
         ax.imshow(self.local_scaling[0].img)
@@ -452,12 +486,15 @@ class IlluminationCorrection(darsia.BaseCorrection):
         Conversion is based on attributes:
             - colorspace: the target colorspace for the conversion
 
-        Args:
-            base_images (list[darsia.Image]): list of base images
+        Parameters
+        ----------
+        base_images : list[darsia.Image]
+            List of base images.
 
-        Returns:
-            list[np.ndarray]: list of converted images
-
+        Returns
+        -------
+        list[np.ndarray]
+            List of converted images.
         """
         if self.colorspace in ["rgb", "rgb-scalar"]:
             images = [skimage.img_as_float(base.img) for base in base_images]
@@ -499,12 +536,15 @@ class IlluminationCorrection(darsia.BaseCorrection):
     def correct_array(self, img: np.ndarray) -> np.ndarray:
         """Rescale an array using local WB.
 
-        Args:
-            img (np.ndarray): input image
+        Parameters
+        ----------
+        img : np.ndarray
+            Input image.
 
-        Returns:
-            np.ndarray: corrected image
-
+        Returns
+        -------
+        np.ndarray
+            Corrected image.
         """
         img_wb = img.copy()
         if img.shape[-1] == 1:
@@ -524,9 +564,10 @@ class IlluminationCorrection(darsia.BaseCorrection):
     def save(self, path: Path) -> None:
         """Save the illumination correction to a file.
 
-        Args:
-            path (Path): path to the file
-
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
         """
         # Make sure the parent directory exists
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -545,9 +586,10 @@ class IlluminationCorrection(darsia.BaseCorrection):
     def load(self, path: Path) -> None:
         """Load the illumination correction from a file.
 
-        Args:
-            path (Path): path to the file
-
+        Parameters
+        ----------
+        path : Path
+            Path to the file.
         """
         # Make sure the file exists
         if not path.is_file():

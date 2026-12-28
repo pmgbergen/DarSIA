@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import darsia
@@ -11,7 +11,6 @@ from darsia.signals.color.color_embedding import (
     ColorEmbeddingBasis,
     ColorEmbeddingRuntime,
     ColorEmbeddingTransform,
-    calibration_basis_folder,
 )
 
 
@@ -32,47 +31,53 @@ class ColorPathEmbedding(ColorEmbedding):
     embedding_id: str
     mode: darsia.ColorMode
     basis: ColorEmbeddingBasis
-    calibration_root: Path
-    num_segments: int = 1
-    ignore_labels: list[int] = field(default_factory=list)
-    resolution: int = 51
-    threshold_baseline: float = 0.0
-    threshold_calibration: float = 0.0
-    baseline_data: object | None = None
-    data: object | None = None
+    root: Path
     reference_label: int = 0
-    rois: list[str] = field(default_factory=list)
-    ignore_baseline_spectrum: str = "expanded"
-    histogram_weighting: str = "threshold"
-    calibration_mode: str = "auto"
 
     @property
-    def color_paths_folder(self) -> Path:
-        return (
-            self.calibration_root / "color_paths" / calibration_basis_folder(self.basis)
-        )
+    def color_paths_csv_file(self) -> Path:
+        """Color-paths CSV file path."""
+        return self.root / "color_paths.csv"
+
+    @property
+    def metadata_file(self) -> Path:
+        """Calibration metadata file path."""
+        return self.root / "metadata.json"
+
+    @property
+    def figures_folder(self) -> Path:
+        """Diagnostic figures folder."""
+        return self.root / "figures"
 
     @property
     def baseline_color_spectrum_folder(self) -> Path:
-        return self.calibration_root / "baseline_color_spectrum"
+        return self.root / "baseline_color_spectrum"
 
-    @property
-    def color_range_file(self) -> Path:
-        return self.calibration_root / "color_range"
+    def calibration_folder(self, quantity: str) -> Path:
+        """Calibration folder of a quantity (signal interpretation).
 
-    @property
-    def color_to_mass_folder(self) -> Path:
-        return (
-            self.calibration_root
-            / "color_to_mass"
-            / calibration_basis_folder(self.basis)
-        )
+        Calibrations are stored per quantity below the color path, so one color path
+        can carry several interpretations.
+
+        Parameters
+        ----------
+        quantity : str
+            Physical quantity the color path signal is interpreted as, e.g. "mass"
+            (CO2) or "concentration_aq" (tracer). It names the subfolder below
+            "interpolation" and matches ``Interpretation.quantity`` of the
+            selected fluid preset.
+
+        Returns
+        -------
+            Folder holding the calibration of this quantity.
+        """
+        return self.root / "interpolation" / quantity
 
     def canonical_transform(
         self, runtime: ColorEmbeddingRuntime
     ) -> ColorEmbeddingTransform:
         labels = self.get_labels(runtime)
-        color_paths = darsia.LabelColorPathMap.load(self.color_paths_folder)
+        color_paths = darsia.LabelColorPathMap.load_csv(self.color_paths_csv_file)
         interpolation = {
             label: darsia.ColorPathInterpolation(
                 color_path=path,
@@ -86,7 +91,6 @@ class ColorPathEmbedding(ColorEmbedding):
                 darsia.HeterogeneousModel(
                     interpolation,
                     labels,
-                    ignore_labels=self.ignore_labels,
                 )
             ]
         )

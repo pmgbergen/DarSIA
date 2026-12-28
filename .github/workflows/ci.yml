@@ -16,30 +16,102 @@ on:
 
 # A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  build-with-petsc:
+  static-checks:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
-
-    # https://help.github.com/en/actions/language-and-framework-guides/using-python-with-github-actions#specifying-a-python-version
-    strategy:
-      matrix:
-        python-version:  ["3.12"]
-      # Complete all versions in matrix even if one fails.
-      fail-fast: false
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
 
-    - name: Setup Python ${{ matrix.python-version}}
-      uses: actions/setup-python@v2
+    - name: Setup Python
+      uses: actions/setup-python@v5
       with:
-        python-version: ${{ matrix.python-version}}
+        python-version: "3.12"
         architecture: x64
 
     - name: Install uv
       uses: astral-sh/setup-uv@v5
       with:
         enable-cache: true
+
+    - name: Install DarSIA
+      run: uv sync --extra dev
+
+    - name: black
+      if: ${{ always() }}
+      run: uv run black --check src
+
+    - name: flake8
+      if: ${{ always() }}
+      run: uv run flake8 src
+
+    - name: isort
+      if: ${{ always() }}
+      run: uv run isort --check src
+
+    # Enforces NumPy-docstring-style conventions on all of src/darsia.
+    # Config in pyproject.toml ([tool.numpydoc_validation]).
+    - name: numpydoc lint
+      if: ${{ always() }}
+      run: uv run numpydoc lint $(git ls-files 'src/darsia/**/*.py')
+
+  build-without-petsc:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+      fail-fast: false
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+        architecture: x64
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+
+    - name: Work around flaky Azure apt mirror
+      run: echo "https://archive.ubuntu.com/ubuntu" | sudo tee /etc/apt/apt-mirrors.txt
+
+    - name: Install Qt system libraries
+      uses: tlambert03/setup-qt-libs@v1
+
+    - name: Install DarSIA
+      run: uv sync --extra dev
+
+    - name: pytest
+      if: ${{ always() }}
+      run: uv run pytest
+      
+  pytest-with-petsc:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    strategy:
+      matrix:
+        python-version: ["3.12"]
+      fail-fast: true
+      
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+        architecture: x64
+
+    - name: Work around flaky Azure apt mirror
+      run: echo "https://archive.ubuntu.com/ubuntu" | sudo tee /etc/apt/apt-mirrors.txt
+
+    - name: Install Qt system libraries
+      uses: tlambert03/setup-qt-libs@v1
 
     - name: Install petsc dependencies
       run: |
@@ -48,77 +120,8 @@ jobs:
         pip install numpy mpi4py
         PETSC_CONFIGURE_OPTIONS="--download-hypre --download-mumps --download-parmetis --download-ml --download-metis --download-scalapack" pip install petsc petsc4py
 
-    - name: Install DarSIA (with petsc, push only)
-      if: github.event_name == 'push'
-      run: uv sync --extra dev
-
     - name: Install DarSIA
-      if: github.event_name != 'push'
-      run: uv sync --extra dev
-
-    - name: black
-      if: ${{ always() }}
-      run: uv run black --check src
-
-    - name: flake8
-      if: ${{ always() }}
-      run: uv run flake8 src
-
-    # - name: mypy
-    #   if: ${{ always() }}
-    #   run: uv run mypy src
-
-    - name: isort
-      if: ${{always()}}
-      run: uv run isort --check src
+      run: pip install .[dev]
 
     - name: pytest
-      if: ${{always()}}
-      run: uv run pytest
-
-  build-without-petsc:
-    runs-on: ubuntu-latest
-
-    # https://help.github.com/en/actions/language-and-framework-guides/using-python-with-github-actions#specifying-a-python-version
-    strategy:
-      matrix:
-        python-version:  ["3.12"]
-      # Complete all versions in matrix even if one fails.
-      fail-fast: false
-
-    steps:
-    - uses: actions/checkout@v2
-
-    - name: Setup Python ${{ matrix.python-version}}
-      uses: actions/setup-python@v2
-      with:
-        python-version: ${{ matrix.python-version}}
-        architecture: x64
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@v5
-      with:
-        enable-cache: true
-
-    - name: Install DarSIA
-      run: uv sync --extra dev
-
-    - name: black
-      if: ${{ always() }}
-      run: uv run black --check src
-
-    - name: flake8
-      if: ${{ always() }}
-      run: uv run flake8 src
-
-    # - name: mypy
-    #   if: ${{ always() }}
-    #   run: mypy src
-
-    - name: isort
-      if: ${{always()}}
-      run: uv run isort --check src
-
-    - name: pytest
-      if: ${{always()}}
-      run: uv run pytest
+      run: pytest

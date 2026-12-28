@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from .data_registry import DataRegistry
+from ._key_list_sources import FORMAT_SOURCES, REGISTRY_SOURCES, ROI_SOURCES
 from .format_registry import FormatRegistry
-from .roi_registry import RoiRegistry
-from .time_data import TimeData
+from .roi_registry import RoiRegistry, _load_roi_key_list
 from .utils import _convert_none, _get_key, _get_section, _get_section_from_toml
 
 
 @dataclass
 class HelperRoiConfig:
     """Configuration for ROI helper."""
-
-    mode: str = "none"
-    data: TimeData | None = None
 
     SUPPORTED_MODES = {
         "none",
@@ -28,16 +24,37 @@ class HelperRoiConfig:
         "mass_g",
         "mass_aq",
         "rescaled_mass",
+        "rescaled_mass_g",
+        "rescaled_mass_aq",
         "rescaled_saturation_g",
         "rescaled_concentration_aq",
     }
+
+    mode: str = field(
+        default="none",
+        metadata={
+            "name": "Mode",
+            "help": "Analysis mode used to resolve the scalar field for ROI helper.",
+            "options": sorted(SUPPORTED_MODES),
+        },
+    )
+    """Mode for ROI helper."""
+    data_selection: str | list[str] | None = field(
+        default=None,
+        metadata={
+            "name": "Data selection",
+            "help": "Registry key name(s) whose data is unioned for ROI helper.",
+            "widget": "key_list",
+            "key_list_sources": REGISTRY_SOURCES,
+        },
+    )
+    """Name(s) of data registry entries to use for ROI helper."""
 
     def load(
         self,
         sec: dict,
         *,
         data: Path | None,
-        data_registry: DataRegistry | None,
     ) -> "HelperRoiConfig":
         """Load ROI-helper configuration into this instance and return ``self``."""
         sub_sec = _get_section(sec, "roi")
@@ -50,9 +67,15 @@ class HelperRoiConfig:
                 f"Unsupported helper.roi.mode '{self.mode}'. Supported modes: "
                 f"{', '.join(sorted(self.SUPPORTED_MODES))}."
             )
-        self.data = (
-            data_registry.resolve(sub_sec.get("data")) if data_registry else None
+
+        # Load data selection
+        self.data_selection = _get_key(
+            sub_sec, "data_selection", required=False, default=None
         )
+        if self.data_selection is None:
+            self.data_selection = _get_key(
+                sub_sec, "data", required=False, default=None
+            )
         return self
 
 
@@ -60,16 +83,29 @@ class HelperRoiConfig:
 class HelperRoiViewerConfig:
     """Configuration for ROI viewer helper."""
 
-    data: TimeData | None = None
+    data_selection: str | list[str] | None = field(
+        default=None,
+        metadata={
+            "name": "Data selection",
+            "help": "Registry key name(s) whose data is unioned for ROI viewer helper.",
+            "widget": "key_list",
+            "key_list_sources": REGISTRY_SOURCES,
+        },
+    )
+    """Name(s) of data registry entries to use for ROI viewer helper."""
 
     def load(
         self,
         sec: dict,
         *,
         data: Path | None,
-        data_registry: DataRegistry | None,
     ) -> "HelperRoiViewerConfig":
-        self.data = data_registry.resolve(sec.get("data")) if data_registry else None
+        # Load data selection
+        self.data_selection = _get_key(
+            sec, "data_selection", required=False, default=None
+        )
+        if self.data_selection is None:
+            self.data_selection = _get_key(sec, "data", required=False, default=None)
         return self
 
 
@@ -77,22 +113,74 @@ class HelperRoiViewerConfig:
 class HelperResultsConfig:
     """Configuration for result reader helper."""
 
-    data: TimeData | None = None
-    mode: str = "rescaled_mass"
-    format: str = "npz"
-    cmap: str | None = None
-    roi: list[str] | None = None
+    data_selection: str | list[str] | None = field(
+        default=None,
+        metadata={
+            "name": "Data selection",
+            "help": "Registry key name(s) whose data is unioned for results helper.",
+            "widget": "key_list",
+            "key_list_sources": REGISTRY_SOURCES,
+        },
+    )
+    """Name(s) of data registry entries to use for results helper."""
+    mode: str = field(
+        default="rescaled_mass",
+        metadata={
+            "name": "Mode",
+            "help": "Analysis mode of the results to read back and visualize.",
+            "placeholder": "e.g., rescaled_mass",
+            "options": sorted(HelperRoiConfig.SUPPORTED_MODES - {"none"}),
+        },
+    )
+    """Mode of the results helper."""
+    format: str = field(
+        default="npz",
+        metadata={
+            "name": "Result format",
+            "help": (
+                "Export format for the results helper. Must resolve to csv or "
+                "npz (required for read-back)."
+            ),
+            "widget": "key_list",
+            "key_list_sources": FORMAT_SOURCES,
+            "format_types": {"csv", "npz"},
+            "max_rows": 1,
+        },
+    )
+    cmap: str | None = field(
+        default=None,
+        metadata={
+            "name": "Colormap",
+            "help": "Optional colormap override for result visualization.",
+            "placeholder": "e.g., viridis",
+        },
+    )
+    """Colormap for result visualization."""
+    roi: list[str] | None = field(
+        default=None,
+        metadata={
+            "name": "ROI",
+            "help": "ROI name for result visualization.",
+            "widget": "key_list",
+            "key_list_sources": ROI_SOURCES,
+        },
+    )
 
     def load(
         self,
         sec: dict,
         *,
         data: Path | None,
-        data_registry: DataRegistry | None,
         format_registry: FormatRegistry | None,
         roi_registry: RoiRegistry | None,
     ) -> "HelperResultsConfig":
-        self.data = data_registry.resolve(sec.get("data")) if data_registry else None
+        # Load data selection
+        self.data_selection = _get_key(
+            sec, "data_selection", required=False, default=None
+        )
+        if self.data_selection is None:
+            self.data_selection = _get_key(sec, "data", required=False, default=None)
+
         self.mode = str(_get_key(sec, "mode", required=True, type_=str)).strip()
         if self.mode == "":
             raise ValueError("helper.results.mode must be a non-empty string.")
@@ -127,31 +215,14 @@ class HelperResultsConfig:
         if self.cmap == "":
             self.cmap = None
 
-        roi_value = _convert_none(_get_key(sec, "roi", default=None, required=False))
-        if roi_value is None:
-            self.roi = None
-        else:
-            if isinstance(roi_value, str):
-                roi_keys = [roi_value]
-            elif isinstance(roi_value, list):
-                roi_keys = [str(key) for key in roi_value]
-            else:
-                raise ValueError(
-                    "helper.results.roi must be None, a string, or a list of strings."
-                )
-            if roi_registry is None:
-                raise ValueError(
-                    "helper.results.roi references ROI keys, but no ROI registry "
-                    "is available. Define top-level [roi.*] entries."
-                )
-            resolved = roi_registry.resolve_rois(roi_keys)
-            missing = [key for key in roi_keys if key not in resolved]
-            if missing:
-                raise ValueError(
-                    f"helper.results.roi contains non-plain ROI entries or unknown keys: "
-                    f"{missing}"
-                )
-            self.roi = roi_keys
+        self.roi = _load_roi_key_list(
+            sec,
+            "roi",
+            context="helper.results.roi",
+            roi_registry=roi_registry,
+            allow_str=True,
+            none_if_absent=True,
+        )
 
         return self
 
@@ -160,21 +231,29 @@ class HelperResultsConfig:
 class HelperColorConfig:
     """Configuration for color helper."""
 
-    data: TimeData | None = None
+    data_selection: str | list[str] | None = field(
+        default=None,
+        metadata={
+            "name": "Data selection",
+            "help": "Registry key name(s) whose data is unioned for color helper.",
+            "widget": "key_list",
+            "key_list_sources": REGISTRY_SOURCES,
+        },
+    )
+    """Name(s) of data registry entries to use for color helper."""
 
     def load(
         self,
         sec: dict,
         *,
         data: Path | None,
-        data_registry: DataRegistry | None,
-        helper_data: TimeData | None = None,
     ) -> "HelperColorConfig":
-        del data
-        if "data" in sec and data_registry is not None:
-            self.data = data_registry.resolve(sec.get("data"))
-        else:
-            self.data = helper_data
+        # Load data selection
+        self.data_selection = _get_key(
+            sec, "data_selection", required=False, default=None
+        )
+        if self.data_selection is None:
+            self.data_selection = _get_key(sec, "data", required=False, default=None)
         return self
 
 
@@ -182,31 +261,51 @@ class HelperColorConfig:
 class HelperConfig:
     """Configuration for helper workflows."""
 
-    data: TimeData | None = None
-    roi: HelperRoiConfig | None = None
-    roi_viewer: HelperRoiViewerConfig | None = None
-    results: HelperResultsConfig | None = None
-    color: HelperColorConfig | None = None
+    data_selection: str | list[str] | None = field(
+        default=None,
+        metadata={
+            "name": "Data selection",
+            "help": "Registry key name(s) whose data is unioned for helper.",
+            "widget": "key_list",
+            "key_list_sources": REGISTRY_SOURCES,
+        },
+    )
+    """Name(s) of data registry entries to use for helper."""
+    roi: HelperRoiConfig | None = field(default=None, metadata={"name": "ROI helper"})
+    """ROI helper configuration."""
+    roi_viewer: HelperRoiViewerConfig | None = field(
+        default=None, metadata={"name": "ROI viewer helper"}
+    )
+    """ROI viewer helper configuration."""
+    results: HelperResultsConfig | None = field(
+        default=None, metadata={"name": "Results helper"}
+    )
+    """Results helper configuration."""
+    color: HelperColorConfig | None = field(
+        default=None, metadata={"name": "Color helper"}
+    )
+    """Color helper configuration."""
 
     def load(
         self,
         path: Path | list[Path],
         *,
         data: Path | None,
-        data_registry: DataRegistry | None,
         format_registry: FormatRegistry | None = None,
         roi_registry: RoiRegistry | None = None,
     ) -> "HelperConfig":
         sec = _get_section_from_toml(path, "helper")
-        if "data" in sec and data_registry is not None:
-            self.data = data_registry.resolve(sec.get("data"))
-        else:
-            self.data = None
+
+        # Load data selection
+        self.data_selection = _get_key(
+            sec, "data_selection", required=False, default=None
+        )
+        if self.data_selection is None:
+            self.data_selection = _get_key(sec, "data", required=False, default=None)
         try:
             self.roi = HelperRoiConfig().load(
                 sec,
                 data=data,
-                data_registry=data_registry,
             )
         except KeyError:
             self.roi = None
@@ -216,16 +315,6 @@ class HelperConfig:
             self.roi_viewer = HelperRoiViewerConfig().load(
                 _get_section(sec, "roi_viewer"),
                 data=data,
-                data_registry=data_registry,
-            )
-        elif "data" in sec and set(sec.keys()).issubset({"data", "roi", "results"}):
-            # Shorthand support:
-            # [helper]
-            # data = ["registry_key"]
-            self.roi_viewer = HelperRoiViewerConfig().load(
-                sec,
-                data=data,
-                data_registry=data_registry,
             )
 
         self.results = None
@@ -233,7 +322,6 @@ class HelperConfig:
             self.results = HelperResultsConfig().load(
                 _get_section(sec, "results"),
                 data=data,
-                data_registry=data_registry,
                 format_registry=format_registry,
                 roi_registry=roi_registry,
             )
@@ -243,7 +331,5 @@ class HelperConfig:
             self.color = HelperColorConfig().load(
                 _get_section(sec, "color"),
                 data=data,
-                data_registry=data_registry,
-                helper_data=self.data,
             )
         return self

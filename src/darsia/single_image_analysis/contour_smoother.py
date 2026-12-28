@@ -78,12 +78,14 @@ class ContourSmoother(ABC):
     def __call__(self, contour: Contour) -> Contour:
         """Main entry point.
 
-        Args:
-            contour: OpenCV contour (N,1,2) or (N,2).
+        Parameters
+        ----------
+        contour : Contour
+            OpenCV contour (N,1,2) or (N,2).
 
-        Returns:
+        Returns
+        -------
             Smoothed contour in OpenCV format (N,1,2) with integer coordinates.
-
         """
         xy = _as_xy(contour)
         out_xy = self._smooth_xy(xy)
@@ -94,12 +96,14 @@ class ContourSmoother(ABC):
     def _smooth_xy(self, xy: np.ndarray) -> np.ndarray:
         """Main method.
 
-        Args:
-            xy: Nx2 array of contour points as floats.
+        Parameters
+        ----------
+        xy : np.ndarray
+            Nx2 array of contour points as floats.
 
-        Returns:
+        Returns
+        -------
             Nx2 array of smoothed contour points as floats.
-
         """
         raise NotImplementedError
 
@@ -275,8 +279,12 @@ class SavitzkyGolaySmoother(ContourSmoother):
     """
     Savitzky–Golay contour smoothing (requires SciPy).
 
-    window_length: odd integer, automatically adjusted to be valid for N
+    window_length: odd integer (an even value is increased by one), at least 3
     polyorder: must be < window_length, automatically clamped
+
+    Contours with fewer points than the window are returned unchanged: a window
+    covering the whole contour fits a single polynomial to it, which deforms the
+    (closed) contour instead of smoothing it.
     """
 
     def __init__(self, window_length: int = 11, polyorder: int = 3):
@@ -285,15 +293,13 @@ class SavitzkyGolaySmoother(ContourSmoother):
 
     def _smooth_xy(self, xy: np.ndarray) -> np.ndarray:
         n = len(xy)
-        if n < 3:
-            return xy
 
-        # --- make window_length valid: odd, >=3, <= n ---
+        # --- make window_length valid: odd, >=3 ---
         wl = max(3, self.window_length)
         if wl % 2 == 0:
             wl += 1
-        if wl > n:
-            wl = n if n % 2 == 1 else max(3, n - 1)
+        if n < wl:
+            return xy
 
         # --- make polyorder valid: < window_length ---
         po = min(self.polyorder, wl - 1)

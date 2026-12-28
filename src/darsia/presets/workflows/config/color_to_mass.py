@@ -8,16 +8,16 @@ from warnings import warn
 
 from darsia.signals.color.color_embedding import (
     ColorEmbeddingBasis,
-    calibration_basis_folder,
     parse_color_embedding_basis,
 )
 
 from .data_registry import DataRegistry
+from .roi_registry import RoiRegistry, _load_roi_key_list
 from .time_data import TimeData
 from .utils import _get_key, _get_section_from_toml
 
 if TYPE_CHECKING:
-    from .roi_registry import RoiRegistry
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +28,7 @@ class ColorToMassConfig:
 
     mode: str = "manual"
     """Calibration mode (e.g., 'manual', 'automatic')."""
-    fluid: str | None = "co2"
-    """Fluid type for mass analysis (e.g., 'tracer', 'co2')."""
-    data: TimeData | None = None
+    data: TimeData | None = field(default=None, metadata={"hidden": True})
     """Calibration data configuration."""
     calibration_folder: Path = field(default_factory=Path)
     """Path to the calibration folder."""
@@ -51,20 +49,23 @@ class ColorToMassConfig:
     ) -> "ColorToMassConfig":
         """Load color to mass config from a toml file from [section].
 
-        Args:
-            path: Path to the TOML file.
-            data: Path to the data folder.
-            results: Path to the results folder.
-            data_registry: Optional global :class:`DataRegistry` for resolving
-                ``data = "key"`` or ``data = ["key1", "key2"]`` references.
-
+        Parameters
+        ----------
+        path : Path
+            Path to the TOML file.
+        data : Path | None
+            Path to the data folder.
+        results : Path | None
+            Path to the results folder.
+        data_registry : DataRegistry | None
+            Optional global :class:`DataRegistry` for resolving
+            ``data = "key"`` or ``data = ["key1", "key2"]`` references.
         """
         # Get section
         sec = _get_section_from_toml(path, "color_to_mass")
 
-        # Mode and fluid
+        # Mode
         self.mode = _get_key(sec, "mode", default="manual", required=False, type_=str)
-        self.fluid = _get_key(sec, "fluid", default="co2", required=False, type_=str)
         self.basis = parse_color_embedding_basis(
             _get_key(
                 sec, "basis", default=ColorEmbeddingBasis.LABELS.value, required=False
@@ -73,7 +74,12 @@ class ColorToMassConfig:
         self.threshold = _get_key(
             sec, "threshold", default=0.2, required=False, type_=float
         )
-        self.rois = _get_key(sec, "rois", default=[], required=False, type_=list)
+        self.rois = _load_roi_key_list(
+            sec,
+            "rois",
+            context="color_to_mass.rois",
+            roi_registry=roi_registry,
+        )
 
         # Calibration data – centralized selector resolution.
         try:
@@ -91,25 +97,7 @@ class ColorToMassConfig:
         if not self.calibration_folder:
             assert results is not None
             self.calibration_folder = (
-                results
-                / "calibration"
-                / "color_to_mass"
-                / calibration_basis_folder(self.basis)
+                results / "calibration" / "color_to_mass" / f"from_{self.basis.value}"
             )
-
-        # Handle inline [color_to_mass.roi.*] sub-sections: parse and inject into
-        # the shared registry for key-based lookup.
-        if "roi" in sec and isinstance(sec["roi"], dict) and roi_registry is not None:
-            from .roi import RoiAndLabelConfig, RoiConfig
-
-            for key, entry in sec["roi"].items():
-                roi_obj: RoiConfig | RoiAndLabelConfig
-                if "label" in entry:
-                    roi_obj = RoiAndLabelConfig().load(entry)
-                else:
-                    roi_obj = RoiConfig().load(entry)
-                roi_registry.register(key, roi_obj)
-                if key not in self.rois:
-                    self.rois.append(key)
 
         return self

@@ -12,9 +12,12 @@ from matplotlib.widgets import Button
 
 import darsia
 from darsia.presets.workflows.analysis.analysis_context import select_image_paths
-from darsia.presets.workflows.analysis.image_export_formats import ImageExportFormats
+from darsia.presets.workflows.analysis.colormaps import resolve_cmap
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.format_registry import ImageExportFormat
+from darsia.presets.workflows.config.physics import check_fluid_modes
+from darsia.presets.workflows.config.sections import required_sections
+from darsia.presets.workflows.results_folder import field_map_folder
 from darsia.presets.workflows.rig import Rig
 
 logger = logging.getLogger(__name__)
@@ -54,7 +57,7 @@ def _resolve_result_format(
         spec = specs[0]
     else:
         key = format_key.strip().lower()
-        spec = ImageExportFormat(type=key, identifier=key)
+        spec = ImageExportFormat(type=key, name=key)
     if spec.type not in {"npz", "csv"}:
         raise ValueError("ResultViewer supports only npz and csv formats.")
     return spec
@@ -99,8 +102,7 @@ def _compute_statistics(
 def _resolve_cmap(config: FluidFlowerConfig, cmap: str | None):
     if cmap is None:
         return "viridis"
-    exporter = ImageExportFormats(config, [])
-    resolved = exporter._resolve_cmap(cmap)
+    resolved = resolve_cmap(cmap, getattr(config, "color", None))
     return resolved if resolved is not None else "viridis"
 
 
@@ -171,6 +173,7 @@ def launch_result_reader(frames: list[ResultFrame], *, mode: str, cmap) -> None:
     plt.show()
 
 
+@required_sections("rig", "data", "protocols", "helper.results")
 def helper_result_reader(
     rig_cls: type[Rig], path: Path | list[Path], show: bool = False
 ):
@@ -181,13 +184,16 @@ def helper_result_reader(
         )
 
     config = FluidFlowerConfig(path, require_data=True, require_results=True)
-    config.check("rig", "data", "protocol")
+    config.check("rig", "data", "protocols")
     assert config.data is not None
     assert config.rig is not None
     assert config.helper is not None
     assert config.helper.results is not None
 
     helper_config = config.helper.results
+    check_fluid_modes(
+        config, "Result helper", {"helper.results.mode": helper_config.mode}
+    )
     experiment = darsia.ProtocolledExperiment.init_from_config(config)
     fluidflower = rig_cls.load(config.rig.path, config.corrections)
     fluidflower.load_experiment(experiment)
@@ -197,10 +203,12 @@ def helper_result_reader(
         experiment,
         all=False,
         sub_config=helper_config,
-        data_registry=config.data.registry,
     )
     format_spec = _resolve_result_format(config, helper_config.format)
-    result_folder = config.data.results / helper_config.mode / format_spec.folder_name
+    result_folder = (
+        field_map_folder(config.data.results, helper_config.mode)
+        / format_spec.folder_name
+    )
     result_paths = _collect_result_files(image_paths, result_folder, format_spec.type)
 
     roi = None
@@ -222,13 +230,13 @@ def helper_result_reader(
         if format_spec.type == "npz":
             image = darsia.imread(result_path)
         else:
-            image = fluidflower.import_from_csv(
+            image = darsia.imread(
                 result_path,
                 delimiter=format_spec.delimiter,
                 date=date,
                 reference_date=getattr(fluidflower, "reference_date", None),
                 name=source_path.name,
-                is_extensive="extensive" in str(result_path).lower(),
+                extensive="extensive" in str(result_path).lower(),
             )
         if roi is not None:
             image = image.subregion(roi)

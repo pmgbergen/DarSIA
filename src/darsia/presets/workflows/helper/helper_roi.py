@@ -18,14 +18,19 @@ from darsia.presets.workflows.analysis.analysis_context import (
     _build_color_to_mass_analysis,
     select_image_paths,
 )
+from darsia.presets.workflows.analysis.expert_knowledge import ExpertKnowledgeAdapter
 from darsia.presets.workflows.analysis.scalar_products import (
     analysis_scalar_products,
     requires_rescaled_modes,
 )
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
+from darsia.presets.workflows.config.physics import check_fluid_modes
+from darsia.presets.workflows.config.sections import required_sections
 from darsia.presets.workflows.heterogeneous_color_to_mass_analysis import (
     HeterogeneousColorToMassAnalysis,
 )
+from darsia.presets.workflows.processing.image_porosity import load_image_porosity
+from darsia.presets.workflows.restoration import build_restoration
 from darsia.presets.workflows.rig import Rig
 from darsia.presets.workflows.utils.images import load_images_with_cache
 
@@ -60,7 +65,7 @@ def _scalar_image_for_mode(
         scalar_kwargs = {
             "geometry": fluidflower.geometry,
             "injection_protocol": experiment.injection_protocol,
-            "co2_mass_analysis": color_to_mass_analysis.co2_mass_analysis,
+            "fluid_model": color_to_mass_analysis.fluid_model,
             "date": img_date,
         }
     mode_images, _ = analysis_scalar_products(
@@ -73,7 +78,7 @@ def _scalar_image_for_mode(
 
 def format_roi_template(corner_1: np.ndarray, corner_2: np.ndarray) -> str:
     return (
-        "[roi.roi_name]\n"
+        "[[roi]]\n"
         'name = "roi_name"\n'
         f"corner_1 = [{float(corner_1[0]):.8g}, {float(corner_1[1]):.8g}]\n"
         f"corner_2 = [{float(corner_2[0]):.8g}, {float(corner_2[1]):.8g}]\n"
@@ -81,23 +86,7 @@ def format_roi_template(corner_1: np.ndarray, corner_2: np.ndarray) -> str:
 
 
 def _copy_roi_to_clipboard(template: str) -> None:
-    try:
-        import tkinter as tk
-    except ModuleNotFoundError:
-        logger.info("ROI template:\n%s", template)
-        return
-
-    try:
-        root = tk.Tk()
-        root.withdraw()
-        root.clipboard_clear()
-        root.clipboard_append(template)
-        logger.info("ROI template copied to clipboard.")
-    except Exception as exc:  # pragma: no cover - platform specific
-        logger.warning(f"Copy to clipboard failed:\n{exc}")
-    finally:
-        if "root" in locals():
-            root.destroy()
+    raise NotImplementedError
 
 
 def _box_from_zoom_limits(
@@ -237,13 +226,14 @@ def launch_roi_helper_viewer(
     plt.show()
 
 
+@required_sections("rig", "data", "protocols", "helper.roi")
 def helper_roi(cls: type[Rig], path: Path | list[Path], show: bool = False) -> None:
     if show:
         logger.info(
             "helper_roi received show=True. Interactive ROI helper always opens its viewer."
         )
     config = FluidFlowerConfig(path, require_data=True, require_results=False)
-    config.check("rig", "data", "protocol")
+    config.check("rig", "data", "protocols")
 
     assert config.data is not None
     assert config.rig is not None
@@ -251,6 +241,7 @@ def helper_roi(cls: type[Rig], path: Path | list[Path], show: bool = False) -> N
     assert config.helper.roi is not None
 
     helper_config = config.helper.roi
+    check_fluid_modes(config, "ROI helper", {"helper.roi.mode": helper_config.mode})
     experiment = darsia.ProtocolledExperiment.init_from_config(config)
     fluidflower = cls.load(config.rig.path, config.corrections)
     fluidflower.load_experiment(experiment)
@@ -260,7 +251,6 @@ def helper_roi(cls: type[Rig], path: Path | list[Path], show: bool = False) -> N
         experiment,
         all=False,
         sub_config=helper_config,
-        data_registry=config.data.registry,
     )
     source_images = load_images_with_cache(
         rig=fluidflower,
@@ -278,8 +268,19 @@ def helper_roi(cls: type[Rig], path: Path | list[Path], show: bool = False) -> N
                 "helper.roi.mode requires [analysis.mass] with a color embedding "
                 "when mode != 'none'."
             )
+        restoration = build_restoration(
+            config.restoration,
+            fluidflower,
+            load_image_porosity(config.image_porosity, config.data.results),
+        )
+        expert_knowledge_adapter = ExpertKnowledgeAdapter.from_config(
+            config.expert_knowledge,
+            config.roi_registry,
+            labels_image=fluidflower.labels,
+            facies_image=fluidflower.facies,
+        )
         color_to_mass_analysis = _build_color_to_mass_analysis(
-            config, experiment, fluidflower
+            config, experiment, fluidflower, restoration, expert_knowledge_adapter
         )
         display_images = []
         for img in source_images:

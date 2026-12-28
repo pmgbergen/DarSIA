@@ -8,8 +8,6 @@ from pathlib import Path
 import numpy as np
 
 import darsia
-from darsia.presets.workflows.config.restoration import RestorationConfig
-from darsia.presets.workflows.restoration import build_restoration
 from darsia.signals.color.color_embedding import (
     ColorEmbedding,
     ColorEmbeddingBasis,
@@ -34,7 +32,6 @@ class ColorChannelEmbeddingTransform(ColorEmbeddingTransform):
     mode: darsia.ColorMode
     baseline: darsia.Image | None
     mask_embedding_transform: ColorRangeEmbeddingTransform | None = None
-    restoration: darsia.VolumeAveraging | darsia.TVD | None = None
 
     def __call__(self, image: darsia.Image) -> darsia.ScalarImage:
         trichromatic, color_space = normalized_trichromatic(
@@ -48,13 +45,8 @@ class ColorChannelEmbeddingTransform(ColorEmbeddingTransform):
 
         # Retsrict to mask if provided.
         if self.mask_embedding_transform is not None:
-            print(type(self.mask_embedding_transform))
             mask_image = self.mask_embedding_transform(image)
             scalar_image.img = scalar_image.img * mask_image.img
-
-        # Apply restoration if provided.
-        if self.restoration is not None:
-            scalar_image = self.restoration(scalar_image)
 
         return scalar_image
 
@@ -66,15 +58,14 @@ class ColorChannelEmbedding(ColorEmbedding):
     embedding_id: str
     mode: darsia.ColorMode
     basis: ColorEmbeddingBasis
-    calibration_root: Path
+    root: Path
     color_space: str
     channel: str
     mask_embedding: ColorRangeEmbedding | None = None
-    restoration_config: RestorationConfig | None = None
 
     @property
     def config_file(self) -> Path:
-        return self.calibration_root / "embedding.json"
+        return self.root / "embedding.json"
 
     def canonical_transform(
         self, runtime: ColorEmbeddingRuntime
@@ -92,11 +83,6 @@ class ColorChannelEmbedding(ColorEmbedding):
             mask_embedding_transform=(
                 self.mask_embedding.canonical_transform(runtime)
                 if self.mask_embedding is not None
-                else None
-            ),
-            restoration=(
-                build_restoration(self.restoration_config, runtime.rig)
-                if self.restoration_config is not None
                 else None
             ),
         )

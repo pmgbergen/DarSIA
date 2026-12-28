@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import darsia
 from darsia.presets.workflows.mode_resolution import validate_mode_syntax
 
-from .contour_smoother import SavitzkyGolaySmootherConfig
-from .roi import RoiConfig
-from .utils import _get_key, _get_section
+from ._key_list_sources import ROI_SOURCES
+from .contour_smoother import ContourSmootherSelection
+from .roi_registry import _load_roi_key_list
+from .utils import _get_key
 
 if TYPE_CHECKING:
     from .color_embedding_registry import ColorEmbeddingRegistry
@@ -19,29 +20,144 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+SUPPORTED_ANALYSIS_FINGER_MODES = {
+    "mass",
+    "mass_g",
+    "mass_aq",
+    "rescaled_mass",
+    "extensive_mass",
+    "extensive_rescaled_mass",
+    "saturation_g",
+    "rescaled_saturation_g",
+    "concentration_aq",
+    "rescaled_concentration_aq",
+}
+
 
 @dataclass
 class FingersConfig:
     """Configuration for fingers."""
 
-    mode: str | None = None
+    name: str | None = field(
+        default=None,
+        metadata={
+            "name": "Entry name",
+            "help": "Unique identifier/key for this fingers configuration.",
+            "placeholder": "e.g., primary, secondary",
+        },
+    )
+    """Name/key for this fingers configuration."""
+    mode: str | None = field(
+        default=None,
+        metadata={
+            "name": "Mode",
+            "help": "Analysis mode (e.g., 'mass', 'concentration_aq').",
+            "placeholder": "e.g., mass",
+            "options": list(SUPPORTED_ANALYSIS_FINGER_MODES),
+            "group": "Contour",
+        },
+    )
     """Type for segmentation."""
-    threshold: float = 0.0
+    roi: str | None = field(
+        default=None,
+        metadata={
+            "name": "ROI",
+            "help": "ROI definition for finger analysis.",
+            "widget": "key_list",
+            "key_list_sources": ROI_SOURCES,
+            "max_rows": 1,
+            "group": "Contour",
+        },
+    )
+    """ROI for analysis."""
+    threshold: float = field(
+        default=0.0,
+        metadata={
+            "name": "Threshold",
+            "help": "Threshold value for finger detection.",
+            "placeholder": "0.0",
+            "group": "Contour",
+        },
+    )
     """Threshold for segmentation."""
-    roi: dict[str, RoiConfig] | None = None
-    """ROIs for analysis."""
-    contour_smoother: darsia.ContourSmoother | None = None
-    """Optional contour smoother for finger contours."""
-    reduce_to_main_contour: bool = True
+    contour_smoother_selection: ContourSmootherSelection = field(
+        default_factory=ContourSmootherSelection,
+        metadata={
+            "name": "Contour smoother",
+            "help": "Contour smoothing algorithm.",
+        },
+    )
+    """Contour smoother selection and options."""
+    reduce_to_main_contour: bool = field(
+        default=True,
+        metadata={
+            "name": "Reduce to main contour",
+            "help": "Whether to keep only the main contour (e.g., for mass mode).",
+            "group": "Contour processing",
+        },
+    )
     """Whether to reduce to main contour (e.g. for mass mode)."""
-    fill_holes: bool = False
+    fill_holes: bool = field(
+        default=False,
+        metadata={
+            "name": "Fill holes",
+            "help": "Whether to fill holes in finger segmentation masks.",
+            "group": "Contour processing",
+        },
+    )
     """Whether to fill holes in finger segmentation masks before contour extraction."""
-    include_skeleton_analysis: bool = False
+    include_skeleton_analysis: bool = field(
+        default=False,
+        metadata={
+            "name": "Include skeleton analysis",
+            "help": "Whether to include skeleton analysis in the workflow.",
+            "group": "Extra analysis",
+        },
+    )
     """Whether to include skeleton analysis in the fingers workflow."""
-    include_gradient_based_analysis: bool = False
+    save_result_plots: bool = field(
+        default=True,
+        metadata={
+            "name": "Save result plots",
+            "help": (
+                "Whether to render and save tips/fjords/skeleton/path-evolution "
+                "overlay PNGs to disk. Disable to speed up fingers analysis when "
+                "these diagnostic images aren't needed."
+            ),
+            "group": "Extra analysis",
+        },
+    )
+    """Whether to render and save fingers-analysis result overlay PNGs."""
+    include_gradient_based_analysis: bool = field(
+        default=False,
+        metadata={
+            "name": "Include gradient analysis",
+            "help": (
+                "Whether to include gradient-based analysis (requires gradient_mode)."
+            ),
+            "group": "Extra analysis",
+        },
+    )
     """Whether to include gradient-based analysis in the fingers workflow."""
-    gradient_mode: str | None = None
+    gradient_mode: str | None = field(
+        default=None,
+        metadata={
+            "name": "Gradient mode",
+            "help": "Mode for gradient-based analysis, if included.",
+            "options": list(SUPPORTED_ANALYSIS_FINGER_MODES),
+            "depends_on": {
+                "field": "include_gradient_based_analysis",
+                "value": True,
+            },
+            "group": "Extra analysis",
+        },
+    )
     """Mode for gradient-based analysis, if included."""
+
+    @property
+    def contour_smoother(self) -> darsia.ContourSmoother | None:
+        """Backward-compatible property: returns the built contour smoother."""
+        return self.contour_smoother_selection.build()
 
     def load(
         self,
@@ -49,6 +165,7 @@ class FingersConfig:
         roi_registry: RoiRegistry | None = None,
         color_embedding_registry: ColorEmbeddingRegistry | None = None,
     ) -> "FingersConfig":
+        self.name = _get_key(sec, "name", required=False, default=None, type_=str)
         self.mode = _get_key(sec, "mode", required=True, type_=str)
         validate_mode_syntax(
             self.mode,
@@ -57,46 +174,20 @@ class FingersConfig:
         )
         self.threshold = _get_key(sec, "threshold", required=True, type_=float)
 
-        # Load ROIs – support both registry-key references and inline definitions.
-        roi_raw = sec.get("roi")
-        if isinstance(roi_raw, list) and roi_registry is not None:
-            # New format: roi = ["key1", "key2"] resolved via registry
-            self.roi = roi_registry.resolve_rois(roi_raw)
-        elif isinstance(roi_raw, dict):
-            # Old inline format: [analysis.fingers.roi.*] sub-sections
-            self.roi = {}
-            for key in roi_raw.keys():
-                self.roi[key] = RoiConfig().load(_get_section(roi_raw, key))
-        else:
-            try:
-                roi_sec = _get_section(sec, "roi")
-                self.roi = {}
-                for key in roi_sec.keys():
-                    self.roi[key] = RoiConfig().load(_get_section(roi_sec, key))
-            except KeyError:
-                self.roi = {}
+        # Load ROI – single selection (max_rows=1 in GUI)
+        roi_list = _load_roi_key_list(
+            sec,
+            "roi",
+            context="analysis.fingers.roi",
+            roi_registry=roi_registry,
+            allow_str=True,
+            none_if_absent=True,
+        )
+        # Extract single ROI name if list provided, or use directly if string
+        self.roi = roi_list[0] if isinstance(roi_list, list) and roi_list else roi_list
 
         # Load contour smoother
-        contour_smoother = _get_key(
-            sec, "contour_smoother", required=False, default="none", type_=str
-        ).lower()
-        if contour_smoother == "none":
-            self.contour_smoother = None
-        else:
-            smoother_options_sec = sec.get("contour_smoother_options", {})
-
-            if contour_smoother == "savitzky_golay":
-                smoother_options = SavitzkyGolaySmootherConfig().load(
-                    smoother_options_sec
-                )
-                self.contour_smoother = darsia.SavitzkyGolaySmoother(
-                    window_length=smoother_options.window_length,
-                    polyorder=smoother_options.polyorder,
-                )
-            else:
-                raise NotImplementedError(
-                    f"Unsupported contour smoother type: {contour_smoother}"
-                )
+        self.contour_smoother_selection = ContourSmootherSelection().load(sec)
 
         # Load reduce_to_main_contour
         self.reduce_to_main_contour = _get_key(
@@ -112,6 +203,14 @@ class FingersConfig:
             "include_skeleton_analysis",
             required=False,
             default=self.include_skeleton_analysis,
+            type_=bool,
+        )
+
+        self.save_result_plots = _get_key(
+            sec,
+            "save_result_plots",
+            required=False,
+            default=self.save_result_plots,
             type_=bool,
         )
 
@@ -139,4 +238,4 @@ class FingersConfig:
         return self
 
     def error(self):
-        raise ValueError(f"Use [analysis.fingers] in the config file to load fingers.")
+        raise ValueError("Use [analysis.fingers] in the config file to load fingers.")

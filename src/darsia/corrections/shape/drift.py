@@ -22,21 +22,19 @@ class DriftCorrection(darsia.BaseCorrection):
         base: Optional[Union[np.ndarray, darsia.Image]] = None,
         config: Optional[dict] = None,
     ) -> None:
-        """Constructor.
+        """Set up the drift correction.
 
-        Args:
-            base (array or Image): baseline.
-            config (dict): config file for initialization of images. Main
-                attributes:
-                - roi (2-tuple  or array): region of interest defining
-                    the considered area for detecting features and aligning
-                    images. Either as tuple of ranges, or array of points.
-                    Can also be provided in config; roi in config is
-                    prioritized.
-                - padding (float): relative factor for padding.
-                - active (bool): flag whether drift correction should be
-                    applied or not, default is True.
+        Parameters
+        ----------
+        base : numpy.ndarray or darsia.Image
+            Baseline image.
+        config : dict, optional
+            Configuration. Recognised keys::
 
+                roi (2-tuple of ranges | ndarray of points)
+                    area used for feature detection and alignment
+                padding (float)   relative padding factor
+                active (bool)     apply the correction (default True)
         """
         # Read baseline image
         if isinstance(base, darsia.Image):
@@ -73,7 +71,7 @@ class DriftCorrection(darsia.BaseCorrection):
                 roi
                 if isinstance(roi, tuple)
                 else darsia.bounding_box(
-                    np.array(roi),
+                    darsia.make_voxel(roi),
                     padding=round(self.relative_padding * np.min(self.base.shape[:2])),
                     max_size=self.base.shape[:2],
                 )
@@ -97,14 +95,18 @@ class DriftCorrection(darsia.BaseCorrection):
         """
         Main routine for aligning image with baseline image.
 
-        Args:
-            img (np.ndarray): input image, to be aligned.
-            roi (2-tuple of slices, optional): ROI to be applied to img; if None
-                the cached roi is used.
+        Parameters
+        ----------
+        img : np.ndarray
+            Input image, to be aligned.
+        roi : 2-tuple of slices, optional
+            ROI to be applied to img; if None
+            the cached roi is used.
 
-        Returns:
-            np.ndarray: aligned image array.
-
+        Returns
+        -------
+        np.ndarray
+            Aligned image array.
         """
         if self.active:
             # Define roi for source image. Let input argument be dominating over self.roi.

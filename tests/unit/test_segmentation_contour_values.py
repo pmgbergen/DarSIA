@@ -31,7 +31,7 @@ def test_segmentation_config_value_labels_defaults():
     }
     cfg = SegmentationConfig().load(sec)
     assert cfg.values.show_values is False
-    assert cfg.values.value_color == [255, 0, 0]
+    assert cfg.values.value_color == (255, 0, 0)
     assert cfg.values.value_size == 0.5
     assert cfg.values.value_alpha == 1.0
     assert cfg.values.value_max_per_contour == 3
@@ -47,7 +47,7 @@ def test_segmentation_config_value_labels_nested_override():
         "show_values": False,
         "value_color": [10, 10, 10],
         "values": {
-            "show_values": True,
+            "active": True,
             "value_color": [1, 2, 3],
             "value_size": 0.9,
             "value_alpha": 0.6,
@@ -59,7 +59,7 @@ def test_segmentation_config_value_labels_nested_override():
     }
     cfg = SegmentationConfig().load(sec)
     assert cfg.values.show_values is True
-    assert cfg.values.value_color == [1, 2, 3]
+    assert cfg.values.value_color == (1, 2, 3)
     assert cfg.values.value_size == 0.9
     assert cfg.values.value_alpha == 0.6
     assert cfg.values.value_density == 1.0
@@ -80,7 +80,7 @@ def test_contour_value_labels_toggle_changes_rendered_image():
             "color": [255, 0, 0],
             "alpha": [1.0],
             "linewidth": 2,
-            "show_values": False,
+            "values": {"active": False},
         }
     )
     cfg_with_values = SegmentationConfig().load(
@@ -91,20 +91,22 @@ def test_contour_value_labels_toggle_changes_rendered_image():
             "color": [255, 0, 0],
             "alpha": [1.0],
             "linewidth": 2,
-            "show_values": True,
-            "value_color": [255, 255, 255],
-            "value_size": 0.6,
-            "value_density": 1.0,
-            "value_min_distance_px": 15.0,
-            "value_max_per_contour": 4,
-            "value_format": "{:.1f}",
+            "values": {
+                "active": True,
+                "value_color": [255, 255, 255],
+                "value_size": 0.6,
+                "value_density": 1.0,
+                "value_min_distance_px": 15.0,
+                "value_max_per_contour": 4,
+                "value_format": "{:.1f}",
+            },
         }
     )
 
-    without_values = SegmentationContours(cfg_no_values)(
+    without_values = SegmentationContours({"cfg": cfg_no_values})(
         img, saturation_g=None, concentration_aq=None, mass=values
     )
-    with_values = SegmentationContours(cfg_with_values)(
+    with_values = SegmentationContours({"cfg": cfg_with_values})(
         img, saturation_g=None, concentration_aq=None, mass=values
     )
 
@@ -124,7 +126,7 @@ def test_segmentation_contours_supports_rescaled_modes():
         }
     )
 
-    rendered = SegmentationContours(cfg)(
+    rendered = SegmentationContours({"cfg": cfg})(
         img,
         scalar_products={"rescaled_mass": values},
     )
@@ -146,7 +148,7 @@ def test_segmentation_contours_mass_alias_remains_supported():
         }
     )
 
-    rendered = SegmentationContours(cfg)(
+    rendered = SegmentationContours({"cfg": cfg})(
         img,
         scalar_products={"mass": values},
     )
@@ -156,8 +158,8 @@ def test_segmentation_contours_mass_alias_remains_supported():
 def test_select_label_positions_respects_spacing_and_cap():
     """Selected positions satisfy min distance and max-per-contour cap."""
     contour = cv2.ellipse2Poly((100, 100), (70, 40), 0, 0, 360, 3).reshape(-1, 1, 2)
-    seg = SegmentationContours(
-        SegmentationConfig().load(
+    seg = SegmentationContours({
+        "phase": SegmentationConfig().load(
             {
                 "label": "phase",
                 "mode": "mass",
@@ -165,7 +167,7 @@ def test_select_label_positions_respects_spacing_and_cap():
                 "color": [255, 0, 0],
             }
         )
-    )
+    })
 
     positions, _ = seg._select_label_positions(
         contour=contour,

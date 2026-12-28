@@ -93,43 +93,6 @@ def test_setup_color_corrections_illumination_return_is_assigned_and_appended(
     assert rig.baseline.applied == ["illumination", "color"]
 
 
-def test_setup_color_corrections_warns_on_boolean_relative_color(
-    monkeypatch,
-):
-    rig = Rig()
-    rig.shape_corrected_baseline = DummyImage()
-
-    monkeypatch.setattr(
-        rig,
-        "setup_illumination_correction",
-        lambda *_args, **_kwargs: DummyCorrection("illumination"),
-    )
-
-    from darsia.presets.workflows import rig as rig_module
-
-    monkeypatch.setattr(
-        rig_module.darsia,
-        "find_colorchecker",
-        lambda *_args, **_kwargs: (None, "dummy-roi"),
-    )
-    monkeypatch.setattr(
-        rig_module.darsia,
-        "ColorCorrection",
-        lambda *_args, **_kwargs: DummyCorrection("color"),
-    )
-
-    config = CorrectionsConfig(
-        illumination=IlluminationCorrectionConfig(),
-        relative_color=True,
-        color=ColorCorrectionConfig(colorchecker="upper_left"),
-    )
-
-    with pytest.warns(UserWarning, match="relative_color=True requires"):
-        rig.setup_color_corrections(config)
-
-    assert [c.name for c in rig.color_corrections] == ["illumination", "color"]
-
-
 def test_setup_color_corrections_loads_relative_color_from_path_and_preserves_order(
     monkeypatch,
 ):
@@ -232,50 +195,3 @@ def test_setup_illumination_correction_creates_uninitialized_correction_when_con
 
     assert isinstance(correction, DummyIlluminationCorrection)
     assert correction.setup_called is False
-
-
-def test_import_from_csv_supports_matrix_layout(tmp_path):
-    rig = Rig()
-    rig.baseline = darsia.ScalarImage(
-        np.zeros((2, 3), dtype=float),
-        dimensions=[2.0, 3.0],
-    )
-
-    values = np.array(
-        [
-            [0.5, 0.5, 3.0],
-            [1.5, 0.5, 3.0],
-            [2.5, 0.5, 3.0],
-            [0.5, 1.5, 6.0],
-            [1.5, 1.5, 6.0],
-            [2.5, 1.5, 6.0],
-        ]
-    )
-    csv_path = tmp_path / "result.csv"
-    np.savetxt(csv_path, values, delimiter=",")
-
-    image = rig.import_from_csv(csv_path)
-
-    assert isinstance(image, darsia.ScalarImage)
-    assert np.allclose(image.img, np.array([[6.0, 6.0, 6.0], [3.0, 3.0, 3.0]]))
-
-
-def test_import_from_csv_supports_coordinate_layout(tmp_path):
-    rig = Rig()
-    baseline = darsia.ScalarImage(
-        np.zeros((2, 2), dtype=float),
-        dimensions=[2.0, 2.0],
-    )
-    rig.baseline = baseline
-
-    reference = darsia.ScalarImage(
-        np.array([[10.0, 20.0], [30.0, 40.0]], dtype=float),
-        **baseline.metadata(),
-    )
-    csv_path = tmp_path / "coords.csv"
-    reference.to_csv(csv_path, delimiter=",")
-
-    image = rig.import_from_csv(csv_path)
-
-    assert isinstance(image, darsia.ScalarImage)
-    assert np.allclose(image.img, reference.img)

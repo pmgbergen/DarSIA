@@ -25,37 +25,39 @@ def segment(
     verbosity: bool = False,
     **kwargs,
 ) -> Union[np.ndarray, darsia.Image]:
-    """Prededfined workflow for segmenting an image based on watershed segmentation.
+    """Segment an image using watershed segmentation, with denoising.
 
-    In addition, denoising is used.
+    Parameters
+    ----------
+    img : numpy.ndarray or darsia.Image
+        Input image in RGB colour space.
+    markers_method : str, optional
+        ``"gradient_based"`` (less input required) or ``"supervised"`` (lets you
+        address regions of interest explicitly). Default ``"gradient_based"``.
+    edges_method : str, optional
+        ``"gradient_based"`` (gradient filtering) or ``"scharr"`` (Scharr
+        algorithm). Default ``"gradient_based"``.
+    mask : numpy.ndarray, optional
+        Binary array; segmentation is performed only where it is true.
+    verbosity : bool, optional
+        Plot intermediate quantities, useful when tuning parameters. Default False.
+    **kwargs
+        Tuning parameters for the watershed:
 
-    Args:
-        img (np.ndarray, or darsia.Image): input image in RGB color space
-        markers_method (str): "gradient_based" or "supervised", deciding which algorithm
-            is used for detecting markers; the former allows for less input, while the
-            latter allows to explicitly address regions of interest.
-        edges_method (str): "gradient_based" or "scharr", deciding which algorithm
-            is used for determining edges; the former uses gradient filtering while
-            the latter uses the Scharr algorithm.
-        mask (np.ndarray, optional): binary array, only where true, segmentation is
-            performed
-        verbosity (bool): flag controlling whether relevant quantities are plotted
-            which is useful in the tuning of the parameters; the default is False.
-        keyword arguments (optional): tuning parameters for the watershed algorithm
-            "method" (str): 'median' or 'tvd', while the latter uses a anisotropic
-                TVD with fixed settings.
-            "median disk radius" (int): disk radius to be considered to smooth
-                the image using rank based median, before the analysis.
-            "rescaling factor" (float): factor how the image is scaled before
-                the actual watershed segmentation.
-            "monochromatic_color" (str): "gray", "red", "green", "blue", or "value",
-                identifying the monochromatic color space to be used in the analysis;
-                default is gray.
-            "boundaries" (list of str): containing elements among "top", "bottom",
-                "right", "left". These will be omitted in the cleaning routine.
+        - ``"method"`` (str) -- ``"median"`` or ``"tvd"`` (anisotropic TVD with
+          fixed settings).
+        - ``"median disk radius"`` (int) -- rank-median smoothing radius applied
+          before analysis.
+        - ``"rescaling factor"`` (float) -- image scaling before the watershed.
+        - ``"monochromatic_color"`` (str) -- ``"gray"``, ``"red"``, ``"green"``,
+          ``"blue"`` or ``"value"``; default ``"gray"``.
+        - ``"boundaries"`` (list of str) -- any of ``"top"``, ``"bottom"``,
+          ``"right"``, ``"left"``; omitted in the cleaning routine.
 
-    Returns:
-        np.ndarray or darsia.Image: labeled regions in the same format as img.
+    Returns
+    -------
+    numpy.ndarray or darsia.Image
+        Labelled regions, in the same format as ``img``.
     """
 
     # ! ---- Preprocessing of input image
@@ -256,15 +258,18 @@ def _detect_markers_from_gradient(img, verbosity, **kwargs) -> np.ndarray:
     """
     Routine to detect markers as continous regions, based on thresholding gradients.
 
-    Args:
-        img (np.ndarray): input image, basis for gradient analysis.
-        verbosity (bool): flag controlling whether relevant quantities are plotted
-            which is useful in the tuning of the parameters; the default is False.
+    Parameters
+    ----------
+    img : np.ndarray
+        Input image, basis for gradient analysis.
+    verbosity : bool
+        Flag controlling whether relevant quantities are plotted
+        which is useful in the tuning of the parameters; the default is False.
         keyword arguments: tuning parameters for the watershed algorithm
-            "markers disk radius" (int): disk radius used to define continous
-                regions via gradients.
-            "threshold" (float): threshold value marking regions as either
-                continuous or edge.
+        "markers disk radius" (int): disk radius used to define continous
+        regions via gradients.
+        "threshold" (float): threshold value marking regions as either
+        continuous or edge.
     """
 
     # Find continuous region, i.e., areas with low local gradient
@@ -296,17 +301,21 @@ def _detect_markers_from_input(shape, **kwargs) -> np.ndarray:
     """
     Routine to transform user-defined points into markers.
 
-    Args:
-        shape (tuple): shape of the original image, for which the marker
-            coordinates are defined.
+    Parameters
+    ----------
+    shape : tuple
+        Shape of the original image, for which the marker
+        coordinates are defined.
         keyword arguments (optional): tuning parameters for the watershed algorithm
-            patch (int): size of regions in each dimension to be marked.
-            marker_points (np.ndarray): array of coordinates for top left corner of
-                each marked region. Each point thereby is a representative point for
-                a unique region.
+        patch (int): size of regions in each dimension to be marked.
+        marker_points (np.ndarray): array of coordinates for top left corner of
+        each marked region. Each point thereby is a representative point for
+        a unique region.
 
-    Returns:
-        np.ndarray: labeled markers corresponding to provided image shape.
+    Returns
+    -------
+    np.ndarray
+        Labeled markers corresponding to provided image shape.
     """
 
     # Fetch user-defined coordinates of markers
@@ -332,10 +341,12 @@ def _detect_edges_from_gradient(img, **kwargs) -> np.ndarray:
     """
     Routine determining edges via gradient filter from scikit-image.
 
-    Args:
-        img (np.ndarray): input image, basis for determining the gradient.
+    Parameters
+    ----------
+    img : np.ndarray
+        Input image, basis for determining the gradient.
         keyword arguments (optional): tuning parameters for the watershed algorithm
-            "gradient disk radius" (int): disk radius to define edges via gradients.
+        "gradient disk radius" (int): disk radius to define edges via gradients.
     """
     gradient_disk_radius = kwargs.get("gradient disk radius", 2)
 
@@ -351,13 +362,17 @@ def _detect_edges_from_scharr(img, **kwargs) -> np.ndarray:
     """
     Routine determining edges using the Scharr algorithm from scikit-image.
 
-    Args:
-        img (np.ndarray): input image, basis for Scharr.
+    Parameters
+    ----------
+    img : np.ndarray
+        Input image, basis for Scharr.
         keyword arguments (optional): tuning parameters for the watershed algorithm
-            mask (np.ndarray): active mask to be considered in the Scharr routine.
+        mask (np.ndarray): active mask to be considered in the Scharr routine.
 
-    Returns:
-            np.ndarray: edge array in terms of intensity.
+    Returns
+    -------
+    np.ndarray
+        Edge array in terms of intensity.
     """
     # Fetch mask from file
     mask = kwargs.get("scharr mask", np.ones(img.shape[:2], dtype=bool))
@@ -381,15 +396,19 @@ def _cleanup(labels: np.ndarray, **kwargs) -> np.ndarray:
     """
     Cleanup routine, taking care of small marked regions, boundary values etc.
 
-    Args:
-        labels (np.ndarray): input labels/segentation.
+    Parameters
+    ----------
+    labels : np.ndarray
+        Input labels/segentation.
         keyword arguments (optional): tuning parameters for the watershed algorithm
-            "dilation size" (int): amount of pixels, used for dilation in the postprocessing
-            "boundary size" (int): amount of pixels normal to the boundary, for which the
-                segmentation will be assigned as extension of the nearby interior values.
+        "dilation size" (int): amount of pixels, used for dilation in the postprocessing
+        "boundary size" (int): amount of pixels normal to the boundary, for which the
+        segmentation will be assigned as extension of the nearby interior values.
 
-    Returns:
-        np.ndarray: cleaned segmentation.
+    Returns
+    -------
+    np.ndarray
+        Cleaned segmentation.
     """
     # Monitor number of labels prior and after the cleanup.
     num_labels_prior = np.unique(labels).shape[0]
@@ -421,11 +440,15 @@ def _reset_labels(labels: np.ndarray) -> np.ndarray:
     Rename labels, such that these are consecutive with step size 1,
     starting from 0.
 
-    Args:
-        labels (np.ndarray): labeled image
+    Parameters
+    ----------
+    labels : np.ndarray
+        Labeled image.
 
-    Returns:
-        np.ndarray: new labeled regions
+    Returns
+    -------
+    np.ndarray
+        New labeled regions.
     """
     pre_labels = np.unique(labels)
     for i, label in enumerate(pre_labels):
@@ -438,11 +461,15 @@ def _fill_holes(labels: np.ndarray) -> np.ndarray:
     """
     Routine for filling holes in all labeled regions.
 
-    Args:
-        labels (np.ndarray): labeled image
+    Parameters
+    ----------
+    labels : np.ndarray
+        Labeled image.
 
-    Returns:
-        np.ndarray: labels without holes.
+    Returns
+    -------
+    np.ndarray
+        Labels without holes.
     """
     pre_labels = np.unique(labels)
     for label in pre_labels:
@@ -458,15 +485,21 @@ def _dilate_by_size(
     """
     Dilate objects by prescribed size.
 
-    Args:
-        labels (np.ndarray): labeled image
-        footprint (np.ndarray or int): foot print for dilation
-        descreasing_order (bool): flag controlling whether dilation
-            should be performed on objects with decreasing order
-            or not (increasing order then).
+    Parameters
+    ----------
+    labels : np.ndarray
+        Labeled image.
+    footprint : np.ndarray or int
+        Foot print for dilation.
+    decreasing_order : bool
+        Flag controlling whether dilation
+        should be performed on objects with decreasing order
+        or not (increasing order then).
 
-    Returns:
-        np.ndarray: labels after dilation
+    Returns
+    -------
+    np.ndarray
+        Labels after dilation.
     """
     if footprint != 0:
         # Determine sizes of all marked areas
@@ -479,8 +512,8 @@ def _dilate_by_size(
         # Erode for each label if still existent
         for label in labels_sorted_sizes:
             mask = labels == label
-            mask = skimage.morphology.binary_dilation(
-                mask, skimage.morphology.disk(footprint)
+            mask = ndi.binary_dilation(
+                mask, structure=skimage.morphology.disk(footprint)
             )
             labels[mask] = label
     return labels
@@ -490,12 +523,17 @@ def _boundary(labels: np.ndarray, thickness: int, boundary: list[str]) -> np.nda
     """
     Constant extenion in normal direction at the boundary of labeled image.
 
-    Args:
-        labels (np.ndarray): labeled image
-        thickness (int): thickness of boundary which should be overwritten
+    Parameters
+    ----------
+    labels : np.ndarray
+        Labeled image.
+    thickness : int
+        Thickness of boundary which should be overwritten.
 
-    Returns:
-        np.ndarray: updated labeled image
+    Returns
+    -------
+    np.ndarray
+        Updated labeled image.
     """
     if thickness > 0:
         if "top" in boundary:
@@ -521,41 +559,33 @@ def label_image(
     expand_labels: bool = True,
     significance: float | None = None,
 ) -> Union[np.ndarray, darsia.Image]:
-    """
-    Segment an image based on colors.
+    """Segment an image by matching pixel colours to a reference map.
 
-    Args:
-        img (np.ndarray or darsia.Image): input image in RGB color space
-        map (dict, optional): dictionary mapping color names to labels and RGB values;
-            default is None, in which case a predefined map is used:
-            map = {
-                "white": (0, (1, 1, 1)),
-                "black": (1, (0, 0, 0)),
-                "red": (2, (1, 0, 0)),
-                "green": (3, (0, 1, 0)),
-                "blue": (4, (0, 0, 1)),
-                "cyan": (5, (0, 1, 1)),
-                "magenta": (6, (1, 0, 1)),
-                "yellow": (7, (1, 1, 0)),
-            }
-            the keys are the color names (currently not used), the values are tuples
-            containing the label (int) and the RGB value (tuple of floats in [0, 1]).
-        ctol (float): tolerance for color matching in float format; default is 0.1.
-        ensure_connectivity (bool): whether to ensure that labels are connected regions
-            (default: True).
-        expand_labels (bool): whether to expand labels to fill unlabeled pixels
-            (default: True).
-        significance (float, optional): minimum significance of labels to be kept.
+    Each pixel whose RGB value is within ``ctol`` of an entry in ``map`` is
+    assigned that entry's label; connected components are then relabelled with
+    :func:`skimage.measure.label`.
 
-    The labeling is done by comparing the RGB values of the input image
-    with the RGB values in the map. If the absolute difference is less than
-    the tolerance, the corresponding label is assigned to the pixel. After the
-    labeling is complete, the connected components are identified and labeled
-    using skimage.measure.label.
+    Parameters
+    ----------
+    img : numpy.ndarray or darsia.Image
+        Input image in RGB colour space.
+    map : dict, optional
+        Maps colour names to ``(label, rgb)`` pairs, where ``label`` is an int
+        and ``rgb`` a tuple of floats in ``[0, 1]``. Defaults to a predefined
+        map for white/black/red/green/blue/cyan/magenta/yellow (labels 0-7).
+    ctol : float, optional
+        Tolerance for colour matching. Default 0.01.
+    ensure_connectivity : bool, optional
+        Ensure labels are connected regions. Default True.
+    expand_labels : bool, optional
+        Expand labels to fill unlabelled pixels. Default True.
+    significance : float, optional
+        Minimum significance of a label for it to be kept.
 
-    Returns:
-        np.ndarray or darsia.Image: labeled regions in the same format as img.
-
+    Returns
+    -------
+    numpy.ndarray or darsia.Image
+        Labelled regions, in the same format as ``img``.
     """
     # Work for now only with numpy arrays
     if isinstance(img, darsia.Image):
@@ -666,11 +696,17 @@ def group_labels(
     """
     Unite labels in the given groups.
 
-    Args:
-        labels (darsia.Image): labeled image with integer labels.
-        group (list[list[int]]): list of groups, where each group is a list of labels
-            to be united. The first label in each group is the label to which all
-            other labels in the group will be united.
+    Parameters
+    ----------
+    labels : darsia.Image
+        Labeled image with integer labels.
+    groups : list[list[int]]
+        List of groups, where each group is a list of labels
+        to be united. The first label in each group is the label to which all
+        other labels in the group will be united.
+    values : list[int], optional
+        Value to assign to each group instead of its first label; if None
+        (default), each group is united under its own first label.
     """
     reduced_labels = labels.copy()
     for group_counter, group in enumerate(groups):
@@ -688,9 +724,12 @@ def reassign_labels(labels: darsia.Image, mapping: dict[int, int]) -> darsia.Ima
     """
     Reassign labels according to the provided mapping.
 
-    Args:
-        labels (darsia.Image): labeled image with integer labels.
-        mapping (dict[int, int]): dictionary mapping old labels to new labels.
+    Parameters
+    ----------
+    labels : darsia.Image
+        Labeled image with integer labels.
+    mapping : dict[int, int]
+        Dictionary mapping old labels to new labels.
     """
     reassigned_labels = labels.copy()
     for old_label, new_label in mapping.items():

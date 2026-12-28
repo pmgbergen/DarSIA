@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import numpy as np
 
 import darsia
-from darsia import make_coordinate
 from darsia.presets.workflows.analysis.analysis_thresholding import (
     analysis_thresholding_from_context,
 )
@@ -19,6 +18,18 @@ from darsia.presets.workflows.analysis.streaming import (
 from darsia.presets.workflows.config.analysis import AnalysisThresholdingConfig
 from darsia.presets.workflows.config.roi import RoiConfig
 from darsia.presets.workflows.user_interface_analysis import run_analysis
+
+
+class _FakeCoordinateSystem:
+    """Minimal coordinatesystem stub for thresholding-extent tests.
+
+    Thresholding's extent tracking only needs `.coordinate(voxel)` to return
+    something array-like with the same number of rows; these tests assert on
+    exported files, not extent values, so an identity mapping suffices.
+    """
+
+    def coordinate(self, voxel: np.ndarray) -> np.ndarray:
+        return np.asarray(voxel, dtype=float)
 
 
 def test_encode_low_resolution_png_handles_scalar_and_color_arrays() -> None:
@@ -68,7 +79,18 @@ def test_run_analysis_forwards_stream_and_progress_callbacks_to_all_modes(
         progress_events.append(payload)
 
     fake_ctx = SimpleNamespace(
-        image_paths=[Path("/tmp/img1.png"), Path("/tmp/img2.png")]
+        image_paths=[Path("/tmp/img1.png"), Path("/tmp/img2.png")],
+        experiment=SimpleNamespace(),
+        config=SimpleNamespace(
+            analysis=SimpleNamespace(
+                cropping=SimpleNamespace(),
+                mass=SimpleNamespace(),
+                volume=SimpleNamespace(),
+                segmentation=SimpleNamespace(),
+                fingers=SimpleNamespace(),
+                thresholding=SimpleNamespace(),
+            )
+        ),
     )
 
     def _capture(name):
@@ -82,6 +104,10 @@ def test_run_analysis_forwards_stream_and_progress_callbacks_to_all_modes(
     monkeypatch.setattr(
         "darsia.presets.workflows.user_interface_analysis.prepare_analysis_context",
         lambda **kwargs: fake_ctx,
+    )
+    monkeypatch.setattr(
+        "darsia.presets.workflows.user_interface_analysis.select_image_paths",
+        lambda *args, **kwargs: fake_ctx.image_paths,
     )
     monkeypatch.setattr(
         "darsia.presets.workflows.user_interface_analysis.analysis_cropping_from_context",
@@ -162,20 +188,22 @@ def test_run_analysis_forwards_stream_and_progress_callbacks_to_all_modes(
 
 def test_thresholding_writes_separated_formats_and_streams_layer_keys(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     thresholding_config = AnalysisThresholdingConfig().load(
         sec={
             "thresholding": {
                 "formats": ["jpg", "npz"],
-                "layer": {
-                    "gas": {
+                "layers": [
+                    {
+                        "name": "gas",
                         "mode": "saturation_g",
                         "threshold_min": 0.2,
                         "label": "Gas plume",
                         "fill": [255, 0, 0],
                         "stroke": [255, 255, 255],
                     }
-                },
+                ],
             }
         },
         results=tmp_path,
@@ -187,9 +215,12 @@ def test_thresholding_writes_separated_formats_and_streams_layer_keys(
     class _FakeImage:
         def __init__(self, img: np.ndarray) -> None:
             self.img = img
+            self.time = 0.0
+            self.date = None
+            self.coordinatesystem = _FakeCoordinateSystem()
 
     class _FakeFluidFlower:
-        def read_image(self, path: Path) -> _FakeImage:
+        def read(self, path: Path, **_) -> _FakeImage:
             del path
             return _FakeImage(np.zeros((16, 24, 3), dtype=np.uint8))
 
@@ -210,9 +241,8 @@ def test_thresholding_writes_separated_formats_and_streams_layer_keys(
     ctx = SimpleNamespace(
         config=SimpleNamespace(
             data=SimpleNamespace(results=tmp_path),
-            analysis=SimpleNamespace(
-                thresholding=thresholding_config, random_traverse=False
-            ),
+            analysis=SimpleNamespace(thresholding=thresholding_config),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
         ),
         experiment=SimpleNamespace(
             injection_protocol=SimpleNamespace(injected_mass=lambda date=None, **_: 1.0)
@@ -221,6 +251,11 @@ def test_thresholding_writes_separated_formats_and_streams_layer_keys(
         image_paths=[image_path],
         color_to_mass_analysis=_fake_color_to_mass,
         expert_knowledge_adapter=None,
+    )
+
+    monkeypatch.setattr(
+        "darsia.presets.workflows.analysis.analysis_thresholding.select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
     )
 
     def _stream_callback(payload):
@@ -244,18 +279,21 @@ def test_thresholding_writes_separated_formats_and_streams_layer_keys(
     assert "thresholding_all" in stream_payloads[0]
 
 
-def test_thresholding_supports_rescaled_layer_modes(tmp_path: Path) -> None:
+def test_thresholding_supports_rescaled_layer_modes(
+    tmp_path: Path, monkeypatch
+) -> None:
     thresholding_config = AnalysisThresholdingConfig().load(
         sec={
             "thresholding": {
                 "formats": ["npz"],
-                "layer": {
-                    "rescaled": {
+                "layers": [
+                    {
+                        "name": "rescaled",
                         "mode": "rescaled_mass",
                         "threshold_min": 0.2,
                         "label": "Rescaled mass plume",
                     }
-                },
+                ],
             }
         },
         results=tmp_path,
@@ -266,7 +304,9 @@ def test_thresholding_supports_rescaled_layer_modes(tmp_path: Path) -> None:
     class _FakeImage:
         def __init__(self) -> None:
             self.img = np.zeros((16, 24, 3), dtype=np.uint8)
+            self.time = 0.0
             self.date = None
+            self.coordinatesystem = _FakeCoordinateSystem()
 
     class _FakeFluidFlower:
         def __init__(self) -> None:
@@ -274,7 +314,7 @@ def test_thresholding_supports_rescaled_layer_modes(tmp_path: Path) -> None:
                 space_dim=2, num_voxels=(16, 24), dimensions=[1.0, 1.0]
             )
 
-        def read_image(self, path: Path) -> _FakeImage:
+        def read(self, path: Path, **_) -> _FakeImage:
             del path
             return _FakeImage()
 
@@ -292,7 +332,7 @@ def test_thresholding_supports_rescaled_layer_modes(tmp_path: Path) -> None:
 
     class _FakeColorToMass:
         def __init__(self) -> None:
-            self.co2_mass_analysis = _FakeCo2Mass()
+            self.fluid_model = _FakeCo2Mass()
 
         def __call__(self, img):
             del img
@@ -307,9 +347,8 @@ def test_thresholding_supports_rescaled_layer_modes(tmp_path: Path) -> None:
     ctx = SimpleNamespace(
         config=SimpleNamespace(
             data=SimpleNamespace(results=tmp_path),
-            analysis=SimpleNamespace(
-                thresholding=thresholding_config, random_traverse=False
-            ),
+            analysis=SimpleNamespace(thresholding=thresholding_config),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
         ),
         experiment=SimpleNamespace(
             injection_protocol=SimpleNamespace(injected_mass=lambda date=None, **_: 1.0)
@@ -320,23 +359,31 @@ def test_thresholding_supports_rescaled_layer_modes(tmp_path: Path) -> None:
         expert_knowledge_adapter=None,
     )
 
+    monkeypatch.setattr(
+        "darsia.presets.workflows.analysis.analysis_thresholding.select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
+    )
+
     analysis_thresholding_from_context(ctx)
 
     assert (tmp_path / "thresholding" / "npz" / "rescaled" / "img001.npz").exists()
 
 
-def test_thresholding_applies_expert_knowledge_constraints(tmp_path: Path) -> None:
+def test_thresholding_applies_expert_knowledge_constraints(
+    tmp_path: Path, monkeypatch
+) -> None:
     thresholding_config = AnalysisThresholdingConfig().load(
         sec={
             "thresholding": {
                 "formats": ["npz"],
-                "layer": {
-                    "gas": {
+                "layers": [
+                    {
+                        "name": "gas",
                         "mode": "saturation_g",
                         "threshold_min": 0.1,
                         "label": "Gas plume",
                     }
-                },
+                ],
             }
         },
         results=tmp_path,
@@ -346,18 +393,18 @@ def test_thresholding_applies_expert_knowledge_constraints(tmp_path: Path) -> No
     scalar = darsia.ScalarImage(
         np.full((16, 24), 0.5, dtype=float), dimensions=[1.0, 1.0]
     )
-    roi = RoiConfig()
-    roi.roi = make_coordinate([[0.0, 0.0], [0.5, 1.0]])
-    roi.name = "left_half"
+    roi = RoiConfig(corner_1=[0.0, 0.0], corner_2=[0.5, 1.0], name="left_half")
     adapter = ExpertKnowledgeAdapter(saturation_g_rois={"left_half": roi})
 
     class _FakeImage:
         def __init__(self) -> None:
             self.img = np.zeros((16, 24, 3), dtype=np.uint8)
+            self.time = 0.0
             self.date = None
+            self.coordinatesystem = _FakeCoordinateSystem()
 
     class _FakeFluidFlower:
-        def read_image(self, path: Path) -> _FakeImage:
+        def read(self, path: Path, **_) -> _FakeImage:
             del path
             return _FakeImage()
 
@@ -374,9 +421,8 @@ def test_thresholding_applies_expert_knowledge_constraints(tmp_path: Path) -> No
     ctx = SimpleNamespace(
         config=SimpleNamespace(
             data=SimpleNamespace(results=tmp_path),
-            analysis=SimpleNamespace(
-                thresholding=thresholding_config, random_traverse=False
-            ),
+            analysis=SimpleNamespace(thresholding=thresholding_config),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
         ),
         experiment=SimpleNamespace(
             injection_protocol=SimpleNamespace(injected_mass=lambda date=None, **_: 1.0)
@@ -387,6 +433,12 @@ def test_thresholding_applies_expert_knowledge_constraints(tmp_path: Path) -> No
         expert_knowledge_adapter=adapter,
     )
 
+    monkeypatch.setattr(
+        "darsia.presets.workflows.analysis.analysis_thresholding.select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
+    )
+
     analysis_thresholding_from_context(ctx)
-    mask = np.load(tmp_path / "thresholding" / "npz" / "gas" / "img001.npz")["mask"]
+    saved = np.load(tmp_path / "thresholding" / "npz" / "gas" / "img001.npz")
+    mask = saved["array"]
     assert np.any(mask == 0)

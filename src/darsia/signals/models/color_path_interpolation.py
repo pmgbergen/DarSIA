@@ -9,11 +9,17 @@ from typing import Literal, overload
 import numpy as np
 
 import darsia
+import darsia.signals.color.color_path_kernels as _kernels
 
 logger = logging.getLogger(__name__)
 
+IGNORE_MODES = ("norm", "spectrum")
+"""Ways to identify colors without a signal, see `ColorPathInterpolation`."""
+
 
 class ColorPathFunction(darsia.Model):
+    """Model projecting a colour signal onto a :class:`~darsia.ColorPath`."""
+
     def __init__(
         self,
         color_path: darsia.ColorPath,
@@ -47,13 +53,38 @@ class ColorPathFunction(darsia.Model):
 
 
 class ColorPathInterpolation(ColorPathFunction):
+    """Interpolate concentrations along a colour path from labelled reference values."""
+
     def __init__(
         self,
         color_path: darsia.ColorPath,
         color_mode: darsia.ColorMode,
         values: np.ndarray | list[float] | None = None,
         ignore_spectrum: darsia.ColorSpectrum | None = None,
+        ignore_mode: Literal["norm", "spectrum"] = "norm",
     ):
+        """Constructor.
+
+        Parameters
+        ----------
+        color_path : darsia.ColorPath
+            Color path onto which colors are projected.
+        color_mode : darsia.ColorMode
+            Color mode of the colors to be interpreted.
+        values : array-like, optional
+            Values at the key colors; default are their equidistant positions.
+        ignore_spectrum : darsia.ColorSpectrum, optional
+            Colors without a signal, e.g. the spectrum of the baseline. Without it, all
+            colors are projected.
+        ignore_mode : str
+            Which colors are not projected (value at position 0), if an ignore spectrum
+            is given: "norm" for colors with a norm below 0.1 (the same for all
+            labels), "spectrum" for the colors in the ignore spectrum.
+        """
+        if ignore_mode not in IGNORE_MODES:
+            raise ValueError(f"ignore_mode must be one of {IGNORE_MODES}.")
+        self.ignore_mode = ignore_mode
+        """Which colors are not projected: by their norm or by the ignore spectrum."""
         self.color_path = color_path
         self.color_mode = color_mode
         self.values = np.array(
@@ -91,8 +122,10 @@ class ColorPathInterpolation(ColorPathFunction):
     def to_dict(self) -> dict:
         """Convert the ColorPathInterpolation to a dictionary representation.
 
-        Returns:
-            dict: Dictionary representation of the ColorPathInterpolation.
+        Returns
+        -------
+        dict
+            Dictionary representation of the ColorPathInterpolation.
         """
         return {
             "color_path": self.color_path.to_dict(),
@@ -101,18 +134,22 @@ class ColorPathInterpolation(ColorPathFunction):
             "ignore_spectrum": (
                 self.ignore_spectrum.to_dict() if self.ignore_spectrum else None
             ),
+            "ignore_mode": self.ignore_mode,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "ColorPathInterpolation":
         """Create a ColorPathInterpolation from a dictionary.
 
-        Args:
-            data (dict): Dictionary representation of the ColorPathInterpolation.
+        Parameters
+        ----------
+        data : dict
+            Dictionary representation of the ColorPathInterpolation.
 
-        Returns:
-            ColorPathInterpolation: The created ColorPathInterpolation instance.
-
+        Returns
+        -------
+        ColorPathInterpolation
+            The created ColorPathInterpolation instance.
         """
         return cls(
             color_path=darsia.ColorPath.from_dict(data["color_path"]),
@@ -123,13 +160,17 @@ class ColorPathInterpolation(ColorPathFunction):
                 if data["ignore_spectrum"] is not None
                 else None
             ),
+            # Calibrations stored before the choice existed used the norm.
+            ignore_mode=data.get("ignore_mode", "norm"),
         )
 
     def save(self, path: Path) -> None:
         """Save the ColorPathInterpolation to a file.
 
-        Args:
-            path (Path): The path to the file where the ColorPathInterpolation should be saved.
+        Parameters
+        ----------
+        path : Path
+            The path to the file where the ColorPathInterpolation should be saved.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path.with_suffix(".json"), "w") as f:
@@ -139,12 +180,16 @@ class ColorPathInterpolation(ColorPathFunction):
     def load(cls, path: Path) -> "ColorPathInterpolation":
         """Load the ColorPathInterpolation from a file.
 
-        Args:
-            path (Path): The path to the file from which the ColorPathInterpolation should be
-                loaded.
+        Parameters
+        ----------
+        path : Path
+            The path to the file from which the ColorPathInterpolation should be
+            loaded.
 
-        Returns:
-            ColorPathInterpolation: Loaded ColorPathInterpolation instance.
+        Returns
+        -------
+        ColorPathInterpolation
+            Loaded ColorPathInterpolation instance.
         """
         logger.info(f"Loading ColorPathInterpolation from {path}")
         with open(path.with_suffix(".json"), "r") as f:
@@ -162,12 +207,15 @@ class ColorPathInterpolation(ColorPathFunction):
         representation on the path, and linearly interpolated with piecewise
         defined functions (through values).
 
-        Args:
-            image: Input image to be interpreted.
+        Parameters
+        ----------
+        image : np.ndarray | darsia.Image
+            Input image to be interpreted.
 
-        Returns:
-            darsia.Image: Parametrization of the input image in terms of the color path.
-
+        Returns
+        -------
+        darsia.Image
+            Parametrization of the input image in terms of the color path.
         """
         if isinstance(image, np.ndarray):
             return self._parametrize_colors(image)
@@ -183,54 +231,82 @@ class ColorPathInterpolation(ColorPathFunction):
                 f"""got {type(image)}."""
             )
 
+    def kernel_data(self) -> _kernels.PathData:
+        """Data of the model for the compiled evaluation (`color_path_kernels`).
+
+        Returns
+        -------
+        _kernels.PathData
+            Key colors in the color mode of the model, their (equidistant) positions
+            on the path, the values at the key colors, and the colors which are not
+            fitted.
+
+        """
+        supports = (
+            self.color_path.colors
+            if self.color_mode == darsia.ColorMode.ABSOLUTE
+            else self.color_path.relative_colors
+        )
+        data = _kernels.PathData(
+            supports=np.asarray(supports, dtype=float),
+            distances=np.asarray(self.color_path.equidistant_distances, dtype=float),
+            values=np.asarray(self.values, dtype=float),
+        )
+        if self.ignore_spectrum is None:
+            return data
+        if self.ignore_mode == "norm":
+            data.mask = _kernels.MASK_NORM
+            return data
+        data.mask = _kernels.MASK_SPECTRUM
+        data.spectrum = np.asarray(self.ignore_spectrum.spectrum, dtype=bool)
+        data.edges = self.ignore_spectrum.bin_edges()
+        data.offset = self.ignore_spectrum.frame_offset(self.color_mode)
+        return data
+
+    @darsia.timing_decorator
     def _parametrize_colors(self, colors: np.ndarray) -> np.ndarray:
         """Parametrize the image in terms of the color path.
 
         Apply brute-force minimization to find the closest color representation
         on the path for each pixel in the image, and link to values.
 
-        Args:
-            colors: Input image to be interpreted.
+        Parameters
+        ----------
+        colors : np.ndarray
+            Input image to be interpreted.
 
-        Returns:
-            np.ndarray: Parametrization of the input image in terms of the color path.
-
+        Returns
+        -------
+        np.ndarray
+            Parametrization of the input image in terms of the color path.
         """
-        # Fit in terms of the color path
-        import time
+        # One compiled pass over the colors, if available (same result up to rounding)
+        if (
+            _kernels.NUMBA_AVAILABLE
+            and colors.ndim == 2
+            and colors.shape[1] == 3
+            and colors.dtype == np.float64
+        ):
+            return _kernels.evaluate_colors(colors, self.kernel_data())
 
-        # Determine
-        tic = time.time()
+        # Fit in terms of the color path
         if self.ignore_spectrum is None or colors.ndim == 1:
             parametrization = self.color_path.fit(
                 colors=colors, color_mode=self.color_mode, mode="equidistant"
             )
         else:
-            tic = time.time()
-            color_mask = (
-                np.linalg.norm(colors, axis=1) > 1e-1
-            )  # self.ignore_spectrum.in_spectrum(colors, self.color_mode)
+            # Pixels without a signal are not fitted and keep the parametrization 0:
+            # relative colors of norm below 0.1, or colors in the ignore spectrum.
+            if self.ignore_mode == "norm":
+                color_mask = np.linalg.norm(colors, axis=1) > _kernels.NORM_THRESHOLD
+            else:
+                color_mask = ~self.ignore_spectrum.contains(colors, self.color_mode)
             parametrization = np.zeros(colors.shape[0])
-            print(f"Color mask took {time.time() - tic:.2f} seconds.")
-
-            tic = time.time()
             parametrization[color_mask] = self.color_path.fit(
                 colors=colors[color_mask],
                 color_mode=self.color_mode,
                 mode="equidistant",
             )
-            print(f"Fitting colors took {time.time() - tic:.2f} seconds.")
-            tic = time.time()
-            sub_colors = colors[color_mask]
-            sub_parametrization = self.color_path.fit(
-                colors=sub_colors,
-                color_mode=self.color_mode,
-                mode="equidistant",
-            )
-            parametrization[color_mask] = sub_parametrization
-            print(f"Fitting colors took {time.time() - tic:.2f} seconds.")
-
-        print(f"Fitting colors took {time.time() - tic:.2f} seconds.")
 
         # Linear interpolation based on values
         result = np.zeros_like(parametrization)

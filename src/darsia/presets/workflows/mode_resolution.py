@@ -9,6 +9,7 @@ import darsia
 from darsia.presets.workflows.config.color_embedding_registry import (
     ColorEmbeddingRegistry,
 )
+from darsia.presets.workflows.restoration import RestorationSteps
 from darsia.signals.color import ColorEmbeddingRuntime
 
 LEGACY_COLOR_TO_MASS_MODES = {
@@ -22,6 +23,8 @@ LEGACY_COLOR_TO_MASS_MODES = {
 
 SCALAR_PRODUCT_MODES = {
     "rescaled_mass",
+    "rescaled_mass_g",
+    "rescaled_mass_aq",
     "rescaled_saturation_g",
     "rescaled_concentration_aq",
 }
@@ -47,10 +50,7 @@ def validate_mode_syntax(
     mode = mode.strip()
     if mode in LEGACY_COLOR_TO_MASS_MODES or mode in SCALAR_PRODUCT_MODES:
         return
-    if (
-        color_embedding_registry is not None
-        and mode in color_embedding_registry.embeddings
-    ):
+    if color_embedding_registry is not None and mode in color_embedding_registry:
         return
     raise ValueError(
         f"Unsupported {key} '{mode}'. Supported modes "
@@ -84,6 +84,7 @@ def _resolve_color_mode(
     image: darsia.Image,
     color_embedding_registry: ColorEmbeddingRegistry | None,
     color_embedding_runtime: ColorEmbeddingRuntime | None,
+    restoration: RestorationSteps | None,
 ) -> darsia.ScalarImage:
     if color_embedding_registry is None:
         raise ValueError(
@@ -95,7 +96,10 @@ def _resolve_color_mode(
             "Color mode resolution requires runtime context with rig/baseline."
         )
     embedding = color_embedding_registry.resolve(embedding_id)
-    return embedding.to_scalar_image(image, color_embedding_runtime)
+    if isinstance(image, darsia.Image):
+        image = image.as_float()
+    scalar_image = embedding.to_scalar_image(image, color_embedding_runtime)
+    return scalar_image if restoration is None else restoration(scalar_image)
 
 
 def resolve_mode_image(
@@ -105,6 +109,7 @@ def resolve_mode_image(
     color_embedding_registry: ColorEmbeddingRegistry | None = None,
     color_embedding_runtime: ColorEmbeddingRuntime | None = None,
     scalar_products: dict[str, darsia.Image | None] | None = None,
+    restoration: RestorationSteps | None = None,
 ) -> darsia.Image:
     mode = mode.strip()
     # Rescaled mode.
@@ -116,14 +121,12 @@ def resolve_mode_image(
     if mode in LEGACY_COLOR_TO_MASS_MODES:
         return _resolve_legacy_mode(mode, mass_analysis_result)
     # Color embeddings.
-    if (
-        color_embedding_registry is not None
-        and mode in color_embedding_registry.embeddings
-    ):
+    if color_embedding_registry is not None and mode in color_embedding_registry:
         return _resolve_color_mode(
             mode,
             image,
             color_embedding_registry,
             color_embedding_runtime,
+            restoration,
         )
     raise ValueError(f"Unsupported analysis mode '{mode}'.")

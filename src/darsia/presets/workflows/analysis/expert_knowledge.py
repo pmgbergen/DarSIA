@@ -1,4 +1,4 @@
-"""Expert-knowledge adapter for constraining scalar analysis fields by ROIs."""
+"""Expert-knowledge adapter for constraining scalar analysis fields by bounds and ROIs."""
 
 from __future__ import annotations
 
@@ -8,20 +8,31 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 import darsia
+from darsia.presets.workflows.config.expert_knowledge import BOUNDED_FIELDS
 from darsia.utils.standard_images import roi_to_mask
 
 if TYPE_CHECKING:
-    from darsia.presets.workflows.config.analysis import AnalysisExpertKnowledgeConfig
+    from darsia.presets.workflows.config.expert_knowledge import ExpertKnowledgeConfig
     from darsia.presets.workflows.config.roi import RoiConfig
     from darsia.presets.workflows.config.roi_registry import RoiRegistry
 
 
 @dataclass
 class ExpertKnowledgeAdapter:
-    """Adapter converting expert-knowledge ROI config into reusable image masks."""
+    """Adapter converting expert-knowledge config into bounds and reusable image masks."""
 
+    bounds: dict[str, tuple[float | None, float | None]] = field(default_factory=dict)
+    """Lower and upper bound (None: no bound; not both) per bounded field."""
     saturation_g_rois: dict[str, "RoiConfig"] = field(default_factory=dict)
     concentration_aq_rois: dict[str, "RoiConfig"] = field(default_factory=dict)
+    no_saturation_g_rois: dict[str, "RoiConfig"] = field(default_factory=dict)
+    no_concentration_aq_rois: dict[str, "RoiConfig"] = field(default_factory=dict)
+    labels_image: darsia.Image | None = None
+    """Raw labels image backing shape='label' ROI entries, if any are configured."""
+    facies_image: darsia.Image | None = None
+    """Resolved facies-ID image backing shape='facies' ROI entries, if any."""
+    roi_registry: "RoiRegistry | None" = None
+    """Registry used to resolve shape='intersection'/'union' entries' `members`."""
     _mask_cache: dict[tuple[str, tuple], np.ndarray] = field(
         default_factory=dict, init=False
     )
@@ -29,24 +40,46 @@ class ExpertKnowledgeAdapter:
     @classmethod
     def from_config(
         cls,
-        config: "AnalysisExpertKnowledgeConfig | None",
+        config: "ExpertKnowledgeConfig | None",
         roi_registry: "RoiRegistry | None",
+        labels_image: darsia.Image | None = None,
+        facies_image: darsia.Image | None = None,
     ) -> "ExpertKnowledgeAdapter":
         if config is None:
             return cls()
 
         saturation_rois = {}
         concentration_rois = {}
+        no_saturation_rois = {}
+        no_concentration_rois = {}
 
         if roi_registry is not None:
             if len(config.saturation_g) > 0:
                 saturation_rois = roi_registry.resolve_rois(config.saturation_g)
             if len(config.concentration_aq) > 0:
                 concentration_rois = roi_registry.resolve_rois(config.concentration_aq)
+            if len(config.no_saturation_g) > 0:
+                no_saturation_rois = roi_registry.resolve_rois(config.no_saturation_g)
+            if len(config.no_concentration_aq) > 0:
+                no_concentration_rois = roi_registry.resolve_rois(
+                    config.no_concentration_aq
+                )
+
+        bounds = {}
+        for name in BOUNDED_FIELDS:
+            field_bounds = getattr(config.bounds, name)
+            if field_bounds is not None:
+                bounds[name] = (field_bounds.lower, field_bounds.upper)
 
         return cls(
+            bounds=bounds,
             saturation_g_rois=saturation_rois,
             concentration_aq_rois=concentration_rois,
+            no_saturation_g_rois=no_saturation_rois,
+            no_concentration_aq_rois=no_concentration_rois,
+            labels_image=labels_image,
+            facies_image=facies_image,
+            roi_registry=roi_registry,
         )
 
     def _signature(self, image: darsia.Image) -> tuple:
@@ -70,24 +103,115 @@ class ExpertKnowledgeAdapter:
             return self.concentration_aq_rois
         return {}
 
+    def _negative_rois_for_mode(self, mode: str) -> dict[str, "RoiConfig"]:
+        if mode == "saturation_g":
+            return self.no_saturation_g_rois
+        if mode == "concentration_aq":
+            return self.no_concentration_aq_rois
+        return {}
+
+    def _mask_for_roi(
+        self,
+        roi: "RoiConfig",
+        image: darsia.Image,
+        _visiting: frozenset[str] = frozenset(),
+    ) -> np.ndarray:
+        """Boolean mask for a single ROI entry, dispatching on `.shape`.
+
+        `"box"`/`"polygon"` are masked geometrically via `roi_to_mask`;
+        `"label"` is masked against the raw `labels_image`; `"facies"` is
+        masked against the resolved `facies_image` (whose pixel values are
+        already facies IDs, per `setup_facies`'s `reassign_labels` step), both
+        taken on the grid of the field (`darsia.transfer`: the label at the center
+        of each pixel; the field may be on another grid than the rig, e.g. after a
+        resize step of the restoration);
+        `"intersection"`/`"union"` recursively combine their `members`'
+        masks (looked up by name via `roi_registry`), so members may
+        themselves be any shape, including another intersection/union.
+        """
+        if roi.shape in ("box", "polygon"):
+            return roi_to_mask(roi.roi, image).img.astype(bool)
+
+        if roi.shape == "label":
+            return darsia.transfer(self.labels_image, image).img == roi.label_index
+
+        if roi.shape == "facies":
+            return darsia.transfer(self.facies_image, image).img == roi.facies_id
+
+        # shape in ("intersection", "union")
+        if roi.name in _visiting:
+            raise ValueError(f"ROI '{roi.name}' has a circular 'members' reference.")
+        if self.roi_registry is None:
+            raise ValueError(
+                f"ROI '{roi.name}' has shape={roi.shape!r} with members, but "
+                "no roi_registry was provided to ExpertKnowledgeAdapter."
+            )
+        members = self.roi_registry.resolve(roi.members)
+        member_masks = [
+            self._mask_for_roi(member, image, _visiting | {roi.name})
+            for member in members.values()
+        ]
+        combine = np.logical_and if roi.shape == "intersection" else np.logical_or
+        return combine.reduce(member_masks)
+
+    def _field_mask(
+        self, rois: dict[str, "RoiConfig"], image: darsia.Image
+    ) -> np.ndarray:
+        """Boolean union mask across every ROI entry in one field's dict."""
+        mask = np.zeros(image.img.shape, dtype=bool)
+        for roi in rois.values():
+            mask |= self._mask_for_roi(roi, image)
+        return mask
+
     def mask_for(self, image: darsia.Image, mode: str) -> np.ndarray | None:
-        rois = self._rois_for_mode(mode)
-        if len(rois) == 0:
+        """Boolean "keep" mask for `mode` - True where the field may stay non-zero.
+
+        Combines two independent rules: a positive ROI union (only keep
+        inside it, if configured) and a negative ROI union (always zero
+        inside it, if configured). Where both are configured and overlap,
+        the negative rule wins - the overlapping region is zeroed even
+        though it's also inside a positive ROI. Each ROI entry's `.shape`
+        is resolved independently per entry (see `_mask_for_roi`), so the
+        two unions may freely mix shapes.
+        """
+        positive_rois = self._rois_for_mode(mode)
+        negative_rois = self._negative_rois_for_mode(mode)
+        if len(positive_rois) == 0 and len(negative_rois) == 0:
             return None
 
         cache_key = (mode, self._signature(image))
         if cache_key not in self._mask_cache:
-            mask_image = roi_to_mask([roi.roi for roi in rois.values()], image)
-            self._mask_cache[cache_key] = mask_image.img.astype(bool)
+            if len(positive_rois) > 0:
+                keep_mask = self._field_mask(positive_rois, image)
+            else:
+                keep_mask = np.ones(image.img.shape, dtype=bool)
+            if len(negative_rois) > 0:
+                exclude_mask = self._field_mask(negative_rois, image)
+                keep_mask = keep_mask & ~exclude_mask
+            self._mask_cache[cache_key] = keep_mask
         return self._mask_cache[cache_key]
 
-    def apply(self, image: darsia.Image | None, mode: str) -> darsia.Image | None:
-        if image is None:
-            return None
-        mask = self.mask_for(image, mode)
-        if mask is None:
-            return image
+    def constrains(self, image: darsia.Image, mode: str) -> bool:
+        """Whether `mode` has bounds or ROI constraints."""
+        return mode in self.bounds or self.mask_for(image, mode) is not None
 
+    def constrain(self, image: darsia.Image, mode: str) -> None:
+        """Constrain a field in place: clip to its bounds, then zero outside the ROIs.
+
+        Clipping first keeps the zeroed regions exactly zero, also for a positive
+        lower bound.
+        """
+        if mode in self.bounds:
+            lower, upper = self.bounds[mode]
+            np.clip(image.img, lower, upper, out=image.img)
+        mask = self.mask_for(image, mode)
+        if mask is not None:
+            image.img[~mask] = 0.0
+
+    def apply(self, image: darsia.Image | None, mode: str) -> darsia.Image | None:
+        """Constrained copy of a field (the field itself if `mode` is unconstrained)."""
+        if image is None or not self.constrains(image, mode):
+            return image
         constrained = image.copy()
-        constrained.img[~mask] = 0.0
+        self.constrain(constrained, mode)
         return constrained

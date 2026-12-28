@@ -13,10 +13,13 @@ import pyamg
 import scipy.sparse as sps
 
 import darsia
+from darsia.utils import linalg
 
 
 # Define BeckmannLinearSolverType
 class BeckmannLinearSolverType(StrEnum):
+    """Enumeration of the linear-solver backends for the Beckmann problem."""
+
     DIRECT = "direct"
     AMG = "amg"
     CG = "cg"
@@ -25,12 +28,7 @@ class BeckmannLinearSolverType(StrEnum):
 
 
 class BeckmannLinearSolver:
-    """Class providing linear solver options for Beckmann's problem.
-
-    Args:
-        grid (darsia.Grid): underlying grid
-
-    """
+    """Class providing linear solver options for Beckmann's problem."""
 
     @abstractmethod
     def __call__(
@@ -41,14 +39,19 @@ class BeckmannLinearSolver:
     ) -> tuple[np.ndarray, dict]:
         """Solve linear system Ax = b.
 
-        Args:
-            A (sps.csr_matrix): system matrix
-            b (np.ndarray): right hand side
-            x0 (Optional[np.ndarray]): initial guess
+        Parameters
+        ----------
+        A : sps.csr_matrix
+            System matrix.
+        b : np.ndarray
+            Right hand side.
+        x0 : Optional[np.ndarray]
+            Initial guess.
 
-        Returns:
-            tuple[np.ndarray, dict]: solution and info dictionary
-
+        Returns
+        -------
+        tuple[np.ndarray, dict]
+            Solution and info dictionary.
         """
         pass
 
@@ -56,9 +59,10 @@ class BeckmannLinearSolver:
 class BeckmannDirectSolver(BeckmannLinearSolver):
     """Direct solver for Beckmann's problem.
 
-    Args:
-        grid (darsia.Grid): underlying grid
-
+    Parameters
+    ----------
+    options : dict
+        Solver options (unused by the direct solver).
     """
 
     def __init__(self, options: dict) -> None:
@@ -68,9 +72,10 @@ class BeckmannDirectSolver(BeckmannLinearSolver):
     def setup(self, matrix: sps.csc_matrix) -> None:
         """Setup direct solver.
 
-        Args:
-            matrix (sps.csr_matrix): system matrix
-
+        Parameters
+        ----------
+        matrix : sps.csr_matrix
+            System matrix.
         """
         self.linear_solver = sps.linalg.splu(matrix)
 
@@ -80,12 +85,15 @@ class BeckmannDirectSolver(BeckmannLinearSolver):
     ) -> np.ndarray:
         """Solve linear system Ax = b using a direct solver.
 
-        Args:
-            rhs (np.ndarray): right hand side
+        Parameters
+        ----------
+        rhs : np.ndarray
+            Right hand side.
 
-        Returns:
-            np.ndarray: solution
-
+        Returns
+        -------
+        np.ndarray
+            Solution.
         """
         return self.linear_solver.solve(rhs)
 
@@ -145,13 +153,17 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
     ) -> np.ndarray:
         """Solve linear system Ax = b using an AMG solver.
 
-        Args:
-            rhs (np.ndarray): right hand side
-            x0 (Optional[np.ndarray]): initial guess
+        Parameters
+        ----------
+        rhs : np.ndarray
+            Right hand side.
+        x0 : Optional[np.ndarray]
+            Initial guess.
 
-        Returns:
-            np.ndarray: solution
-
+        Returns
+        -------
+        np.ndarray
+            Solution.
         """
         if x0 is None:
             x0 = np.zeros_like(rhs)
@@ -198,22 +210,23 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         }
         """dict: options for the iterative linear solver"""
 
-        self.linear_solver: Optional[darsia.linalg.CG] = None
+        self.linear_solver: Optional[linalg.CG] = None
         """Initialize CG solver with AMG preconditioner."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
         """Setup an CG solver with AMG preconditioner for the given matrix.
 
-        Args:
-            matrix (sps.csc_matrix): matrix
+        Parameters
+        ----------
+        matrix : sps.csc_matrix
+            Matrix.
 
-        Defines:
-            pyamg.amg_core.solve: AMG solver
-            dict: options for the AMG solver
-
+        Notes
+        -----
+        Sets up the AMG solver (``pyamg``) and a dict of AMG solver options.
         """
         # Define CG solver
-        self.linear_solver = darsia.linalg.CG(matrix)
+        self.linear_solver = linalg.CG(matrix)
 
         # Define AMG preconditioner
         with warnings.catch_warnings():
@@ -230,13 +243,17 @@ class BeckmannCGSolver(BeckmannLinearSolver):
     ) -> np.ndarray:
         """Solve linear system Ax = b using a CG solver with AMG preconditioner.
 
-        Args:
-            rhs (np.ndarray): right hand side
-            x0 (Optional[np.ndarray]): initial guess
+        Parameters
+        ----------
+        rhs : np.ndarray
+            Right hand side.
+        x0 : Optional[np.ndarray]
+            Initial guess.
 
-        Returns:
-            np.ndarray: solution
-
+        Returns
+        -------
+        np.ndarray
+            Solution.
         """
         if x0 is None:
             x0 = np.zeros_like(rhs)
@@ -287,18 +304,20 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
     ) -> None:
         """Setup an KSP solver from PETSc for the given matrix.
 
-        Args:
-            matrix (sps.csc_matrix): matrix
+        Parameters
+        ----------
+        matrix : sps.csc_matrix
+            Matrix.
 
-        Defines:
-            PETSc.ksp: KSP solver
-            dict: options for the KSP solver
+        Notes
+        -----
+        Sets up the PETSc KSP solver and a dict of KSP solver options.
         """
         if hasattr(self, "linear_solver"):
             self.linear_solver.kill()
         
         # Define CG solver
-        self.linear_solver = darsia.linalg.KSP(
+        self.linear_solver = linalg.KSP(
             matrix
             # , field_ises=self.field_ises, nullspace=self.nullspace
         )
@@ -312,13 +331,17 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
     ) -> np.ndarray:
         """Solve linear system Ax = b using an AMG solver.
 
-        Args:
-            rhs (np.ndarray): right hand side
-            x0 (Optional[np.ndarray]): initial guess
+        Parameters
+        ----------
+        rhs : np.ndarray
+            Right hand side.
+        x0 : Optional[np.ndarray]
+            Initial guess.
 
-        Returns:
-            np.ndarray: solution
-
+        Returns
+        -------
+        np.ndarray
+            Solution.
         """
         if x0 is None:
             x0 = np.zeros_like(rhs)
@@ -420,7 +443,7 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
 
 
         # Define Krylov solver with field splits and nullspace
-        self.linear_solver = darsia.linalg.KSP(
+        self.linear_solver = linalg.KSP(
             matrix[0:self.ndof, 0:self.ndof],
             field_ises=self.field_ises, 
             nullspace=self.nullspace
@@ -458,6 +481,8 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
 
 
 class BeckmannLinearSolverFactory:
+    """Factory constructing a :class:`BeckmannLinearSolver` from a type and options."""
+
     @staticmethod
     def create(
         solver_type: BeckmannLinearSolverType,
@@ -467,13 +492,17 @@ class BeckmannLinearSolverFactory:
     ) -> BeckmannLinearSolver:
         """Factory method to create a linear solver for Beckmann's problem.
 
-        Args:
-            solver_type (BeckmannLinearSolverType): type of linear solver
-            options (dict): options for the linear solver
+        Parameters
+        ----------
+        solver_type : BeckmannLinearSolverType
+            Type of linear solver.
+        options : dict
+            Options for the linear solver.
 
-        Returns:
-            BeckmannLinearSolver: instance of the linear solver
-
+        Returns
+        -------
+        BeckmannLinearSolver
+            Instance of the linear solver.
         """
 
         if solver_type == darsia.BeckmannLinearSolverType.DIRECT:

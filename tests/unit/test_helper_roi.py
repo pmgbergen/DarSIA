@@ -21,7 +21,7 @@ helper_roi_module = importlib.import_module(
 
 def test_format_roi_template_contains_corner_values() -> None:
     template = format_roi_template(np.array([1.0, 2.0]), np.array([3.0, 4.0]))
-    assert "[roi.roi_name]" in template
+    assert "[[roi]]" in template
     assert 'name = "roi_name"' in template
     assert "corner_1 = [1, 2]" in template
     assert "corner_2 = [3, 4]" in template
@@ -92,7 +92,7 @@ def test_scalar_image_for_mode_maps_mass_to_mass_total(monkeypatch) -> None:
         result=SimpleNamespace(),
         fluidflower=SimpleNamespace(geometry=SimpleNamespace()),
         experiment=SimpleNamespace(injection_protocol=SimpleNamespace()),
-        color_to_mass_analysis=SimpleNamespace(co2_mass_analysis=SimpleNamespace()),
+        color_to_mass_analysis=SimpleNamespace(fluid_model=SimpleNamespace()),
         img_date=None,
     )
     assert called["requested_modes"] == {"mass_total"}
@@ -130,6 +130,7 @@ def test_helper_roi_mode_none_dispatches_viewer_with_source_images(
                 roi=SimpleNamespace(mode="none", data=SimpleNamespace())
             )
             self.corrections = None
+            self.image_porosity = None
             self.color_to_mass = None
 
         def check(self, *args):

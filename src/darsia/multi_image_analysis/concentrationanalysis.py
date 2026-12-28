@@ -37,38 +37,44 @@ class ConcentrationAnalysis:
         ] = None,
         signal_reduction: Optional[darsia.SignalReduction] = None,
         balancing: Optional[darsia.Model] = None,
-        restoration: Optional[darsia.TVD] = None,
+        restoration: Optional[Union[darsia.Restoration, darsia.Model]] = None,
         model: Optional[darsia.Model] = None,
         labels: Optional[darsia.Image] = None,  # TODO rm. not used?
         **kwargs,
     ) -> None:
-        """Constructor of ConcentrationAnalysis.
+        """Set up a concentration analysis.
 
-        Args:
-            base (Image or list of such): baseline image(s); if multiple provided,
-                these are used to define a cleaning filter.
-            signal_reduction (darsia.SignalReduction): reduction from multi-dimensional
-                to 1-dimensional data; default value (None) denotes an identity
-                operation.
-            balancing (darsia.Model, optional): operator balancing the signal, e.g., in
-                different facies; the default value (None) denotes an identity
-                operation.
-            restoration (darsia.TVD, optional): regularizer; the default value (`None`)
-                denotes an identity.
-            model (darsia.Model, optional): Conversion of signals to actual physical
-                data; default value (None) denotes an identity operation.
-            labels (Image, optional): labeled image of domain; the default value (None)
-                denotes the presence of a homogeneous medium.
-            kwargs (keyword arguments): interface to all tuning parameters.
-                - 'diff option': option for defining differences of images
-                    (options: 'positive', 'negative', 'absolute', 'plain')
-                - 'restoration -> model': option for defining order of routines;
-                    if True, restoration is applied before model conversion.
-                - 'verbosity':
-                    - 0: no intermediate results are displayed
-                    - 1: only final result is displayed
-                    - 2: intermediate results are displayed
+        Each processing stage defaults to the identity when its argument is None.
 
+        Parameters
+        ----------
+        base : darsia.Image or list of darsia.Image, optional
+            Baseline image(s); several images define a cleaning filter. The analysis
+            refers to the data of the (first) baseline instead of copying them, and
+            never modifies them; they must not be modified in place while the analysis
+            is in use. Replacing the data of the given image (`base.img = ...`) does not
+            affect the analysis.
+        signal_reduction : darsia.SignalReduction, optional
+            Reduction from multi-channel to scalar data.
+        balancing : darsia.Model, optional
+            Operator balancing the signal, e.g. across facies.
+        restoration : darsia.Restoration or darsia.Model, optional
+            Restoration applied to the scalar signal (one restoration, or several in
+            sequence, e.g. the restoration steps of the workflows).
+        model : darsia.Model, optional
+            Conversion of the signal to a physical quantity.
+        labels : darsia.Image, optional
+            Labelled image of the domain; None means a homogeneous medium.
+        **kwargs
+            Tuning parameters::
+
+                "diff option"          "positive" | "negative" | "absolute"
+                                       | "plain"   (how image differences are
+                                       formed)
+                "restoration -> model" if True, restoration runs before the
+                                       model conversion
+                "verbosity"            0 (none) | 1 (final only) | 2 (all
+                                       intermediate results)
         """
         self.base: Optional[darsia.Image] = None
         """Baseline image."""
@@ -85,7 +91,7 @@ class ConcentrationAnalysis:
                 warn(
                     "The baseline image needed to be converted to float for substraction."
                 )
-            self.base = base[0].copy()
+            self.base = copy.copy(base[0])
             self._base_collection = base
             if self.base.space_dim != 2:
                 raise NotImplementedError
@@ -123,6 +129,32 @@ class ConcentrationAnalysis:
         """Fetch verbosity. With increasing number, more intermediate results
         are displayed. Useful for parameter tuning."""
 
+    def is_plain(self) -> bool:
+        """Whether the analysis only subtracts the baseline, applies the model and then
+        the restoration.
+
+        Compiled single-pass evaluations of an analysis (e.g. in
+        `HeterogeneousColorToMassAnalysis`) rely on this and replace `__call__` for a
+        plain analysis. NOTE: Any new option which changes the result of `__call__`
+        must be excluded here.
+
+        Returns
+        -------
+        bool
+            True if no other step of `__call__` is active (difference option "plain",
+            no signal reduction, cleaning filter, balancing or inspection, and the
+            restoration after the model), for this class itself (not a subclass).
+        """
+        return (
+            type(self) is ConcentrationAnalysis
+            and self._diff_option == "plain"
+            and self.signal_reduction is None
+            and self.threshold_cleaning_filter is None
+            and self.balancing is None
+            and self.verbosity == 0
+            and not self.first_restoration_then_model
+        )
+
     def update(
         self,
         base: Optional[darsia.Image] = None,
@@ -130,11 +162,13 @@ class ConcentrationAnalysis:
     ) -> None:
         """Update of the baseline image or parameters.
 
-        Args:
-            base (Image, optional): image array
-            mask (np.ndarray, optional): boolean mask, detecting which pixels
-                will be considered, all other will be ignored in the analysis.
-
+        Parameters
+        ----------
+        base : Image, optional
+            Image array.
+        mask : np.ndarray, optional
+            Boolean mask, detecting which pixels
+            will be considered, all other will be ignored in the analysis.
         """
         if base is not None:
             self.base = base.copy()
@@ -160,10 +194,11 @@ class ConcentrationAnalysis:
         of signal to concentration. The cleaning filter should be understood
         as thresholding mask.
 
-        Args:
-            baseline_images (list of images): series of baseline_images; default: use
-                internally available baseline images.
-
+        Parameters
+        ----------
+        baseline_images : list of images
+            Series of baseline_images; default: use
+            internally available baseline images.
         """
 
         if baseline_images is None and self.base is not None:
@@ -199,9 +234,10 @@ class ConcentrationAnalysis:
     def read_cleaning_filter_from_file(self, path: Union[str, Path]) -> None:
         """Read cleaning filter from file.
 
-        Args:
-            path (str or Path): path to cleaning filter array.
-
+        Parameters
+        ----------
+        path : str or Path
+            Path to cleaning filter array.
         """
         # Fetch the threshold mask from file
         self.threshold_cleaning_filter = np.load(path)
@@ -217,9 +253,10 @@ class ConcentrationAnalysis:
     def write_cleaning_filter_to_file(self, path_to_filter: Union[str, Path]) -> None:
         """Store cleaning filter to file.
 
-        Args:
-            path_to_filter (str or Path): path for storage of the cleaning filter.
-
+        Parameters
+        ----------
+        path_to_filter : str or Path
+            Path for storage of the cleaning filter.
         """
         path_to_filter = Path(path_to_filter)
         path_to_filter.parents[0].mkdir(parents=True, exist_ok=True)
@@ -230,12 +267,15 @@ class ConcentrationAnalysis:
     def __call__(self, img: darsia.Image) -> darsia.Image:
         """Extract concentration based on a reference image and rescaling.
 
-        Args:
-            img (darsia.Image): probing image
+        Parameters
+        ----------
+        img : darsia.Image
+            Probing image.
 
-        Returns:
-            darsia.Image: concentration
-
+        Returns
+        -------
+        darsia.Image
+            Concentration.
         """
         # Make sure that the image is converted to float for substraction
         if img.img.dtype not in [float, np.float32, np.float64]:
@@ -315,9 +355,12 @@ class ConcentrationAnalysis:
         """Routine allowing for plotting of intermediate results.
         Requires overwrite.
 
-        Args:
-            img (np.ndarray): image
-            title (str): title for the plot
+        Parameters
+        ----------
+        img : np.ndarray
+            Image.
+        title : str
+            Title for the plot.
         """
         if self.verbosity >= 2:
             plt.figure(title)
@@ -328,12 +371,15 @@ class ConcentrationAnalysis:
     def _subtract_background(self, img: darsia.Image) -> np.ndarray:
         """Take difference between input image and cached baseline image.
 
-        Args:
-            img (darsia.Image): test image.
+        Parameters
+        ----------
+        img : darsia.Image
+            Test image.
 
-        Returns:
-            np.ndarray: difference with background image
-
+        Returns
+        -------
+        np.ndarray
+            Difference with background image.
         """
 
         if self.base is None:
@@ -366,12 +412,15 @@ class ConcentrationAnalysis:
     def _reduce_signal(self, img: np.ndarray) -> np.ndarray:
         """Make a scalar image from potentially multi-colored image.
 
-        Args:
-            img (np.ndarray): image
+        Parameters
+        ----------
+        img : np.ndarray
+            Image.
 
-        Returns:
-            np.ndarray: monochromatic reduction of the array
-
+        Returns
+        -------
+        np.ndarray
+            Monochromatic reduction of the array.
         """
         if self.signal_reduction is None:
             return img
@@ -381,12 +430,15 @@ class ConcentrationAnalysis:
     def _clean_signal(self, img: np.ndarray) -> np.ndarray:
         """Apply cleaning thresholds.
 
-        Args:
-            img (np.ndarray): input image
+        Parameters
+        ----------
+        img : np.ndarray
+            Input image.
 
-        Returns:
-            np.ndarray: cleaned image
-
+        Returns
+        -------
+        np.ndarray
+            Cleaned image.
         """
         return (
             img
@@ -400,23 +452,30 @@ class ConcentrationAnalysis:
         Here, it is assumed that only one segment is present.
         Thus, no rescaling is performed.
 
-        Args:
-            img (np.ndarray): image
+        Parameters
+        ----------
+        img : np.ndarray
+            Image.
 
-        Returns:
-            np.ndarray: balanced image
-
+        Returns
+        -------
+        np.ndarray
+            Balanced image.
         """
         return img if self.balancing is None else self.balancing(img)
 
     def _restore_signal(self, signal: np.ndarray) -> np.ndarray:
         """Apply restoration.
 
-        Args:
-            signal (np.ndarray): input signal
+        Parameters
+        ----------
+        signal : np.ndarray
+            Input signal.
 
-        Return:
-            np.ndarray: smooth signal
+        Returns
+        -------
+        np.ndarray
+            Smooth signal.
         """
         return signal if self.restoration is None else self.restoration(signal)
 
@@ -424,15 +483,19 @@ class ConcentrationAnalysis:
         """Postprocessing routine, essentially converting a continuous
         signal into physical data (binary, continuous concentration etc.)
 
-        Args:
-            signal (np.ndarray): clean continous signal with values
-                in the range between 0 and 1.
-            diff (np.ndarray): original difference of images, allowing
-                to extract new information besides the signal.
+        Parameters
+        ----------
+        signal : np.ndarray
+            Clean continous signal with values
+            in the range between 0 and 1.
+        diff : np.ndarray
+            Original difference of images, allowing
+            to extract new information besides the signal.
 
-        Returns:
-            np.ndarray: physical data
-
+        Returns
+        -------
+        np.ndarray
+            Physical data.
         """
         return signal if self.model is None else self.model(signal)
 
@@ -452,7 +515,7 @@ class PriorPosteriorConcentrationAnalysis(ConcentrationAnalysis):
         ],
         signal_reduction: darsia.SignalReduction,
         balancing: Optional[darsia.Model],
-        restoration: darsia.TVD,
+        restoration: Optional[Union[darsia.Restoration, darsia.Model]],
         prior_model: darsia.Model,
         posterior_model: darsia.Model,
         labels: Optional[darsia.Image] = None,
@@ -477,13 +540,18 @@ class PriorPosteriorConcentrationAnalysis(ConcentrationAnalysis):
         signal into physical data (binary, continuous concentration etc.)
         Use a prior-posterior approach, allowing to review the prior choice.
 
-        Args:
-            signal (np.ndarray): mooth signal
-            diff (np.ndarray): original difference of images, allowing
-                to extract new information besides the signal.
+        Parameters
+        ----------
+        signal : np.ndarray
+            Mooth signal.
+        diff : np.ndarray
+            Original difference of images, allowing
+            to extract new information besides the signal.
 
-        Returns:
-            np.ndarray: physical data
+        Returns
+        -------
+        np.ndarray
+            Physical data.
         """
         # Determine prior
         prior = self.model(signal, self.mask)

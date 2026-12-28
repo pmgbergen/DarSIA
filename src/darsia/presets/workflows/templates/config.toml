@@ -58,7 +58,10 @@ corner_2 = [2.745, 1.5]
 horizontal_bulge = 1e-9
 vertical_bulge = 0.0
 [curvature.crop]
-pts_src = [[381, 158], [4920, 137], [4938, 7732], [425, 7734]]
+top_left = [381, 158]
+bottom_left = [4920, 137]
+bottom_right = [4938, 7732]
+top_right = [425, 7734]
 width = 2.745
 height = 1.5
 [curvature.bulge]
@@ -118,6 +121,9 @@ color = "my_colorpath"
 mode = "manual" # manual | auto
 threshold = 0.2
 data = "calibration_imgs"
+contour_smoother = "savitzky_golay" # If chosen (default), contours are smoothed.
+resolution_level = 4 # 1, 2, 4, 8 or 16: image reduction per axis in the calibration tool.
+ignore_mask = "norm" # norm | spectrum: which pixels count as showing no signal.
 
 [analysis]
 data = "analysis_imgs"
@@ -141,7 +147,6 @@ data = "analysis_imgs"
 
 [analysis.mass]
 color = "my_colorpath"
-contour_smoother = "savitzky_golay" # If chosen (default), contours are smoothed.
 
 [analysis.expert_knowledge]
 # Optional ROI constraints (keys from top-level [roi.*]).
@@ -170,7 +175,7 @@ data = "analysis_imgs"
 mode = "rescaled_mass"
 # Either direct type (csv/npz) or a [format.*.*] registry key resolving to csv/npz.
 format = "csv"
-# Optional colormap (matplotlib.<name> or color_path.from_<basis>.<label>)
+# Optional colormap (matplotlib.<name> or color_path.<embedding_id>[.<label>])
 # cmap = "matplotlib.viridis"
 # Optional ROI keys from top-level [roi.*]; when omitted, full image is used.
 # roi = ["main"]
@@ -232,7 +237,10 @@ box_alpha = 0.4
 box_padding = 10
 
 # Optional segmentation with per-layer styling and separate format outputs.
-[analysis.segmentation.aqueous]
+[analysis.segmentation]
+
+[[analysis.segmentation.config]]
+name = "aqueous"
 label = "CO2(aq)"
 mode = "concentration_aq"
 thresholds = [0.05, 0.1, 0.5, 0.9]
@@ -249,7 +257,8 @@ value_max_per_contour = 4
 value_format = "{:.2f}"
 contour_smoother = "savitzky_golay" # If chosen, contours are smoothed.
 
-[analysis.segmentation.gas]
+[[analysis.segmentation.config]]
+name = "gas"
 label = "CO2(g)"
 mode = "saturation_g"
 thresholds = [0.01, 0.05, 0.5]
@@ -259,14 +268,21 @@ linewidth = 5
 contour_smoother = "savitzky_golay" # If chosen, contours are smoothed.
 
 [analysis.fingers]
+
+[[analysis.fingers.config]]
+name = "primary"
 mode = "concentration_aq" # Choose from std modes ("mass", "cconcentration_aq", ...) or "id" among color.*.<id>.
 threshold = 0.01 # Choose sufficiently low.
 roi = ["storage"] # Choose such that the top boundary crosses the plume.
 reduce_to_main_contour = true # If true (default), removes all small features.
 fill_holes = false # If true, fills holes in segmentation masks before contour extraction.
-contour_smoother = "savitzky_golay" # If chosen (default), contours are smoothed.
 
-[analysis.fingers.contour_smoother_options]
+[analysis.fingers.config.contour_smoother_selection]
+active = true
+type = "savitzky_golay" # If chosen (default), contours are smoothed.
+contour_smoother = "savitzky_golay"
+
+[analysis.fingers.config.contour_smoother_selection.contour_smoother_options]
 window_length = 21 # Default value; must be odd and >= 3.
 polyorder = 3 # Default value; must be < window_length.
 

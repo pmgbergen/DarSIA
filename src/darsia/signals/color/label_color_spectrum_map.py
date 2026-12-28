@@ -1,6 +1,7 @@
 """Module for a mapping between integer labels and their corresponding color spectrum."""
 
 import logging
+from pathlib import Path
 
 import darsia
 
@@ -13,10 +14,11 @@ class LabelColorSpectrumMap(dict[int, darsia.ColorSpectrum]):
     def __init__(self, color_spectra: dict[int, darsia.ColorSpectrum] | None = None):
         """Initialize the LabelColorSpectrumMap.
 
-        Args:
-            color_spectra (dict[int, darsia.ColorSpectrum], optional): Initial mapping of
-                labels to color spectra.
-
+        Parameters
+        ----------
+        color_spectra : dict[int, darsia.ColorSpectrum], optional
+            Initial mapping of
+            labels to color spectra.
         """
         super().__init__(color_spectra or {})
 
@@ -32,14 +34,15 @@ class LabelColorSpectrumMap(dict[int, darsia.ColorSpectrum]):
             str_str += f"Label {label}: {str(color_spectrum)}\n"
         return str_str
 
-    def save(self, directory: darsia.Path) -> None:
+    def save(self, directory: Path) -> None:
         """Save color spectra to a directory.
 
         Stores each color spectrum in a separate file named `color_spectrum_{label}.json`.
 
-        Args:
-            directory (darsia.Path): The directory to save the color spectrum files.
-
+        Parameters
+        ----------
+        directory : Path
+            The directory to save the color spectrum files.
         """
         directory.mkdir(parents=True, exist_ok=True)
         for label, color_spectrum in self.items():
@@ -47,14 +50,15 @@ class LabelColorSpectrumMap(dict[int, darsia.ColorSpectrum]):
         logger.info(f"Saved color spectra to {directory}.")
 
     @classmethod
-    def load(cls, directory: darsia.Path) -> "LabelColorSpectrumMap":
+    def load(cls, directory: Path) -> "LabelColorSpectrumMap":
         """Load color spectra from a directory.
 
         Identifies files named `color_spectrum_{label}.json` and loads them.
 
-        Args:
-            directory (darsia.Path): The directory containing color spectrum files.
-
+        Parameters
+        ----------
+        directory : Path
+            The directory containing color spectrum files.
         """
         color_spectra = {}
         for file in directory.glob("color_spectrum_*.json"):

@@ -1,6 +1,8 @@
 """Setup/storing/deleting main rig object. This routine is time consuming and should be run
-only once per run. It stores the baseline image, necessary corrections, the image porosity
-and the depth map, adapted to the corrected baseline image etc.
+only once per run. It stores the baseline image, necessary corrections and the depth map,
+adapted to the corrected baseline image etc. The image porosity is a setup step of its own
+(`setup_image_porosity.py`); `[image_porosity]` is read here only for the mask of the
+illumination correction.
 
 """
 
@@ -10,8 +12,16 @@ import time
 from pathlib import Path
 from typing import Type
 
+import numpy as np
+
 import darsia
+from darsia.presets.workflows.config.corrections import CorrectionsConfig
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
+from darsia.presets.workflows.config.rig import RigConfig
+from darsia.presets.workflows.config.sections import (
+    list_required_sections,
+    required_sections,
+)
 from darsia.presets.workflows.rig import Rig
 
 # Set logging level
@@ -19,14 +29,56 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 
+def _crop_size_from_rig(corrections: CorrectionsConfig | None, rig: RigConfig) -> None:
+    """Give the crop correction the size of the rig: `[rig]` is the only place for it.
+
+    The crop sets the physical size of the corrected images and, by its aspect ratio,
+    their pixel shape. Width and height still written in the crop section must equal
+    `[rig]`.
+
+    Raises
+    ------
+    ValueError
+        If the crop section gives a width or height other than `[rig]`.
+
+    """
+    curvature = getattr(corrections, "curvature", None)
+    crop = getattr(curvature, "crop", None)
+    if crop is None:
+        return
+    for key in ("width", "height"):
+        given, size = getattr(crop, key), getattr(rig, key)
+        if given is not None and not np.isclose(given, size):
+            raise ValueError(
+                f"[corrections.curvature.crop] {key} = {given} differs from [rig] "
+                f"{key} = {size}. The size of the rig is set in [rig] only; remove "
+                "width and height from the crop section."
+            )
+        setattr(crop, key, size)
+    crop.in_meters = True
+
+
+@required_sections(
+    "data",
+    "depth",
+    "labeling",
+    "facies",
+    "protocols",
+    "rig",
+    "corrections",
+    "image_porosity",
+)
 def setup_rig(cls: Type[Rig], path: Path | list[Path], show: bool = False) -> None:
     """Setup and store rig object.
 
-    Args:
-        cls: Class of the rig to be setup
-        path (Path): Path to the config file.
-        show (bool): Whether to show intermediate results.
-
+    Parameters
+    ----------
+    cls : Type[Rig]
+        Class of the rig to be setup.
+    path : Path
+        Path to the config file.
+    show : bool
+        Whether to show intermediate results.
     """
 
     logger.info("\033[92mSetting up rig...\033[0m")
@@ -36,27 +88,23 @@ def setup_rig(cls: Type[Rig], path: Path | list[Path], show: bool = False) -> No
 
     # ! ---- LOAD RUN AND RIG ----
     config = FluidFlowerConfig(path, require_data=False, require_results=False)
-    config.check("data", "depth", "labeling", "protocol")
+    config.check(*list_required_sections(setup_rig))
 
     # Mypy type checking
     assert config.data is not None
     assert config.depth is not None
     assert config.labeling is not None
     assert config.facies is not None
-    assert config.protocol is not None
-    assert config.protocol.imaging is not None
-    assert config.protocol.injection is not None
-    assert config.protocol.pressure_temperature is not None
+    assert config.protocols is not None
+    assert config.protocols.imaging is not None
+    assert config.protocols.injection is not None
+    assert config.rig is not None
+
+    # The crop correction takes the size of the rig ([rig] is the only place for it)
+    _crop_size_from_rig(config.corrections, config.rig)
 
     # Load imaging protocol
-    experiment = darsia.ProtocolledExperiment(
-        data=config.data.data,
-        imaging_protocol=config.protocol.imaging,
-        injection_protocol=config.protocol.injection,
-        pressure_temperature_protocol=config.protocol.pressure_temperature,
-        blacklist_protocol=config.protocol.blacklist,
-        pad=config.data.pad,
-    )
+    experiment = darsia.ProtocolledExperiment.init_from_config(config)
 
     # Determine effective baseline path, using cache when enabled.
     baseline_path = config.data.baseline
@@ -92,9 +140,11 @@ def setup_rig(cls: Type[Rig], path: Path | list[Path], show: bool = False) -> No
         facies_path=config.facies.path,
         facies_props_path=config.facies.props,
         corrections_config=config.corrections,
+        roi_registry=config.roi_registry,
         image_porosity_config=config.image_porosity,
-        log=config.rig.path / "log",
+        log=config.rig.path / "figures",
         show_plot=show,
+        dimensions=(config.rig.height, config.rig.width),
     )
     rig.save(config.rig.path)
 

@@ -11,6 +11,7 @@ import numpy as np
 import scipy.sparse as sps
 
 import darsia
+from darsia.utils import linalg
 
 
 class BeckmannBregmanSolver(darsia.BeckmannProblem):
@@ -27,25 +28,24 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         weight: Optional[darsia.Image] = None,
         options: dict = {},
     ) -> None:
-        """Initialize the Bregman method.
+        """Initialise the Bregman solver.
 
-        Args:
-            grid (darsia.Grid): grid
-            weight (darsia.Image, optional): weight for the heterogeneous case.
-            options (dict, optional): options for the Bregman solver. Defaults to {}.
-                - L (float): penalty parameter for the Bregman iteration, associated to
-                  face mobility. Defaults to 1.0.
-                - bregman_update (lambda iter: bool): function to determine whether/when
-                    to update the Bregman regularization. Defaults to a function that
-                    never updates.
-                - num_iter (int): maximum number of iterations. Defaults to 100.
-                - tol_residual (float): tolerance for the relative mass conservation residual.
-                    Defaults to np.finfo(float).max.
-                - tol_increment (float): tolerance for the relative aux/force increment.
-                    Defaults to np.finfo(float).max.
-                - tol_distance (float): tolerance for the relative distance increment.
-                    Defaults to np.finfo(float).max.
+        Parameters
+        ----------
+        grid : darsia.Grid
+            Tensor grid associated with the images.
+        weight : darsia.Image, optional
+            Weight for the heterogeneous case.
+        options : dict, optional
+            Solver options. Recognised keys, with defaults::
 
+                L (float)              1.0    penalty parameter (face mobility)
+                bregman_update         never  callable(iter) -> bool deciding
+                                              when to update the regularisation
+                num_iter (int)         100    max iterations
+                tol_residual (float)   inf    relative mass-conservation residual
+                tol_increment (float)  inf    relative aux/force increment
+                tol_distance (float)   inf    relative distance increment
         """
 
         super().__init__(grid, weight, options)
@@ -78,13 +78,17 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         scalar. We still aim at following along the direction provided by the vectorial
         fluxes.
 
-        Args:
-            flux (np.ndarray): flux
-            shrink_factor (float or np.ndarray): shrink factor
+        Parameters
+        ----------
+        flux : np.ndarray
+            Flux.
+        shrink_factor : float or np.ndarray
+            Shrink factor.
 
-        Returns:
-            np.ndarray: shrunk fluxes
-
+        Returns
+        -------
+        np.ndarray
+            Shrunk fluxes.
         """
         _, face_weights_inv = self._compute_face_weight(flux)
         scaling = np.maximum(face_weights_inv - shrink_factor, 0) / (
@@ -95,12 +99,15 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
     def _compute_heterogeneous_bregman_regularization(self, flux: np.ndarray) -> tuple:
         """Update the regularization based on the current approximation of the flux.
 
-        Args:
-            flux (np.ndarray): flux
+        Parameters
+        ----------
+        flux : np.ndarray
+            Flux.
 
-        Returns:
-            tuple: l_scheme_mixed_darcy, weight, shrink_factor
-
+        Returns
+        -------
+        tuple
+            L_scheme_mixed_darcy, weight, shrink_factor.
         """
 
         # Assign the weight and shrink factor
@@ -154,7 +161,7 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
 
         # setup linear solve for weighted elliptic problem with zero Neumann bc
         unit_kernel = np.ones(self.grid.num_cells) / np.sqrt(self.grid.num_cells)
-        weighted_Poisson_solver = darsia.linalg.KSP(
+        weighted_Poisson_solver = linalg.KSP(
             Laplacian_matrix,
             nullspace = [unit_kernel],
             solver_prefix = "kantorovich_potential_solver_")
@@ -171,7 +178,7 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         kantorovich_potential[:] = solution[:]
 
         # clean up the linear solver to free memory
-        if isinstance(weighted_Poisson_solver, darsia.linalg.KSP):
+        if isinstance(weighted_Poisson_solver, linalg.KSP):
             weighted_Poisson_solver.kill()
         else:
             weighted_Poisson_solver = None
@@ -182,12 +189,15 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
     ) -> tuple[float, np.ndarray, dict]:
         """Solve the Beckmann problem using the Bregman method.
 
-        Args:
-            flat_mass_diff (np.ndarray): difference of mass distributions
+        Parameters
+        ----------
+        flat_mass_diff : np.ndarray
+            Difference of mass distributions.
 
-        Returns:
-            tuple: distance, solution, info
-
+        Returns
+        -------
+        tuple
+            Distance, solution, info.
         """
         # Setup time and memory profiling
         tic = time.time()

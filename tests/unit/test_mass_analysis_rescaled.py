@@ -8,12 +8,12 @@ from typing import Any
 import numpy as np
 
 import darsia
-from darsia import make_coordinate
 from darsia.multiphase.mass_analysis import CO2MassAnalysis
 from darsia.presets.workflows.analysis import analysis_mass as analysis_mass_module
 from darsia.presets.workflows.analysis.analysis_mass import analysis_mass_from_context
 from darsia.presets.workflows.analysis.expert_knowledge import ExpertKnowledgeAdapter
 from darsia.presets.workflows.config.roi import RoiConfig
+from darsia.presets.workflows.config.roi_registry import RoiRegistry
 
 
 def _make_co2_mass_analysis(shape: tuple[int, int]) -> CO2MassAnalysis:
@@ -61,6 +61,7 @@ def test_inverse_mass_analysis_handles_zero_denominator() -> None:
 
 def test_analysis_mass_writes_default_artifacts_only(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     injected_mass = 8.0
     stream_payloads: list[dict[str, bytes]] = []
@@ -77,7 +78,7 @@ def test_analysis_mass_writes_default_artifacts_only(
                 space_dim=2, num_voxels=(4, 4), dimensions=[1.0, 1.0]
             )
 
-        def read_image(self, _path: Path) -> darsia.Image:
+        def read(self, _path: Path, **_) -> darsia.Image:
             return darsia.Image(
                 np.zeros((4, 4, 3), dtype=np.uint8),
                 dimensions=[1.0, 1.0],
@@ -89,7 +90,7 @@ def test_analysis_mass_writes_default_artifacts_only(
 
     class _FakeColorToMass:
         def __init__(self, co2_mass_analysis: CO2MassAnalysis) -> None:
-            self.co2_mass_analysis = co2_mass_analysis
+            self.fluid_model = co2_mass_analysis
 
         def __call__(self, image: darsia.Image) -> darsia.SimpleMassAnalysisResults:
             c_aq = darsia.ScalarImage(
@@ -106,7 +107,7 @@ def test_analysis_mass_writes_default_artifacts_only(
                 date=image.date,
                 name=image.name,
             )
-            return self.co2_mass_analysis.mass_analysis(c_aq=c_aq, s_g=s_g)
+            return self.fluid_model.mass_analysis(c_aq=c_aq, s_g=s_g)
 
     co2 = _make_co2_mass_analysis((4, 4))
     co2.solubility_co2 = np.full((4, 4), 2.0)
@@ -116,8 +117,10 @@ def test_analysis_mass_writes_default_artifacts_only(
         config=SimpleNamespace(
             data=SimpleNamespace(results=tmp_path),
             analysis=SimpleNamespace(
-                mass=SimpleNamespace(roi={}, roi_and_label={}), random_traverse=False
+                mass=SimpleNamespace(roi=[], formats=None, expert_knowledge=True)
             ),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
+            roi_registry=RoiRegistry(),
         ),
         experiment=SimpleNamespace(injection_protocol=_FakeInjectionProtocol()),
         fluidflower=_FakeFluidFlower(),
@@ -125,6 +128,12 @@ def test_analysis_mass_writes_default_artifacts_only(
         color_to_mass_analysis=_FakeColorToMass(co2),
         analysis_labels=darsia.ScalarImage(np.zeros((4, 4), dtype=np.uint8)),
         expert_knowledge_adapter=None,
+    )
+
+    monkeypatch.setattr(
+        analysis_mass_module,
+        "select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
     )
 
     def _stream_callback(payload):
@@ -157,6 +166,7 @@ def test_analysis_mass_writes_default_artifacts_only(
 
 def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     injected_mass = 8.0
     image_path = tmp_path / "img001.png"
@@ -177,7 +187,7 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
                 space_dim=2, num_voxels=(4, 4), dimensions=[1.0, 1.0]
             )
 
-        def read_image(self, _path: Path) -> darsia.Image:
+        def read(self, _path: Path, **_) -> darsia.Image:
             return darsia.Image(
                 np.zeros((4, 4, 3), dtype=np.uint8),
                 dimensions=[1.0, 1.0],
@@ -189,7 +199,7 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
 
     class _FakeColorToMass:
         def __init__(self, co2_mass_analysis: CO2MassAnalysis) -> None:
-            self.co2_mass_analysis = co2_mass_analysis
+            self.fluid_model = co2_mass_analysis
 
         def __call__(self, image: darsia.Image) -> darsia.SimpleMassAnalysisResults:
             c_aq = darsia.ScalarImage(
@@ -206,7 +216,7 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
                 date=image.date,
                 name=image.name,
             )
-            return self.co2_mass_analysis.mass_analysis(c_aq=c_aq, s_g=s_g)
+            return self.fluid_model.mass_analysis(c_aq=c_aq, s_g=s_g)
 
     co2 = _make_co2_mass_analysis((4, 4))
     co2.solubility_co2 = np.full((4, 4), 2.0)
@@ -217,10 +227,14 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
             data=SimpleNamespace(results=tmp_path),
             analysis=SimpleNamespace(
                 mass=SimpleNamespace(
-                    roi={}, roi_and_label={}, export=configured_export
+                    roi=[],
+                    export=configured_export,
+                    formats=None,
+                    expert_knowledge=True,
                 ),
-                random_traverse=False,
             ),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
+            roi_registry=RoiRegistry(),
         ),
         experiment=SimpleNamespace(injection_protocol=_FakeInjectionProtocol()),
         fluidflower=_FakeFluidFlower(),
@@ -228,6 +242,12 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
         color_to_mass_analysis=_FakeColorToMass(co2),
         analysis_labels=darsia.ScalarImage(np.zeros((4, 4), dtype=np.uint8)),
         expert_knowledge_adapter=None,
+    )
+
+    monkeypatch.setattr(
+        analysis_mass_module,
+        "select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
     )
 
     analysis_mass_from_context(ctx)
@@ -252,12 +272,11 @@ def test_analysis_mass_writes_configured_export_subset_with_extensive_modes(
 
 def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     injected_mass = 8.0
     image_path = tmp_path / "img001.png"
-    roi = RoiConfig()
-    roi.roi = make_coordinate([[0.0, 0.0], [0.5, 1.0]])
-    roi.name = "left_half"
+    roi = RoiConfig(corner_1=[0.0, 0.0], corner_2=[0.5, 1.0], name="left_half")
     adapter = ExpertKnowledgeAdapter(
         saturation_g_rois={"left_half": roi},
         concentration_aq_rois={"left_half": roi},
@@ -274,7 +293,7 @@ def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
                 space_dim=2, num_voxels=(4, 4), dimensions=[1.0, 1.0]
             )
 
-        def read_image(self, _path: Path) -> darsia.Image:
+        def read(self, _path: Path, **_) -> darsia.Image:
             return darsia.Image(
                 np.zeros((4, 4, 3), dtype=np.uint8),
                 dimensions=[1.0, 1.0],
@@ -286,7 +305,7 @@ def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
 
     class _FakeColorToMass:
         def __init__(self, co2_mass_analysis: CO2MassAnalysis) -> None:
-            self.co2_mass_analysis = co2_mass_analysis
+            self.fluid_model = co2_mass_analysis
 
         def __call__(self, image: darsia.Image) -> darsia.SimpleMassAnalysisResults:
             c_aq = darsia.ScalarImage(
@@ -303,7 +322,7 @@ def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
                 date=image.date,
                 name=image.name,
             )
-            return self.co2_mass_analysis.mass_analysis(c_aq=c_aq, s_g=s_g)
+            return self.fluid_model.mass_analysis(c_aq=c_aq, s_g=s_g)
 
     co2 = _make_co2_mass_analysis((4, 4))
     co2.solubility_co2 = np.full((4, 4), 2.0)
@@ -314,12 +333,14 @@ def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
             data=SimpleNamespace(results=tmp_path),
             analysis=SimpleNamespace(
                 mass=SimpleNamespace(
-                    roi={},
-                    roi_and_label={},
+                    roi=[],
                     export=["rescaled_saturation_g", "rescaled_concentration_aq"],
+                    formats=None,
+                    expert_knowledge=True,
                 ),
-                random_traverse=False,
             ),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
+            roi_registry=RoiRegistry(),
         ),
         experiment=SimpleNamespace(injection_protocol=_FakeInjectionProtocol()),
         fluidflower=_FakeFluidFlower(),
@@ -327,6 +348,12 @@ def test_analysis_mass_applies_expert_knowledge_to_rescaled_fields(
         color_to_mass_analysis=_FakeColorToMass(co2),
         analysis_labels=darsia.ScalarImage(np.zeros((4, 4), dtype=np.uint8)),
         expert_knowledge_adapter=adapter,
+    )
+
+    monkeypatch.setattr(
+        analysis_mass_module,
+        "select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
     )
 
     analysis_mass_from_context(ctx)
@@ -370,7 +397,7 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
                 dimensions=[1.0, 1.0],
             )
 
-        def read_image(self, _path: Path) -> darsia.Image:
+        def read(self, _path: Path, **_) -> darsia.Image:
             return darsia.Image(
                 np.zeros((4, 4, 3), dtype=np.uint8),
                 dimensions=[1.0, 1.0],
@@ -382,7 +409,7 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
 
     class _FakeColorToMass:
         def __init__(self, co2_mass_analysis: CO2MassAnalysis) -> None:
-            self.co2_mass_analysis = co2_mass_analysis
+            self.fluid_model = co2_mass_analysis
 
         def __call__(self, image: darsia.Image) -> darsia.SimpleMassAnalysisResults:
             c_aq = darsia.ScalarImage(
@@ -399,7 +426,7 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
                 date=image.date,
                 name=image.name,
             )
-            return self.co2_mass_analysis.mass_analysis(c_aq=c_aq, s_g=s_g)
+            return self.fluid_model.mass_analysis(c_aq=c_aq, s_g=s_g)
 
     co2 = _make_co2_mass_analysis((4, 4))
     co2.solubility_co2 = np.full((4, 4), 2.0)
@@ -410,10 +437,14 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
             data=SimpleNamespace(results=tmp_path),
             analysis=SimpleNamespace(
                 mass=SimpleNamespace(
-                    roi={}, roi_and_label={}, export=configured_export
+                    roi=[],
+                    export=configured_export,
+                    formats=None,
+                    expert_knowledge=True,
                 ),
-                random_traverse=False,
             ),
+            options=SimpleNamespace(analysis=SimpleNamespace(random_traverse=False)),
+            roi_registry=RoiRegistry(),
         ),
         experiment=SimpleNamespace(injection_protocol=_FakeInjectionProtocol()),
         fluidflower=_FakeFluidFlower(),
@@ -432,6 +463,11 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
 
     monkeypatch.setattr(
         analysis_mass_module.ImageExportFormats, "export_image", _capture_export
+    )
+    monkeypatch.setattr(
+        analysis_mass_module,
+        "select_image_paths",
+        lambda *args, **kwargs: ctx.image_paths,
     )
 
     analysis_mass_from_context(ctx)
@@ -454,3 +490,33 @@ def test_analysis_mass_passes_natural_scalar_write_bounds(
         "vmin": 0.0,
         "vmax": expected_extensive_vmax,
     }
+
+
+def test_fluid_model_on_another_grid_keeps_type_and_state() -> None:
+    co2 = CO2MassAnalysis(
+        baseline=darsia.ScalarImage(np.zeros((8, 6)), dimensions=[1.0, 1.0]),
+        state=darsia.ConstantThermodynamicState(
+            pressure=1.010, temperature=25.0, temperature_gradient=3.0
+        ),
+    )
+    coarse = darsia.ScalarImage(np.zeros((4, 3)), dimensions=[1.0, 1.0])
+
+    on_grid = co2.on_grid(coarse)
+
+    assert type(on_grid) is CO2MassAnalysis
+    assert on_grid.state is co2.state
+    assert on_grid.density_gas.shape == (4, 3)
+    assert co2.density_gas.shape == (8, 6)  # the original is unchanged
+    # Top and bottom rows at the same heights: the same properties
+    assert np.isclose(on_grid.density_gas[0, 0], co2.density_gas[0, 0])
+    assert np.isclose(on_grid.density_gas[-1, 0], co2.density_gas[-1, 0])
+
+
+def test_fluid_model_on_its_own_grid_or_uniform_is_itself() -> None:
+    """Nothing to evaluate again: the fluid model itself, not a copy."""
+    tracer = darsia.FluidMassAnalysis()
+    co2 = _make_co2_mass_analysis((4, 3))
+    grid = darsia.ScalarImage(np.zeros((4, 3)), dimensions=[1.0, 1.0])
+
+    assert tracer.on_grid(grid) is tracer
+    assert co2.on_grid(grid) is co2

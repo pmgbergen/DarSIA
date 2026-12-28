@@ -12,8 +12,9 @@ import numpy as np
 import darsia
 from darsia.presets.workflows.config.fluidflower_config import SegmentationConfig
 from darsia.presets.workflows.mode_resolution import resolve_mode_image
+from darsia.presets.workflows.restoration import RestorationSteps
 from darsia.signals.color import ColorEmbeddingRuntime
-from darsia.utils.augmented_plotting import plot_contour_on_image
+from darsia.utils.augmented_plotting import as_ubyte, plot_contour_on_image
 
 if TYPE_CHECKING:
     from darsia.presets.workflows.config.color_embedding_registry import (
@@ -51,13 +52,18 @@ class SimpleSegmentation:
     ) -> list[darsia.ScalarImage]:
         """Extract phase based on thresholding.
 
-        Args:
-            img: Signal to segment.
-            label: Label to extract.
+        Parameters
+        ----------
+        img : darsia.ScalarImage
+            Signal to segment.
+        thresholds : list of float
+            Increasing threshold values defining the bands to extract; the
+            last band extends to infinity.
 
-        Returns:
-            darsia.Image: Segmented phase (boolean) image.
-
+        Returns
+        -------
+        list of darsia.ScalarImage
+            Segmented phase (boolean) images, one per threshold band.
         """
         masks = []
         for i in range(len(thresholds)):
@@ -77,6 +83,7 @@ class SimpleSegmentation:
         mass_analysis_result=None,
         color_embedding_registry: ColorEmbeddingRegistry | None = None,
         color_embedding_runtime: ColorEmbeddingRuntime | None = None,
+        restoration: RestorationSteps | None = None,
         rescaled_saturation_g: darsia.Image | None = None,
         rescaled_concentration_aq: darsia.Image | None = None,
         rescaled_mass: darsia.Image | None = None,
@@ -101,6 +108,7 @@ class SimpleSegmentation:
             color_embedding_registry=color_embedding_registry,
             color_embedding_runtime=color_embedding_runtime,
             scalar_products=products,
+            restoration=restoration,
         )
 
         # Extract masks based on thresholds
@@ -137,13 +145,8 @@ class GradientBasedSegmentation(SimpleSegmentation):
 class SegmentationContours:
     """Threshold based segmentation analysis."""
 
-    def __init__(
-        self, config: SegmentationConfig | dict[str, SegmentationConfig]
-    ) -> None:
-        if isinstance(config, dict):
-            self.config = config
-        else:
-            self.config = {"": config}
+    def __init__(self, config: dict[str, SegmentationConfig]) -> None:
+        self.config = config
 
     def requested_modes(self) -> set[str]:
         """Return configured segmentation modes."""
@@ -154,13 +157,18 @@ class SegmentationContours:
     ) -> list[darsia.ScalarImage]:
         """Extract phase based on thresholding.
 
-        Args:
-            img: Signal to segment.
-            label: Label to extract.
+        Parameters
+        ----------
+        img : darsia.ScalarImage
+            Signal to segment.
+        thresholds : list of float
+            Increasing threshold values defining the bands to extract; the
+            last band extends to infinity.
 
-        Returns:
-            darsia.Image: Segmented phase (boolean) image.
-
+        Returns
+        -------
+        list of darsia.ScalarImage
+            Segmented phase (boolean) images, one per threshold band.
         """
         masks = []
         for i in range(len(thresholds)):
@@ -184,11 +192,15 @@ class SegmentationContours:
     ) -> darsia.Image:
         """Add contours to image based on segmentation of mass.
 
-        Args:
-            img: Image to add contours to.
-            masks: Mask as basis for contour extraction.
+        Parameters
+        ----------
+        img : darsia.Image
+            Image to add contours to.
+        masks : list[darsia.ScalarImage]
+            Mask as basis for contour extraction.
 
-        Returns:
+        Returns
+        -------
             Image with contours added.
         """
         contour_image = img.copy()
@@ -373,7 +385,15 @@ class SegmentationContours:
         mass_analysis_result=None,
         color_embedding_registry: ColorEmbeddingRegistry | None = None,
         color_embedding_runtime: ColorEmbeddingRuntime | None = None,
+        restoration: RestorationSteps | None = None,
+        background: darsia.Image | None = None,
     ) -> darsia.Image:
+        """Contours of all segmentations, drawn on the image or on a background.
+
+        The segmented values are computed from `img`; `background` (e.g. a filtered
+        copy of `img`) only replaces the picture under the contours.
+
+        """
         products = scalar_products or {
             "saturation_g": saturation_g,
             "concentration_aq": concentration_aq,
@@ -382,7 +402,13 @@ class SegmentationContours:
             "rescaled_concentration_aq": rescaled_concentration_aq,
             "rescaled_mass": rescaled_mass,
         }
-        contour_img = img.copy()
+        # Contours are drawn on an 8-bit copy of the picture (see plot_contour_on_image)
+        picture = img if background is None else background
+        contour_img = (
+            darsia.full_like(picture, as_ubyte(picture.img), dtype=np.uint8)
+            if self.config
+            else picture.copy()
+        )
         if mass_analysis_result is None:
             mass_analysis_result = _compose_mass_analysis_result(
                 saturation_g, concentration_aq, mass
@@ -395,6 +421,7 @@ class SegmentationContours:
                 color_embedding_registry=color_embedding_registry,
                 color_embedding_runtime=color_embedding_runtime,
                 scalar_products=products,
+                restoration=restoration,
             )
 
             # Extract masks based on thresholds

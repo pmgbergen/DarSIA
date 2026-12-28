@@ -14,21 +14,40 @@ import numpy as np
 
 import darsia
 
+SINGLE_CALL_CHANNELS = (1, 3, 4)
+"""Numbers of channels which may be resized in a single `cv2.resize` call."""
+
+
+def _single_call(array: np.ndarray) -> bool:
+    """Whether all channels are resized in one `cv2.resize` call.
+
+    One call takes a fraction of the time of resizing each channel. For 1, 3 and 4
+    channels, OpenCV gives the same result, except for float32 images with 3 or 4
+    channels and linear interpolation (also the default), which differ by at most one
+    step in the last digit (about 6e-8 for values in [0, 1]); this is accepted. For other
+    numbers of channels (e.g. 2, or more than 4) the channels are resized one by one.
+    Checked empirically, see `tests/unit/test_resize.py`.
+
+    """
+    return array.shape[2] in SINGLE_CALL_CHANNELS
+
 
 class Resize:
     """Object for resizing 2d arrays.
 
-    Example:
+    Examples
+    --------
+    .. code-block:: python
 
-    import darsia
-    options = {
-        "example resize x": 0.2,
-        "example resize y": 0.5,
-        "example interpolation": "inter_nearest",
-    }
-    resizer = darsia.Resize(key = "example ", **options)
-    img_small = resizer(img_large)
+        import darsia
 
+        options = {
+            "example resize x": 0.2,
+            "example resize y": 0.5,
+            "example interpolation": "inter_nearest",
+        }
+        resizer = darsia.Resize(key="example ", **options)
+        img_small = resizer(img_large)
     """
 
     def __init__(
@@ -43,15 +62,21 @@ class Resize:
         **kwargs,
     ) -> None:
         """
-        Args:
-            ref_image (Image, optional): image whose shape is desired
-            shape (tuple of int, optional): desired shape (in matrix indexing)
-            fx (float, optional): resize factor in x-dimension.
-            fy (float, optional): resize factor in y-dimension.
-            interpolation (str, optional): interpolation method, default: None, invoking
-                the default option in cv2.resize.
-            dtype: conversion dtype before resizing; noting happens if None
-
+        Parameters
+        ----------
+        ref_image : Image, optional
+            Image whose shape is desired.
+        shape : tuple of int, optional
+            Desired shape (in matrix indexing).
+        fx : float, optional
+            Resize factor in x-dimension.
+        fy : float, optional
+            Resize factor in y-dimension.
+        interpolation : str, optional
+            Interpolation method, default: None, invoking
+            the default option in cv2.resize.
+        dtype : np.dtype or type, optional
+            Conversion dtype before resizing; nothing happens if None.
         """
 
         # Cache parameters
@@ -123,12 +148,15 @@ class Resize:
         """
         Wrapper to cv2.resize.
 
-        Args:
-            img (np.ndarray, or darsia.Image): image
+        Parameters
+        ----------
+        img : np.ndarray, or darsia.Image
+            Image.
 
-        Returns:
-            np.ndarray, or darsia.Image: resized image, same format as input
-
+        Returns
+        -------
+        np.ndarray, or darsia.Image
+            Resized image, same format as input.
         """
         input_is_image = isinstance(img, darsia.Image)
         if input_is_image:
@@ -137,59 +165,19 @@ class Resize:
             img, darsia.ExtensiveImage
         )
 
-        # Extract original image
-        img_array = img.img.copy() if input_is_image else img.copy()
+        # Extract original image (not copied: resizing creates a new array)
+        img_array = img.img if input_is_image else img
         if self.dtype is not None:
             img_array = img_array.astype(self.dtype)
 
-        # Treat all indices > 2 as channels
-        original_shape = img_array.shape
-        multi_channel_img_array = np.reshape(img_array, (*original_shape[:2], -1))
-
-        # Split possibly multi-channel image in single channels
-        img_channels: tuple[np.ndarray] = cv2.split(multi_channel_img_array)
-
-        # Apply resizing to each channel separately
-        interpolation = (
-            cv2.INTER_AREA
-            if input_is_extensive_image and self.interpolation is None
-            else self.interpolation
+        # Delegate to resize_array for the core resize logic
+        resized_img_array = self.resize_array(
+            img_array, is_extensive=input_is_extensive_image
         )
-        resized_channels = []
-        for channel in img_channels:
-            if interpolation is None:
-                resized_channels.append(
-                    cv2.resize(
-                        channel,
-                        dsize=self.dsize,
-                        fx=self.fx,
-                        fy=self.fy,
-                    )
-                )
-            else:
-                resized_channels.append(
-                    cv2.resize(
-                        channel,
-                        dsize=self.dsize,
-                        fx=self.fx,
-                        fy=self.fy,
-                        interpolation=interpolation,
-                    )
-                )
 
-        # Merge channels again and create resized image array of original shape (data-wise)
-        resized_multi_channel_img_array = cv2.merge(resized_channels)
-        resized_shape = *resized_multi_channel_img_array.shape[:2], *original_shape[2:]
-        resized_img_array = np.reshape(resized_multi_channel_img_array, resized_shape)
-
-        # Conserve the (weighted) sum
-        conservative_rescaling = self.is_conservative or (
-            input_is_extensive_image and not self._conservative_explicit
-        )
-        if conservative_rescaling:
-            resized_img_array *= np.prod(img_array.shape[:2]) / np.prod(
-                resized_img_array.shape[:2]
-            )
+        # Without resizing (same shape), the result must not share the input's data
+        if np.shares_memory(resized_img_array, img_array):
+            resized_img_array = resized_img_array.copy()
 
         # Return resized image
         if input_is_image:
@@ -207,12 +195,80 @@ class Resize:
                 # Return resized array
                 return resized_img_array
 
+    def resize_array(
+        self, img_array: np.ndarray, is_extensive: bool = False
+    ) -> np.ndarray:
+        """Core resize logic for arrays, shared with BaseCorrection subclasses.
+
+        Parameters
+        ----------
+        img_array : np.ndarray
+            Input image array (any shape).
+        is_extensive : bool
+            Whether to apply conservative (extensive) rescaling.
+
+        Returns
+        -------
+        np.ndarray
+            Resized array.
+        """
+        # Free no-op when target shape already matches: skip cv2 entirely.
+        # Safe for conservative/extensive rescaling too, since the conserve-sum
+        # factor would be prod(shape)/prod(shape) == 1.0 in that case.
+        if self.shape is not None and img_array.shape[:2] == tuple(self.shape):
+            return img_array
+
+        # Treat all indices > 2 as channels
+        original_shape = img_array.shape
+        multi_channel_img_array = np.reshape(img_array, (*original_shape[:2], -1))
+
+        interpolation = (
+            cv2.INTER_AREA
+            if is_extensive and self.interpolation is None
+            else self.interpolation
+        )
+
+        def resize(array: np.ndarray) -> np.ndarray:
+            if interpolation is None:
+                return cv2.resize(array, dsize=self.dsize, fx=self.fx, fy=self.fy)
+            return cv2.resize(
+                array,
+                dsize=self.dsize,
+                fx=self.fx,
+                fy=self.fy,
+                interpolation=interpolation,
+            )
+
+        if _single_call(multi_channel_img_array):
+            resized_multi_channel_img_array = resize(multi_channel_img_array)
+        else:
+            # Resize each channel separately and merge them again
+            resized_multi_channel_img_array = cv2.merge(
+                [resize(channel) for channel in cv2.split(multi_channel_img_array)]
+            )
+
+        # Create resized image array of original shape (data-wise)
+        resized_shape = *resized_multi_channel_img_array.shape[:2], *original_shape[2:]
+        resized_img_array = np.reshape(resized_multi_channel_img_array, resized_shape)
+
+        # Conserve the (weighted) sum
+        conservative_rescaling = self.is_conservative or (
+            is_extensive and not self._conservative_explicit
+        )
+        if conservative_rescaling:
+            resized_img_array *= np.prod(img_array.shape[:2]) / np.prod(
+                resized_img_array.shape[:2]
+            )
+
+        return resized_img_array
+
     def save(self, path: str) -> None:
         """Save parameters to npz file.
 
-        Args:
-            path (str): path to save the parameters to
-
+        Parameters
+        ----------
+        path : str
+            Path to save the parameters to.
         """
         np.savez(
             path,
@@ -230,9 +286,10 @@ class Resize:
     def load(self, path: str) -> None:
         """Load parameters from file.
 
-        Args:
-            path (str): path to load the parameters from
-
+        Parameters
+        ----------
+        path : str
+            Path to load the parameters from.
         """
         data = np.load(path, allow_pickle=True)
         self.shape = tuple(data["shape"]) if "shape" in data else None
@@ -264,16 +321,23 @@ def resize(
 ) -> darsia.Image:
     """Function wrapper to Resize object.
 
-    Args:
-        image (darsia.Image): image to be resized
-        ref_image (Image, optional): reference image whose shape is desired
-        shape (tuple of int, optional): desired shape (in matrix indexing)
-        fx (float, optional): resize factor in x-dimension.
-        fy (float, optional): resize factor in y-dimension.
-        interpolation (str, optional): interpolation method, default: None, invoking
-            the default option in cv2.resize.
-        dtype: conversion dtype before resizing; noting happens if None
-
+    Parameters
+    ----------
+    image : darsia.Image
+        Image to be resized.
+    ref_image : Image, optional
+        Reference image whose shape is desired.
+    shape : tuple of int, optional
+        Desired shape (in matrix indexing).
+    fx : float, optional
+        Resize factor in x-dimension.
+    fy : float, optional
+        Resize factor in y-dimension.
+    interpolation : str, optional
+        Interpolation method, default: None, invoking
+        the default option in cv2.resize.
+    dtype : np.dtype or type, optional
+        Conversion dtype before resizing; nothing happens if None.
     """
     # Define Resize object
     resizer = Resize(
@@ -289,21 +353,90 @@ def resize(
     return resizer(image)
 
 
+def _center_indices(n_source: int, n_target: int) -> np.ndarray:
+    """Source index of the pixel containing the center of each target pixel.
+
+    Exact integer arithmetic; a center on a pixel boundary takes the later pixel.
+
+    """
+    return (2 * np.arange(n_target) + 1) * n_source // (2 * n_target)
+
+
+def transfer(image: darsia.Image, grid: darsia.Image) -> darsia.Image:
+    """Image on the grid of another image covering the same domain.
+
+    The resampling follows the data type:
+
+    - bool and integer (labels, masks): each pixel takes the value at its center,
+      exact for every type. OpenCV is not used: it cannot resize bool, narrows int64,
+      and approximates the position.
+    - float: area averaging if no axis grows, linear interpolation otherwise; an
+      :class:`darsia.ExtensiveImage` keeps its sum (see :class:`Resize`).
+
+    Integer images that are not categorical, e.g. 8-bit photographs, are to be
+    converted to float first (``as_float``). An image already on the grid is returned
+    itself, not copied.
+
+    Parameters
+    ----------
+    image : darsia.Image
+        Two-dimensional image to be transferred.
+    grid : darsia.Image
+        Image whose grid is desired; only its shape and domain are used.
+
+    Returns
+    -------
+    darsia.Image
+        Image with the shape of the grid and the metadata of the image; the image
+        itself if it is already on the grid (then not to be modified).
+
+    Raises
+    ------
+    ValueError
+        If the images cover different domains.
+
+    """
+    if not (
+        np.allclose(image.dimensions, grid.dimensions)
+        and np.allclose(image.origin, grid.origin)
+    ):
+        raise ValueError(
+            "transfer: the image and the grid cover different domains "
+            f"(dimensions {image.dimensions} and {grid.dimensions}, "
+            f"origins {image.origin} and {grid.origin})."
+        )
+    shape = tuple(grid.num_voxels)
+    array = image.img
+    if array.shape[:2] == shape:
+        return image
+    if array.dtype == bool or np.issubdtype(array.dtype, np.integer):
+        rows = _center_indices(array.shape[0], shape[0])
+        cols = _center_indices(array.shape[1], shape[1])
+        return type(image)(array[np.ix_(rows, cols)], **image.metadata())
+    grows = any(n_target > n for n_target, n in zip(shape, array.shape[:2]))
+    interpolation = "inter_linear" if grows else "inter_area"
+    return Resize(shape=shape, interpolation=interpolation)(image)
+
+
 def equalize_voxel_size(
     image: darsia.Image, voxel_size: Optional[float] = None, **kwargs
 ) -> darsia.Image:
     """Resize routine which keeps physical dimensions, but unifies the voxel length.
 
-    Args:
-        image (darsia.Image): image to be resized
-        voxel_size (float, optional): side length, min of the voxel side of the image
-            if None.
+    Parameters
+    ----------
+    image : darsia.Image
+        Image to be resized.
+    voxel_size : float, optional
+        Side length, min of the voxel side of the image
+        if None.
         keyword arguments:
-            interpolation (str): interpolation type used for resize
+        interpolation (str): interpolation type used for resize
 
-    Returns:
-        darsia.Image: resized image
-
+    Returns
+    -------
+    darsia.Image
+        Resized image.
     """
     # Fetch dimensions to be kept
     dimensions = image.dimensions
@@ -322,13 +455,17 @@ def equalize_voxel_size(
 def uniform_refinement(image: darsia.Image, levels: int) -> darsia.Image:
     """Uniform refinement.
 
-    Args:
-        image (darsia.Image): image
-        levels (int): refinement levels, if positive, coarsing levels, if negative.
+    Parameters
+    ----------
+    image : darsia.Image
+        Image.
+    levels : int
+        Refinement levels, if positive, coarsing levels, if negative.
 
-    Returns:
-        darsia.Image: resized image
-
+    Returns
+    -------
+    darsia.Image
+        Resized image.
     """
     # Fetch original data array
     array = image.img.copy()

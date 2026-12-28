@@ -78,11 +78,15 @@ class EOTF:
     def adjust(self, image: np.ndarray) -> np.ndarray:
         """Apply EOTF using the look up table.
 
-        Arguments:
-            image (np.ndarray): image in linear RGB (uint8) format.
+        Parameters
+        ----------
+        image : np.ndarray
+            Image in linear RGB (uint8) format.
 
-        Returns:
-            np.ndarray: image with tranformed color space, with values in [0,1].
+        Returns
+        -------
+        np.ndarray
+            Image with tranformed color space, with values in [0,1].
         """
         return cv2.LUT(image, self.table_eotf)
 
@@ -92,12 +96,15 @@ class EOTF:
         would have to be applied to all pixels (with values in [0,1]). By restricting the
         allowed input values to uint8 values, allows for faster LUT.
 
-        Arguments:
-            image (np.ndarray): image in gamma-corrected RGB format with values in [0,1].
+        Parameters
+        ----------
+        image : np.ndarray
+            Image in gamma-corrected RGB format with values in [0,1].
 
-        Returns:
-            np.ndarray: image in linear RGB (uint8) format.
-
+        Returns
+        -------
+        np.ndarray
+            Image in linear RGB (uint8) format.
         """
 
         # Need to transform values to uint8 first before applying the LUT.
@@ -105,6 +112,12 @@ class EOTF:
 
 
 class ExperimentalColorCorrection(darsia.BaseCorrection):
+    """Colour correction that locates the colour checker automatically.
+
+    Convenient when the chart position is only approximately known, but less
+    robust than :class:`ColorCorrection` on high-resolution images.
+    """
+
     def __init__(
         self,
         config: Optional[dict] = None,
@@ -114,15 +127,20 @@ class ExperimentalColorCorrection(darsia.BaseCorrection):
     ):
         """Constructor of converter, setting up a priori all data needed for fast conversion.
 
-        Attributes:
-            config (dict, str, Path): config file for initialization of images. Can be
-                used instead of roi, but roi is always prefered if it is present.
-            roi (tuple of slices, np.ndarray, or None): ROI containing a colour checker,
-                provided either as intervals, corner points, or nothing.
-            verbosity (bool): displays corrected color checker on top of the reference one if
-                True, default is False
-            whitebalancing (bool): apply white balancing based on the third bottom left swatch
-                if True, default is True
+        Attributes
+        ----------
+        config : dict, str, Path
+            Config file for initialization of images. Can be
+            used instead of roi, but roi is always prefered if it is present.
+        roi : tuple of slices, np.ndarray, or None
+            ROI containing a colour checker,
+            provided either as intervals, corner points, or nothing.
+        verbosity : bool
+            Displays corrected color checker on top of the reference one if
+            True, default is False.
+        whitebalancing : bool
+            Apply white balancing based on the third bottom left swatch
+            if True, default is True.
         """
 
         # Define config
@@ -141,16 +159,17 @@ class ExperimentalColorCorrection(darsia.BaseCorrection):
         # Reference of the class color checker
         self.colorchecker = ClassicColorChecker()
 
-        # Define ROI
-        self.roi: Optional[Union[tuple, np.ndarray]] = None
+        # Define ROI. A tuple of slices is kept as a plain box (no orientation
+        # info to preserve); anything else is normalized to a darsia.VoxelArray
+        # of 4 ordered landmark points, matching darsia.ColorCorrection's
+        # convention. Landmarks here are documented as (col, row), i.e.
+        # reverse matrix indexing, hence matrix_indexing=False.
+        self.roi: Optional[Union[tuple, darsia.VoxelArray]] = None
         if "roi" in self.config:
-            self.roi = np.array(self.config["roi"])
-        elif isinstance(roi, np.ndarray):
-            self.roi = roi
-            self.config["roi"] = self.roi.tolist()
-        elif isinstance(roi, list):
-            self.roi = np.array(roi)
-            self.config["roi"] = roi
+            self.roi = darsia.make_voxel(self.config["roi"], matrix_indexing=False)
+        elif isinstance(roi, (np.ndarray, list)):
+            self.roi = darsia.make_voxel(roi, matrix_indexing=False)
+            self.config["roi"] = np.asarray(roi).tolist()
         elif isinstance(roi, tuple):
             warnings.warn(
                 "An array of corner points is preferred.\
@@ -171,12 +190,16 @@ class ExperimentalColorCorrection(darsia.BaseCorrection):
         corresponding color values, cf.
         https://github.com/colour-science/colour-checker-detection/blob/master/colour_checker_detection/examples/examples_detection.ipynb
 
-        Arguments:
-            image (np.ndarray): image with uint8 value in (linear) RGB color space
+        Parameters
+        ----------
+        image : np.ndarray
+            Image with uint8 value in (linear) RGB color space.
 
-        Returns:
-            np.ndarray: corrected image with uint8 values in (linear) RGB color space,
-                with colors matched based on the color checker within the roi
+        Returns
+        -------
+        np.ndarray
+            Corrected image with uint8 values in (linear) RGB color space,
+            with colors matched based on the color checker within the roi.
         """
         if not self.active:
             return skimage.img_as_float(image).astype(np.float32)
@@ -303,21 +326,25 @@ class ExperimentalColorCorrection(darsia.BaseCorrection):
         """
         Auxiliary function to extract roi from image.
 
-        Args:
-            img (np.ndarray): input image
+        Parameters
+        ----------
+        img : np.ndarray
+            Input image.
 
-        Returns:
-            np.ndarray: restricted image
+        Returns
+        -------
+        np.ndarray
+            Restricted image.
         """
         if self.roi is None:
             return_img: np.ndarray = img
         elif isinstance(self.roi, tuple):
             return_img = img[self.roi]
-        elif isinstance(self.roi, np.ndarray):
+        else:
             assert self.roi.shape == (4, 2)
             # Use width and height (in cm - irrelevant) as provided by the manufacturer Xrite.
-            return_img = darsia.extract_quadrilateral_ROI(
-                img, pts_src=self.roi, width=27.3, height=17.8
+            return_img = darsia.restrict_image_to_landmarks(
+                img, self.roi, width=27.3, height=17.8, indexing="matrix"
             )
 
         # For debugging puposes provide the possibility to plot the extracted image.

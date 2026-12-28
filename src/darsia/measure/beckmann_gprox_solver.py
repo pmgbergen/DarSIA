@@ -12,6 +12,7 @@ import pyamg
 import scipy.sparse as sps
 
 import darsia
+from darsia.utils import linalg
 
 
 class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
@@ -200,12 +201,15 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     ) -> tuple[float, np.ndarray, dict]:
         """Solve the Beckmann problem using GproxPDHG.
 
-        Args:
-            flat_mass_diff (np.ndarray): difference of mass distributions
+        Parameters
+        ----------
+        flat_mass_diff : np.ndarray
+            Difference of mass distributions.
 
-        Returns:
-            tuple: distance, solution, info
-
+        Returns
+        -------
+        tuple
+            Distance, solution, info.
         """
         # Setup time and memory profiling
         tic = time.time()
@@ -465,15 +469,19 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
 
         NOTE: Images need to comply with the setup of the object.
 
-        Args:
-            img_1 (darsia.Image): image 1, source distribution
-            img_2 (darsia.Image): image 2, destination distribution
+        Parameters
+        ----------
+        img_1 : darsia.Image
+            Image 1, source distribution.
+        img_2 : darsia.Image
+            Image 2, destination distribution.
 
-        Returns:
-            float: distance between img_1 and img_2.
-            dict (optional): solution
-            dict (optional): info
-
+        Returns
+        -------
+        float
+            Distance between img_1 and img_2.
+            Dict (optional): solution.
+            Dict (optional): info.
         """
 
         # Compatibilty check
@@ -533,13 +541,17 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     ) -> np.ndarray:
         """Compute the kantorovich potential from the normal flux
 
-        Args:
-            flat_mass_diff (np.ndarray): difference of mass distributions
-            flux (np.ndarray): flux on the faces
+        Parameters
+        ----------
+        flat_mass_diff : np.ndarray
+            Difference of mass distributions.
+        flux : np.ndarray
+            Flux on the faces.
 
-        Returns:
-            np.ndarray: kantorovich potential
-
+        Returns
+        -------
+        np.ndarray
+            Kantorovich potential.
         """
         full_flux = self.full_flux_reconstructor(flux)
         transport_density_faces = np.linalg.norm(full_flux, axis=1)
@@ -564,19 +576,21 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         )
         # store the kantorovich potential
         self.kantorovich_potential[:] = pressure[:]
-        if isinstance(weighted_Poisson_solver, darsia.linalg.KSP):
+        if isinstance(weighted_Poisson_solver, linalg.KSP):
             weighted_Poisson_solver.kill()
         else:
             weighted_Poisson_solver = []
         return pressure
 
     def compute_dual(self, p, gradient_poisson):
-        """
-        Compute the value of the dual functional
-        $ int_{Domain} pot (f^+ - f^-)$
-        $= int_{Domain} pot -div(poisson)$
-        $ int_{Domain} \nabla pot dot \nabla poisson$
-        $ int_{Domain} p dot \nabla poisson$
+        r"""Compute the value of the dual functional.
+
+        .. math::
+
+            \int_\Omega \mathrm{pot}\,(f^+ - f^-)
+            = \int_\Omega \mathrm{pot}\,(-\operatorname{div} \mathrm{poisson})
+            = \int_\Omega \nabla \mathrm{pot} \cdot \nabla \mathrm{poisson}
+            = \int_\Omega p \cdot \nabla \mathrm{poisson}
         """
         return np.dot(p, gradient_poisson) * np.prod(self.grid.voxel_size)
 
@@ -635,22 +649,29 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     ):
         """Return a Poisson solver of the requested type.
 
-        Args:
-            solver_prefix (str): name used by the KSP backend.
-            linear_solver_type (str): one of "cg", "ksp", "dct". The caller is
-                responsible for reading the right option key from
-                ``self.options`` (``poisson_solver`` for the unweighted Poisson
-                set up at problem construction, ``tdens_poisson_solver`` for
-                the transport-density-weighted Poisson solved in
-                :meth:`compute_kantorovich_potential`).
-            linear_solver_rtol (float): relative tolerance.
-            linear_solver_maxiter (int): maximum iterations.
-            permeability_faces (np.ndarray, optional): face permeabilities for
-                the weighted Poisson problem. Defaults to None (unweighted).
+        Parameters
+        ----------
+        solver_prefix : str
+            Name used by the KSP backend.
+        linear_solver_type : str, optional
+            One of "cg", "ksp", "dct". The caller is responsible for reading the
+            right option key from ``self.options`` (``poisson_solver`` for the
+            unweighted Poisson problem set up at problem construction,
+            ``tdens_poisson_solver`` for the transport-density-weighted Poisson
+            problem solved in :meth:`compute_kantorovich_potential`). Defaults to
+            "cg".
+        linear_solver_rtol : float, optional
+            Relative tolerance. Defaults to 1e-6.
+        linear_solver_maxiter : int, optional
+            Maximum number of iterations. Defaults to 100.
+        permeability_faces : np.ndarray, optional
+            Face permeabilities for the weighted Poisson problem. Defaults to None
+            (unweighted).
 
-        Returns:
-            Poisson solver
-
+        Returns
+        -------
+        linalg.CG, linalg.KSP or DCTSolver
+            Poisson solver.
         """
         # Safety checks
         assert linear_solver_type in [
@@ -686,7 +707,8 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             )
 
         if linear_solver_type == "cg":
-            Poisson_solver = darsia.linalg.CG(Laplacian_matrix)
+            # Define CG solver
+            Poisson_solver = linalg.CG(Laplacian_matrix)
 
             # Define AMG preconditioner
             self.setup_amg_options()
@@ -707,7 +729,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             Poisson_solver.setup(solver_options)
 
         elif linear_solver_type == "ksp":
-            Poisson_solver = darsia.linalg.KSP(
+            Poisson_solver = linalg.KSP(
                 Laplacian_matrix,
                 nullspace=[kernel],
                 appctx={},
@@ -748,12 +770,15 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     def leray_projection(self, p: np.ndarray) -> np.ndarray:
         """Leray projection of a vector fiels
 
-        Args:
-            p (np.ndarray): pressure
+        Parameters
+        ----------
+        p : np.ndarray
+            Pressure.
 
-        Returns:
-            np.ndarray: divergence free flux
-
+        Returns
+        -------
+        np.ndarray
+            Divergence free flux.
         """
         rhs = self.div.dot(p)
         poisson_solution = self.Poisson_solver.solve(rhs)
@@ -766,12 +791,15 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
 
         Utility function for self.solve_beckmann_problem().
 
-        Args:
-            timings (dict): timings
+        Parameters
+        ----------
+        timings : dict
+            Timings.
 
-        Returns:
-            dict: total time
-
+        Returns
+        -------
+        dict
+            Total time.
         """
         total_timings = {
             "poisson": sum([t["time_poisson"] for t in timings]),

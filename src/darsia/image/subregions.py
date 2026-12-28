@@ -14,12 +14,14 @@ import darsia
 def _to_reverse_matrix_indexing(pixel: np.ndarray) -> np.ndarray:
     """Auxiliary routine: Convert pixel coordinates to reverse matrix indexing format.
 
-    Args:
-        pixel (np.ndarray): pixel coordinates
+    Parameters
+    ----------
+    pixel : np.ndarray
+        Pixel coordinates.
 
-    Returns:
-        pixel converted to 'reverse matrix' indexing
-
+    Returns
+    -------
+        Pixel converted to 'reverse matrix' indexing.
     """
     return np.fliplr(np.atleast_2d(pixel))
 
@@ -35,22 +37,28 @@ def extract_quadrilateral_ROI(
     interpolation: InterpolationOption = "inter_linear",
     **kwargs,
 ) -> np.ndarray:
-    """
-    Extract quadrilateral ROI using a perspective transform,
-    given known corner points of a square (default) object.
+    """Extract a quadrilateral ROI via a perspective transform.
 
-    Args:
-        img_src (np.ndarray): source image
-        pts_src (array, optional): N points with pixels, can be provided in different
-            indexing formats
-        indexing (IndexingOption): indexing of pixel (only relevant if pts_src is list
-            or np.ndarray)
-        interpolation (InterpolationOption): interpolation method; adopted from cv2.
-        kwargs (optional keyword arguments):
-            width (int or float): width of the physical object
-            height (int or float): height of the physical object
-            pts_src (array): N points with pixel coordinates in (col,row) format, N>=4
-            pts_dst (array, optional): N points with pixels in (col, row) format, N>=4
+    The corner points of a (by default square) object are assumed known.
+
+    Parameters
+    ----------
+    img_src : np.ndarray
+        Source image.
+    pts_src : array, optional
+        N points in pixels; several indexing formats are accepted.
+    indexing : {"matrix", "reverse matrix"}
+        Indexing of the pixels (only relevant when ``pts_src`` is a list or
+        ``np.ndarray``).
+    interpolation : InterpolationOption
+        Interpolation method, adopted from OpenCV.
+    **kwargs
+        Physical geometry of the target object::
+
+            width (int | float)      width of the physical object
+            height (int | float)     height of the physical object
+            pts_src (array)          N >= 4 points in (col, row) pixel format
+            pts_dst (array)          N >= 4 points in (col, row) pixel format
     """
 
     # FIXME: Implementation hardcoded for 2d.
@@ -176,3 +184,72 @@ def extract_quadrilateral_ROI(
         img_dst = img_dst[:, :, 0]
 
     return img_dst
+
+
+def restrict_image_to_landmarks(
+    img: np.ndarray,
+    landmarks: "darsia.VoxelArray",
+    width: float,
+    height: float,
+    indexing: Literal["matrix", "reverse matrix"] = "matrix",
+) -> np.ndarray:
+    """Extract the image region spanned by 4 ordered landmark points.
+
+    The landmarks are assumed anti-clockwise oriented, starting at a known
+    reference corner (e.g. the brown swatch of a color checker). If they are
+    (approximately) axis-aligned, perform a plain crop and rotate so the
+    reference corner lands top-left. Otherwise fall back to a full
+    perspective extraction via :func:`extract_quadrilateral_ROI`.
+
+    Parameters
+    ----------
+    img : np.ndarray
+        Source image.
+    landmarks : darsia.VoxelArray
+        4 ordered corner landmark points, matrix-indexed.
+    width, height : float
+        Physical dimensions of the target object, used by the perspective
+        extraction fallback.
+    indexing : {"matrix", "reverse matrix"}
+        Forwarded to :func:`extract_quadrilateral_ROI`.
+
+    Returns
+    -------
+    np.ndarray
+        Restricted image.
+    """
+    row_pixels = np.sort(landmarks[:, 0])
+    col_pixels = np.sort(landmarks[:, 1])
+    row_diff = max(row_pixels[1] - row_pixels[0], row_pixels[3] - row_pixels[2])
+    col_diff = max(col_pixels[1] - col_pixels[0], col_pixels[3] - col_pixels[2])
+    roi_is_box = row_diff < 0.01 * img.shape[0] and col_diff < 0.01 * img.shape[1]
+    atol = max(0.01 * img.shape[0], 0.01 * img.shape[1])
+
+    if roi_is_box:
+        # landmarks are more or less a box
+        roi_slices = (
+            slice(row_pixels[0], row_pixels[3]),
+            slice(col_pixels[0], col_pixels[3]),
+        )
+        box_img = img[roi_slices]
+        # need to extract a box with the reference landmark first - assume
+        # the first point in landmarks is the reference corner
+        if np.allclose([row_pixels[0], col_pixels[0]], [landmarks[0]], atol=atol):
+            # reference corner is in the upper left corner
+            return box_img
+        elif np.allclose([row_pixels[0], col_pixels[3]], [landmarks[0]], atol=atol):
+            # reference corner is in the upper right corner - rotate 90 degrees clockwise
+            return np.rot90(box_img, 1)
+        elif np.allclose([row_pixels[3], col_pixels[3]], [landmarks[0]], atol=atol):
+            # reference corner is in the lower right corner - rotate 180 degrees
+            return np.rot90(box_img, -2)
+        elif np.allclose([row_pixels[3], col_pixels[0]], [landmarks[0]], atol=atol):
+            # reference corner is lower left - rotate 90 degrees counterclockwise
+            return np.rot90(box_img, -1)
+        else:
+            raise ValueError("The reference landmark is not in the corner of the ROI.")
+
+    else:
+        return extract_quadrilateral_ROI(
+            img, pts_src=landmarks, width=width, height=height, indexing=indexing
+        )

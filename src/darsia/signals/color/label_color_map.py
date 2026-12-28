@@ -8,6 +8,8 @@ logger = logging.getLogger(__name__)
 
 
 class LabelColorMap:
+    """Mapping from integer labels to representative RGB colours."""
+
     def __init__(self, colors: dict[int, np.ndarray] | None = None) -> None:
         self.colors = colors if colors is not None else {}
 
@@ -26,9 +28,10 @@ class LabelColorMap:
     def load(self, path: Path) -> None:
         """Load base colors from a csv file.
 
-        Args:
-            path (Path): The path to the csv file.
-
+        Parameters
+        ----------
+        path : Path
+            The path to the csv file.
         """
         df = pd.read_csv(path)
         # Expect columns: label, r, g, b

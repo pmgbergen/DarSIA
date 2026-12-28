@@ -7,26 +7,76 @@ height and depth of pixels.
 
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from functools import partial
+from typing import Callable, Optional
 
 import cv2
 import numpy as np
 
 import darsia
 
+logger = logging.getLogger(__name__)
+
+
+def _without_nan(weight: float | np.ndarray) -> float | np.ndarray:
+    """Weight with NaN replaced by zero (a new array; scalars as they are)."""
+    return np.nan_to_num(weight, nan=0.0) if isinstance(weight, np.ndarray) else weight
+
+
+def _porosity_times_depth(
+    porosity: float | np.ndarray | darsia.Image,
+    depth: float | np.ndarray | darsia.Image,
+) -> float | np.ndarray:
+    """Product of porosity and depth (values of images)."""
+    return np.multiply(
+        porosity.img if isinstance(porosity, darsia.Image) else porosity,
+        depth.img if isinstance(depth, darsia.Image) else depth,
+    )
+
+
+def _porous_weight(
+    porosity: float | np.ndarray | darsia.Image,
+    depth: float | np.ndarray | darsia.Image,
+) -> float | np.ndarray:
+    """Weight of a porous geometry: porosity times depth, NaN replaced by zero."""
+    return _without_nan(_porosity_times_depth(porosity, depth))
+
+
+def _region_weight(
+    weight: float | np.ndarray,
+    dimensions: list,
+    space_dim: int,
+    roi: darsia.CoordinateArray,
+) -> float | np.ndarray:
+    """Weight of a geometry restricted to a region (a copy for arrays)."""
+    if not isinstance(weight, np.ndarray):
+        return weight
+    weight_image = darsia.Image(weight, dimensions=dimensions, space_dim=space_dim)
+    return weight_image.subregion(roi).img.copy()
+
+
+def _porous_region_weight(
+    porosity: float | np.ndarray | darsia.Image,
+    depth: float | np.ndarray | darsia.Image,
+    dimensions: list,
+    space_dim: int,
+    roi: darsia.CoordinateArray,
+) -> float | np.ndarray:
+    """Weight of a porous geometry restricted to a region."""
+    return _region_weight(_porous_weight(porosity, depth), dimensions, space_dim, roi)
+
 
 class Geometry:
-    """
-    Class containing information of the geometry.
+    """Geometry of a physical domain, supporting geometric integration.
 
-    Also allows for geometrical integration.
+    Examples
+    --------
+    .. code-block:: python
 
-    Example:
-
-    dimensions = {"width": 1., "height": 2., "depth": 0.1}
-    shape = (20,10)
-    geometry = darsia.Geometry(shape, **dimensions)
-
+        dimensions = {"width": 1.0, "height": 2.0, "depth": 0.1}
+        shape = (20, 10)
+        geometry = darsia.Geometry(shape, **dimensions)
     """
 
     def __init__(
@@ -40,12 +90,16 @@ class Geometry:
         """
         Constructor.
 
-        Args:
-            space_dim (int): spatial dimensions of the geometry.
-            shape (tuple of int): shape of voxelization of the geometry.
-            dimensions (list, optional): dimensions of the entire geometry.
-            voxel_size (list, optional): dimensions of single voxel.
-
+        Parameters
+        ----------
+        space_dim : int
+            Spatial dimensions of the geometry.
+        num_voxels : tuple of int
+            Shape of the voxelisation of the geometry.
+        dimensions : list, optional
+            Dimensions of the entire geometry.
+        voxel_size : list, optional
+            Dimensions of single voxel.
         """
 
         self.space_dim = space_dim
@@ -74,6 +128,23 @@ class Geometry:
         """Volume (area in 2d) of a single voxel."""
         self.cached_voxel_volume = self.voxel_volume.copy()
         """Internal copy of the voxel volume for efficient integration."""
+
+    def voxel_volumes(self, shape: tuple[int, ...]) -> np.ndarray | float:
+        """Voxel volumes with which `integrate` weights data of the given shape.
+
+        Parameters
+        ----------
+        shape : tuple
+            Spatial shape of the data.
+
+        Returns
+        -------
+        np.ndarray or float
+            Array of that shape (resized if the geometry has another resolution), or a
+            scalar for a uniform geometry. Not to be modified.
+        """
+        self._prepare_cached_voxel_volume(list(shape[: self.space_dim]))
+        return self.cached_voxel_volume
 
     def _prepare_cached_voxel_volume(self, fetched_shape: list[int]) -> None:
         """Prepare cached voxel volume for data with a specific spatial shape."""
@@ -115,17 +186,22 @@ class Geometry:
         """
         Integrate data over the entire geometry.
 
-        Args:
-            data (np.ndarray): data attached to voxels.
+        Parameters
+        ----------
+        data : np.ndarray
+            Data attached to voxels.
 
-        Returns:
-            float or array: integral of data over geometry, array if time series and/or
-                non-scalar data is provided.
+        Returns
+        -------
+        float or array
+            Integral of data over geometry, array if time series and/or
+            non-scalar data is provided.
 
-        Raises:
-            ValueError: In dimensions other than 2, if data and geometry incompatible
-                and reshape is needed.
-
+        Raises
+        ------
+        ValueError
+            In dimensions other than 2, if data and geometry incompatible
+            and reshape is needed.
         """
         # ! ---- Make sure that the geometry is compatible with the provided data
 
@@ -154,16 +230,21 @@ class Geometry:
     def make_extensive(self, data: darsia.Image) -> darsia.ExtensiveImage:
         """Convert intensive values to integrated per-cell values on geometry grid.
 
-        Args:
-            data (darsia.Image): image of intensive values.
+        Parameters
+        ----------
+        data : darsia.Image
+            Image of intensive values.
 
-        Returns:
-            darsia.ExtensiveImage: extensive image represented on geometry voxelization.
+        Returns
+        -------
+        darsia.ExtensiveImage
+            Extensive image represented on geometry voxelization.
 
-        Raises:
-            ValueError: if data is not an image, dimensions are incompatible, or
-                incompatible reshaping is requested in dimensions other than 2.
-
+        Raises
+        ------
+        ValueError
+            If data is not an image, dimensions are incompatible, or
+            incompatible reshaping is requested in dimensions other than 2.
         """
         if not isinstance(data, darsia.Image):
             raise ValueError("Data type not supported.")
@@ -201,16 +282,22 @@ class Geometry:
         """Normalize image with respect to another one, such that both have the same
         integral.
 
-        Args:
-            img (darsia.Image): image to be rescaled
-            img_ref (darsia.Image): reference image
-            return_ratio (bool): flag controlling whether the ratio between reference
-                and original integrals is returned
+        Parameters
+        ----------
+        img : darsia.Image
+            Image to be rescaled.
+        img_ref : darsia.Image
+            Reference image.
+        return_ratio : bool
+            Flag controlling whether the ratio between reference
+            and original integrals is returned.
 
-        Returns:
-            darsia.Image: rescaled image
-            np.ndarray, optional: ratio between reference and original integrals
-
+        Returns
+        -------
+        darsia.Image
+            Rescaled image.
+        np.ndarray, optional
+            Ratio between reference and original integrals.
         """
         integral_ref = self.integrate(img_ref)
         integral = self.integrate(img)
@@ -225,12 +312,15 @@ class Geometry:
     def subregion(self, roi: darsia.CoordinateArray) -> "Geometry":
         """Extract subregion of the geometry.
 
-        Args:
-            roi (darsia.CoordinateArray): region of interest.
+        Parameters
+        ----------
+        roi : darsia.CoordinateArray
+            Region of interest.
 
-        Returns:
-            Geometry: subregion geometry.
-
+        Returns
+        -------
+        Geometry
+            Subregion geometry.
         """
         # Compute new dimensions
         new_dimensions = []
@@ -254,7 +344,14 @@ class Geometry:
 
 
 class WeightedGeometry(Geometry):
-    """Geometry with weighted volume."""
+    """Geometry with weighted volume.
+
+    The voxel volume is the voxel size times the weight. Voxels where the weight is NaN
+    (e.g. a facies without porosity, a gap in the depth measurements) contribute no
+    volume: the weight is zero there, in the whole geometry as in its regions. Such
+    voxels are reported by a warning when the geometry is built.
+
+    """
 
     def __init__(
         self,
@@ -263,21 +360,33 @@ class WeightedGeometry(Geometry):
         num_voxels: tuple[int] | list[int],
         dimensions: Optional[list] = None,
         voxel_size: Optional[list] = None,
+        weight_source: Callable[[], float | np.ndarray] | None = None,
         **kwargs,
     ) -> None:
         """
         Constructor for extruded two-dimensional geometry.
 
-        Args:
-            weight (float or array): weight compatible with geometry.
-            space_dim (int): see Geometry.
-            num_voxels (tuple): see Geometry.
-            dimensions (list): see Geometry.
-            voxel_size (list): see Geometry.
+        Parameters
+        ----------
+        weight : float or array
+            Weight compatible with geometry.
+        space_dim : int
+            See Geometry.
+        num_voxels : tuple
+            See Geometry.
+        dimensions : list
+            See Geometry.
+        voxel_size : list
+            See Geometry.
+        weight_source : Callable, optional
+            Gives the weight (NaN replaced by zero, as `weight` after the replacement)
+            whenever :attr:`weight` is asked for; then the weight is not kept.
+            Otherwise a copy of `weight` is kept.
 
-        Raises:
-            ValueError: if weight has wrong dimensions.
-
+        Raises
+        ------
+        ValueError
+            If weight has wrong dimensions.
         """
         super().__init__(space_dim, num_voxels, dimensions, voxel_size)
 
@@ -287,49 +396,70 @@ class WeightedGeometry(Geometry):
                 "Weight must have the same number of dimensions as the geometry."
             )
 
-        # Add weight. # Convert nans to zeros, as they typically arise due to ROIs
-        # that remove signals.
-        self.weight = (
-            np.nan_to_num(weight.copy(), nan=0.0)
-            if isinstance(weight, np.ndarray)
-            else weight
-        )
-        """Weight of the geometry, can be a scalar or an array."""
+        # NaN (and infinite values) as in `weight`, so that the voxel volumes are the
+        # voxel size times `weight`
+        if isinstance(weight, np.ndarray) and not np.isfinite(weight).all():
+            invalid = np.count_nonzero(~np.isfinite(weight))
+            logger.warning(
+                f"The weight of the geometry (e.g. porosity x depth) is NaN or "
+                f"infinite in {invalid} of {weight.size} voxels "
+                f"({100 * invalid / weight.size:.2g} %); NaN voxels contribute no "
+                f"volume."
+            )
+            weight = _without_nan(weight)
+        self._weight_source = weight_source
+        self._weight = None if weight_source is not None else _without_nan(weight)
         self.voxel_volume = np.multiply(self.voxel_volume, weight)
         """Effective voxel volume in 3d."""
-        self.cached_voxel_volume = self.voxel_volume.copy()
-        """Internal copy of the voxel volume for efficient integration."""
+        self.cached_voxel_volume = self.voxel_volume
+        """Voxel volume for data of the current shape (the voxel volume itself, or a
+        resized one, see `_prepare_cached_voxel_volume`). It may be the same array as
+        `voxel_volume`: neither of them may be modified in place."""
+
+    @property
+    def weight(self) -> float | np.ndarray:
+        """Weight of the geometry, a scalar or an array (NaN replaced by zero)."""
+        if self._weight_source is not None:
+            return self._weight_source()
+        return self._weight
+
+    def _region_weight_source(
+        self, roi: darsia.CoordinateArray
+    ) -> Callable[[], float | np.ndarray] | None:
+        """Source of the weight of a region geometry (None: the region keeps it).
+
+        A source must not reference this geometry, so that a region does not keep it
+        alive.
+
+        """
+        return None
 
     def subregion(self, roi: darsia.CoordinateArray) -> "WeightedGeometry":
         """Extract subregion of the geometry.
 
-        Args:
-            roi (darsia.CoordinateArray): region of interest.
+        Parameters
+        ----------
+        roi : darsia.CoordinateArray
+            Region of interest.
 
-        Returns:
-            WeightedGeometry: subregion geometry.
-
+        Returns
+        -------
+        WeightedGeometry
+            Subregion geometry. It keeps its weight, or computes it when asked for
+            (see `_region_weight_source`); it does not reference this geometry.
         """
         # Extract sub-geometry using base class method
         sub_geometry = super().subregion(roi)
 
-        # Extract weight
-        if isinstance(self.weight, np.ndarray):
-            weight_image = darsia.Image(
-                self.weight, dimensions=self.dimensions, space_dim=self.space_dim
-            )
-            sub_weight_image = weight_image.subregion(roi)
-            sub_weight = sub_weight_image.img
-        else:
-            sub_weight = self.weight
-
         # Create sub-weighted geometry
+        sub_weight = _region_weight(self.weight, self.dimensions, self.space_dim, roi)
         return WeightedGeometry(
             sub_weight,
             sub_geometry.space_dim,
             list(sub_weight.shape),
             sub_geometry.dimensions,
             sub_geometry.voxel_size,
+            weight_source=self._region_weight_source(roi),
         )
 
 
@@ -348,16 +478,23 @@ class ExtrudedGeometry(WeightedGeometry):
         """
         Constructor for extruded two-dimensional geometry.
 
-        Args:
-            expansion (float or array): effective depth/area of 1d/2d geometry.
-            space_dim (int): see Geometry.
-            num_voxels (tuple): see Geometry.
-            dimensions (list): see Geometry.
-            voxel_size (list): see Geometry.
+        Parameters
+        ----------
+        expansion : float or array
+            Effective depth/area of 1d/2d geometry.
+        space_dim : int
+            See Geometry.
+        num_voxels : tuple
+            See Geometry.
+        dimensions : list
+            See Geometry.
+        voxel_size : list
+            See Geometry.
 
-        Raises:
-            ValueError: if spatial dimension not 2.
-
+        Raises
+        ------
+        ValueError
+            If spatial dimension not 2.
         """
         self.depth = expansion
         super().__init__(expansion, space_dim, num_voxels, dimensions, voxel_size)
@@ -378,20 +515,32 @@ class PorousGeometry(WeightedGeometry):
         """
         Constructor for extruded two-dimensional geometry.
 
-        Args:
-            porosity (float or array): porosity.
-            space_dim (int): see Geometry.
-            num_voxels (tuple): see Geometry.
-            dimensions (list): see Geometry.
-            voxel_size (list): see Geometry.
-
+        Parameters
+        ----------
+        porosity : float or array
+            Porosity.
+        space_dim : int
+            See Geometry.
+        num_voxels : tuple
+            See Geometry.
+        dimensions : list
+            See Geometry.
+        voxel_size : list
+            See Geometry.
         """
         self.porosity = porosity
         super().__init__(porosity, space_dim, num_voxels, dimensions, voxel_size)
 
 
 class ExtrudedPorousGeometry(WeightedGeometry):
-    """Class containing information of a porous geometry."""
+    """Class containing information of a porous geometry.
+
+    The pore volume of a voxel is its area times porosity times depth. Porosity and
+    depth are referenced, not copied, and must not be changed afterwards: the weight
+    (porosity times depth) is computed from them whenever it is asked for, while the
+    voxel volumes are computed once.
+
+    """
 
     def __init__(
         self,
@@ -406,47 +555,70 @@ class ExtrudedPorousGeometry(WeightedGeometry):
         """
         Constructor for extruded, porous, two-dimensional geometry.
 
-        Args:
-            porosity (float or array): porosity.
-            depth (float or array): effective depth.
-            space_dim (int): see Geometry.
-            num_voxels (tuple): see Geometry.
-            dimensions (list): see Geometry.
-            voxel_size (list): see Geometry.
-
+        Parameters
+        ----------
+        porosity : float or array
+            Porosity.
+        depth : float or array
+            Effective depth.
+        space_dim : int
+            See Geometry.
+        num_voxels : tuple
+            See Geometry.
+        dimensions : list
+            See Geometry.
+        voxel_size : list
+            See Geometry.
         """
         self.porosity = porosity
+        """Porosity (referenced)."""
         self.depth = depth
-        if isinstance(porosity, darsia.Image) and isinstance(depth, darsia.Image):
-            integrated_porosity = np.multiply(porosity.img, depth.img)
-        elif isinstance(depth, darsia.Image):
-            integrated_porosity = np.multiply(porosity, depth.img)
-        elif isinstance(porosity, darsia.Image):
-            integrated_porosity = np.multiply(porosity.img, depth)
-        else:
-            integrated_porosity = np.multiply(porosity, depth)
+        """Depth (referenced)."""
         super().__init__(
-            integrated_porosity, space_dim, num_voxels, dimensions, voxel_size
+            _porosity_times_depth(porosity, depth),
+            space_dim,
+            num_voxels,
+            dimensions,
+            voxel_size,
+            weight_source=partial(_porous_weight, porosity, depth),
+        )
+
+    def _region_weight_source(
+        self, roi: darsia.CoordinateArray
+    ) -> Callable[[], float | np.ndarray]:
+        """Weight of a region from porosity and depth (not from this geometry)."""
+        return partial(
+            _porous_region_weight,
+            self.porosity,
+            self.depth,
+            list(self.dimensions),
+            self.space_dim,
+            roi,
         )
 
     def update(self, depth: float | np.ndarray | darsia.Image) -> None:
-        """Update effective depth and recompute weighted volume.
+        """Change the depth (not available).
 
-        Args:
-            depth (float or array): effective depth.
+        A new depth would have to reach everything derived from the geometry: the
+        voxel volumes (area times porosity times depth, with NaN as in the
+        constructor, not by dividing by the old weight, which is zero where the
+        porosity is), the voxel volumes resized for data of other shapes, region
+        geometries (:meth:`subregion`) and reduced copies (e.g. of the calibration).
+        For a calibration of the depth, note that a global factor cannot be told
+        apart from the scaling of the signal; a depth model with a few parameters
+        can.
 
+        Parameters
+        ----------
+        depth : float or array
+            Effective depth.
+
+        Raises
+        ------
+        NotImplementedError
+            Always; build a new geometry instead.
         """
-        self.depth = depth
-        if isinstance(self.porosity, darsia.Image) and isinstance(depth, darsia.Image):
-            integrated_porosity = np.multiply(self.porosity.img, depth.img)
-        elif isinstance(depth, darsia.Image):
-            integrated_porosity = np.multiply(self.porosity, depth.img)
-        elif isinstance(self.porosity, darsia.Image):
-            integrated_porosity = np.multiply(self.porosity.img, depth)
-        else:
-            integrated_porosity = np.multiply(self.porosity, depth)
-        self.voxel_volume = np.multiply(
-            self.voxel_volume / self.weight, integrated_porosity
+        raise NotImplementedError(
+            "ExtrudedPorousGeometry.update is not available: build a new geometry "
+            "(see the docstring for what a depth update would have to refresh)."
         )
-        self.cached_voxel_volume = self.voxel_volume.copy()
-        self.weight = integrated_porosity

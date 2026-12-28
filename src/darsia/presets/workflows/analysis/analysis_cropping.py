@@ -15,6 +15,7 @@ import darsia
 from darsia.presets.workflows.analysis.analysis_context import (
     AnalysisContext,
     prepare_analysis_context,
+    select_image_paths,
 )
 from darsia.presets.workflows.analysis.image_export_formats import ImageExportFormats
 from darsia.presets.workflows.analysis.progress import (
@@ -22,7 +23,9 @@ from darsia.presets.workflows.analysis.progress import (
     publish_image_progress,
 )
 from darsia.presets.workflows.analysis.streaming import publish_stream_images
+from darsia.presets.workflows.results_folder import analysis_folder
 from darsia.presets.workflows.rig import Rig
+from darsia.utils.augmented_plotting import stretch_channels
 
 if TYPE_CHECKING:
     pass
@@ -39,23 +42,30 @@ def analysis_cropping_from_context(
 ) -> None:
     """Cropping analysis using pre-prepared context.
 
-    Args:
-        ctx: Pre-prepared analysis context.
-        show: Whether to show the images.
-
+    Parameters
+    ----------
+    ctx : AnalysisContext
+        Pre-prepared analysis context.
+    show : bool
+        Whether to show the images.
     """
     # Sanity checks
     assert ctx.config.data is not None
     assert ctx.config.analysis is not None
 
     fluidflower = ctx.fluidflower
-    image_paths = ctx.image_paths
-
     cropping_config = ctx.config.analysis.cropping
-    legacy_formats = cropping_config.formats if cropping_config is not None else ["jpg"]
-    exporter = ImageExportFormats.from_analysis_config(
-        ctx.config, fallback_formats=legacy_formats
+
+    # Select image paths based on cropping config's data_selection
+    image_paths = select_image_paths(
+        ctx.config,
+        ctx.experiment,
+        all=False,
+        sub_config=cropping_config,
     )
+    legacy_formats = cropping_config.formats if cropping_config is not None else ["jpg"]
+    filter_background = getattr(cropping_config, "filter_background", False)
+    exporter = ImageExportFormats(ctx.config, legacy_formats)
 
     if not (show or len(exporter.formats) > 0):
         raise ValueError(
@@ -64,7 +74,7 @@ def analysis_cropping_from_context(
         )
 
     # ! ---- CROPPING ----
-    plot_folder = ctx.config.data.results / "cropping"
+    plot_folder = analysis_folder(ctx.config.data.results, "cropping")
     plot_folder.mkdir(parents=True, exist_ok=True)
 
     # Loop over images
@@ -72,31 +82,46 @@ def analysis_cropping_from_context(
     image_total = len(image_paths)
 
     # Random shuffle for faster preview of analysis.
-    if ctx.config.analysis.random_traverse:
+    if ctx.config.options and ctx.config.options.analysis.random_traverse:
         random.shuffle(image_paths)
 
     for image_index, path in enumerate(image_paths, start=1):
+        # Free the previous image before reading the next one
+        img = picture = exports = source = export_image = None
         image_started_at = time.monotonic()
         # Read image
         try:
-            img = fluidflower.read_image(path)
+            img = fluidflower.read(path, native=True)
         except Exception as e:
-            logger.error(f"Failed to read image '{path}': {e}")
+            logger.error(f"Failed to read image '{path}': {e!r}", exc_info=True)
             continue
 
         # Convert image to darsia.OpticalImage
         img = darsia.OpticalImage(img.img, **img.metadata())
 
-        if show:
-            img.show()
+        # Pictures may be contrast-stretched; data exports keep the original values
+        picture = stretch_channels(img.as_float()) if filter_background else img
 
-        export_image = img.img_as(np.uint8)
-        export_image.original_dtype = np.uint8  # Hack to allow plotting
-        exporter.export_image(export_image, plot_folder, path.stem)
+        if show:
+            picture.show()
+
+        if filter_background:
+            exports = [
+                (picture, {"jpg", "png"}),
+                (img, {"npz", "npy"}),
+            ]
+        else:
+            exports = [(img, None)]
+        for source, supported_types in exports:
+            export_image = source.img_as(np.uint8)
+            export_image.original_dtype = np.uint8  # Hack to allow plotting
+            exporter.export_image(
+                export_image, plot_folder, path.stem, supported_types=supported_types
+            )
 
         publish_stream_images(
             stream_callback=stream_callback,
-            image_payload={"cropping": img},
+            image_payload={"cropping": picture},
             logger=logger,
             error_message=f"Failed to stream cropped preview for image '{path}'.",
         )
@@ -108,6 +133,9 @@ def analysis_cropping_from_context(
             image_total=image_total,
             image_duration_s=time.monotonic() - image_started_at,
             step_elapsed_s=time.monotonic() - step_started_at,
+            image_datetime=(
+                img.date.isoformat() if getattr(img, "date", None) else None
+            ),
         )
 
     print("Done. Analysis.")
@@ -124,12 +152,16 @@ def analysis_cropping(
 
     Note: Output is configured via `[analysis.cropping].formats`.
 
-    Args:
-        cls: Rig class.
-        path: Path or list of Paths to the images.
-        show: Whether to show the images.
-        all: Whether to use all images or only the ones specified in the config.
-
+    Parameters
+    ----------
+    cls : type[Rig]
+        Rig class.
+    path : Path | list[Path]
+        Path or list of Paths to the images.
+    show : bool
+        Whether to show the images.
+    all : bool
+        Whether to use all images or only the ones specified in the config.
     """
     ctx = prepare_analysis_context(
         cls=cls,

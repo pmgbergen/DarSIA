@@ -11,7 +11,12 @@ import numpy as np
 import pandas as pd
 
 import darsia
-from darsia.presets.workflows.fluidflower_config import MultiFluidFlowerConfig
+from darsia.presets.workflows.analysis.analysis_context import build_fluid_model
+from darsia.presets.workflows.analysis.scalar_products import rescale_basis
+from darsia.presets.workflows.config.multi_fluidflower_config import (
+    MultiFluidFlowerConfig,
+)
+from darsia.presets.workflows.config.sections import required_sections
 from darsia.presets.workflows.rig import Rig
 from darsia.presets.workflows.utils.mass import load_data
 
@@ -85,11 +90,15 @@ class WassersteinDistanceResult:
     def save_to_dir(self, dir: Path) -> Path:
         """Save result to JSON file in results directory with auto-generated name.
 
-        Args:
-            dir: The directory where the results should be saved.
+        Parameters
+        ----------
+        dir : Path
+            The directory where the results should be saved.
 
-        Returns:
-            The path to the saved result file."""
+        Returns
+        -------
+            The path to the saved result file.
+        """
         filename = self.get_result_filename()
         full_path = dir / filename
         self.save(full_path)
@@ -106,6 +115,7 @@ class WassersteinDistanceResult:
         return cls(**data)
 
 
+@required_sections("wasserstein")
 def comparison_wasserstein(
     cls: type[Rig],
     path: Path | list[Path],
@@ -139,17 +149,25 @@ def _load_and_process_mass(
 ) -> darsia.Image | None:
     """Load and resize mass data for a given run and time.
 
-    Args:
-        run_name: Name of the run.
-        config: Multi-run FluidFlower configuration.
-        time: Time at which to load mass data.
-        uncertainty: Uncertainty tolerance for time matching.
-        porosity_times_depth: Geometry weight (porosity × depth).
-        ref_image: Reference image for resizing (optional).
+    Parameters
+    ----------
+    run_name : str
+        Name of the run.
+    config : MultiFluidFlowerConfig
+        Multi-run FluidFlower configuration.
+    time : float
+        Time at which to load mass data.
+    uncertainty : float
+        Uncertainty tolerance for time matching.
+    porosity_times_depth : darsia.Image
+        Geometry weight (porosity × depth).
+    ref_image : darsia.Image | None
+        Reference image for resizing (optional).
 
-    Returns:
-        coarse_mass: The processed coarse mass image, or None if mass data is not found.
-
+    Returns
+    -------
+    coarse_mass
+        The processed coarse mass image, or None if mass data is not found.
     """
     # Load mass data
     mass = load_data(
@@ -163,7 +181,7 @@ def _load_and_process_mass(
         logger.warning(
             f"Mass data for run {run_name} at time {time} not found. Skipping."
         )
-        return None, None
+        return None
 
     # Apply weight for 3D effect and porosity
     dimensionally_reduced_mass = mass * porosity_times_depth
@@ -250,22 +268,13 @@ def _compute_wasserstein_distances(
     # Fetch experimental protocol for defining reference values based on injection profile
     example_experiment = darsia.ProtocolledExperiment.init_from_config(example_config)
 
-    # Determine characteristic solubility distriburion
-    state = example_experiment.pressure_temperature_protocol.get_state(
-        example_experiment.experiment_start
-    )
-    gradient = example_experiment.pressure_temperature_protocol.get_gradient(
-        example_experiment.experiment_start
-    )
-    co2_mass_analysis = darsia.CO2MassAnalysis(
-        baseline=fluidflower.baseline,
-        atmospheric_pressure=state.pressure,
-        atmospheric_temperature=state.temperature,
-        atmospheric_pressure_gradient=gradient.pressure,
-        atmospheric_temperature_gradient=gradient.temperature,
-    )
-    example_solubility = co2_mass_analysis.solubility_co2
-    avg_solubility = np.average(example_solubility)
+    # Fluid model of the experiment: the characteristic aqueous capacity (solubility) of a
+    # multiphase fluid (CO2), the density of a single-phase fluid (tracer)
+    fluid_model = build_fluid_model(example_config, example_experiment, fluidflower)
+    single_phase = rescale_basis(fluid_model) == "volume"
+    if not single_phase:
+        avg_solubility = np.average(fluid_model.aqueous_capacity)
+    injection_protocol = example_experiment.injection_protocol
 
     # Count total computations for progress tracking
     for time, uncertainty in times:
@@ -280,12 +289,17 @@ def _compute_wasserstein_distances(
     for time, uncertainty in times:
         logger.info(f"Processing time {time} with uncertainty {uncertainty}")
 
-        # Obtain expected mass from injection profile at given time
-        exact_mass = example_experiment.injection_protocol.injected_mass(time=time)
+        # Obtain expected mass from injection profile at given time; a single-phase
+        # fluid is injected by volume, its mass is the volume times the fluid density
+        if single_phase:
+            avg_volume = injection_protocol.injected_volume(time=time)
+            exact_mass = avg_volume * fluid_model.scale
+        else:
+            exact_mass = injection_protocol.injected_mass(time=time)
+            avg_volume = exact_mass / avg_solubility
 
         # Determine refernce distance based on plume expansion
         avg_depth = np.average(geometry.depth.img)
-        avg_volume = exact_mass / avg_solubility
         avg_plume_area = avg_volume / avg_depth
         avg_plume_radius = np.sqrt(avg_plume_area / np.pi)
 
@@ -349,11 +363,17 @@ def _compute_wasserstein_distances(
                     # sub_roi_name = None # TODO rm?
 
                     # Obtain expected mass from injection profile at given time
-                    roi_exact_mass = (
-                        example_experiment.injection_protocol.injected_mass(
+                    if single_phase:
+                        roi_exact_mass = (
+                            injection_protocol.injected_volume(
+                                time=time, roi=roi_config.roi
+                            )
+                            * fluid_model.scale
+                        )
+                    else:
+                        roi_exact_mass = injection_protocol.injected_mass(
                             time=time, roi=roi_config.roi
                         )
-                    )
 
                     # Check if result already exists
                     result_file = WassersteinDistanceResult.get_filename(
@@ -504,26 +524,6 @@ def _compute_wasserstein_distances(
                                 / roi_integral_average,
                             }
 
-                            # Control evaluation of the transport density over sub-rois
-                            # weighted_transport_density = darsia.full_like(
-                            #    roi_mass_1,
-                            #    info.get("weighted_transport_density"),
-                            # )
-                            # transport_density.show()
-                            # for sub_roi_name in roi_config.sub_roi:
-                            #    sub_roi_config = config.wasserstein.sub_roi[sub_roi_name]
-                            # subroi_distance = _evaluate_single_wasserstein_roi(
-                            #    distance,
-                            #    info,
-                            #    sub_roi_name,
-                            #    sub_roi_config,
-                            #    results_dir,
-                            #    skip_existing,
-                            # )
-
-                            # sub_roi_result = None
-                            # ...
-
                             computation_time = time_.time() - start_time
 
                         # Create and save result
@@ -664,9 +664,10 @@ def _assemble_all_wasserstein_results(config: MultiFluidFlowerConfig) -> None:
     For each result, the raw distance is stored with normalization=None, and
     each normalized distance is stored with its key as the normalization value.
 
-    Args:
-        config: Multi-run FluidFlower configuration.
-
+    Parameters
+    ----------
+    config : MultiFluidFlowerConfig
+        Multi-run FluidFlower configuration.
     """
     # Fetch configuration details
     times = config.wasserstein.times
