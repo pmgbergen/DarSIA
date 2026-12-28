@@ -1426,9 +1426,10 @@ class Rig:
         corrections of the rig.
 
         The date and the time of the image are selected from the inputs: a given
-        `date` or `time`, or for a file the imaging protocol of the loaded experiment
-        (see `load_experiment`). They are checked for compatibility; a date and a time
-        together are refused. The time counts from the start of the experiment.
+        `date` or `time`, or for a file both from the imaging protocol of the loaded
+        experiment (see `load_experiment`). They are checked for compatibility; a date
+        and a time together are refused. The time counts from the start of the
+        experiment.
 
         Parameters
         ----------
@@ -1465,6 +1466,7 @@ class Rig:
             name = {"name": source.name}
             if date is None and time is None and experiment is not None:
                 date = experiment.get_datetime(source)
+                time = experiment.get_time(source)
         reference_date = None if experiment is None else experiment.experiment_start
 
         # Physical size of the baseline (from `[rig]` or a crop correction, which sets

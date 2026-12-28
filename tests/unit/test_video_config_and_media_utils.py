@@ -1,5 +1,4 @@
 import textwrap
-from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -73,32 +72,25 @@ def test_video_config_loads_source_folder_path(tmp_path: Path) -> None:
 
 
 class _FakeImagingProtocol:
-    def __init__(self) -> None:
-        self._base = datetime(2026, 1, 1, 0, 0, 0)
-
     def is_blacklisted(self, path: Path) -> bool:
         return path.stem == "img_00003"
 
-    def get_datetime(self, path: Path) -> datetime:
+    def get_time(self, path: Path) -> float:
         if path.stem == "noise":
             raise ValueError("not in protocol")
         image_id = int(path.stem.split("_")[-1])
-        return self._base + timedelta(hours=image_id)
+        return 3600.0 * image_id
 
 
 class _FakeExperiment:
     def __init__(self) -> None:
-        self._base = datetime(2026, 1, 1, 0, 0, 0)
         self._imaging_protocol = _FakeImagingProtocol()
 
     def is_blacklisted(self, path: Path) -> bool:
         return self._imaging_protocol.is_blacklisted(path)
 
-    def get_datetime(self, path: Path) -> datetime:
-        return self._imaging_protocol.get_datetime(path)
-
-    def time_since_start(self, dt: datetime) -> float:
-        return (dt - self._base).total_seconds() / 3600.0
+    def get_time(self, path: Path) -> float:
+        return self._imaging_protocol.get_time(path)
 
 
 def test_protocol_sort_frames_filters_blacklist_and_invalid_and_sorts() -> None:

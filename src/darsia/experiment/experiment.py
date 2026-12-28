@@ -136,7 +136,7 @@ class ProtocolledExperiment:
             self.imaging_protocol = None
             self.imaging_protocols = {
                 Path(folder): darsia.ImagingProtocol(
-                    protocol, blacklist=blacklist_map.get(Path(folder))
+                    protocol, start, blacklist=blacklist_map.get(Path(folder))
                 )
                 for folder, protocol in imaging_protocol.items()
             }
@@ -153,7 +153,7 @@ class ProtocolledExperiment:
                 None if isinstance(blacklist_protocol, dict) else blacklist_protocol
             )
             self.imaging_protocol = darsia.ImagingProtocol(
-                imaging_protocol, blacklist=single_blacklist
+                imaging_protocol, start, blacklist=single_blacklist
             )
             self.imaging_protocols = None
             self._resolved_protocol_folders = []
@@ -227,21 +227,6 @@ class ProtocolledExperiment:
         _check_stored_start(config, start, defined_by)
         return experiment
 
-    def time_since_start(self, date: datetime) -> float:
-        """Hours since start of the experiment.
-
-        Parameters
-        ----------
-        date : datetime
-            Date to compute the time since start for.
-
-        Returns
-        -------
-        float
-            Time since start in hours.
-        """
-        return (date - self.experiment_start).total_seconds() / 3600
-
     def find_images_for_paths(self, paths: list[Path]) -> list[Path]:
         """Find image paths for given paths.
 
@@ -296,7 +281,7 @@ class ProtocolledExperiment:
 
         # Remove duplicates and sort by time.
         selected_paths = list(dict.fromkeys(selected_paths))
-        selected_paths.sort(key=lambda p: self.get_datetime(p))
+        selected_paths.sort(key=self.get_time)
 
         return selected_paths
 
@@ -323,7 +308,6 @@ class ProtocolledExperiment:
         times_is_list = isinstance(times, list)
         if not times_is_list:
             times = [times]
-        datetimes = [self.experiment_start + timedelta(hours=t) for t in times]
         source_paths = data or self.data
 
         available_seconds, available_paths, available_indices = (
@@ -333,9 +317,7 @@ class ProtocolledExperiment:
         if not available_paths:
             raise ValueError("No available images found in the specified paths.")
 
-        requested_seconds = [
-            (dt - self.experiment_start).total_seconds() for dt in datetimes
-        ]
+        requested_seconds = [3600 * t for t in times]
         selected_paths: list[Path] = []
         for requested in requested_seconds:
             min_index = self._closest_index(
@@ -350,9 +332,61 @@ class ProtocolledExperiment:
         else:
             return paths[0] if paths else None
 
+    def get_time(self, path: Path) -> float:
+        """Time of an image in seconds since the start, from its imaging protocol.
+
+        Parameters
+        ----------
+        path : Path
+            Path to the image file.
+
+        Returns
+        -------
+        float
+            Seconds since the start of the experiment.
+
+        Raises
+        ------
+        ValueError
+            If no imaging protocol lists the image.
+
+        Notes
+        -----
+        TODO (central time module): the conversion between dates and times since the
+        start may move to the central time module.
+        """
+        return self._protocol_for_path(path).get_time(path)
+
     def get_datetime(self, path: Path) -> datetime:
-        """Get datetime for a path using the matching imaging protocol."""
-        return self._protocol_for_path(path).get_datetime(path)
+        """Date of an image, in the direction of its imaging protocol.
+
+        A dated table gives the date of the image as in the table; its dates are
+        primary. A table of times since the start gives the start plus the time.
+
+        Parameters
+        ----------
+        path : Path
+            Path to the image file.
+
+        Returns
+        -------
+        datetime
+            Date of the image.
+
+        Raises
+        ------
+        ValueError
+            If no imaging protocol lists the image.
+
+        Notes
+        -----
+        TODO (central time module): the conversion between dates and times since the
+        start may move to the central time module.
+        """
+        protocol = self._protocol_for_path(path)
+        if protocol.dated:
+            return protocol.get_datetime(path)
+        return self.experiment_start + timedelta(seconds=protocol.get_time(path))
 
     def is_blacklisted(self, path: Path) -> bool:
         """Check blacklist state for a path using the matching imaging protocol."""
@@ -402,19 +436,19 @@ class ProtocolledExperiment:
     #         protocols = [protocol_map.get(parent_id, None) for parent_id in parents]
     #     return protocols
 
-    def iter_available(self, paths: list[Path]) -> list[tuple[int, Path, datetime]]:
-        available: list[tuple[int, Path, datetime]] = []
+    def iter_available(self, paths: list[Path]) -> list[tuple[int, Path, float]]:
+        """The images listed by their imaging protocols and not blacklisted, with
+        their index in `paths` and their time in seconds since the start."""
+        available: list[tuple[int, Path, float]] = []
         for idx, path in enumerate(paths):
             try:
                 protocol = self._protocol_for_path(path)
                 if protocol.is_blacklisted(path):
                     continue
-                date = protocol.get_datetime(path)
+                time = protocol.get_time(path)
             except ValueError:
                 continue
-            if date is None:
-                continue
-            available.append((idx, path, date))
+            available.append((idx, path, time))
         return available
 
     def _available_timeline(
@@ -426,14 +460,7 @@ class ProtocolledExperiment:
             return cached
 
         timeline_rows = sorted(
-            [
-                (
-                    (date - self.experiment_start).total_seconds(),
-                    path,
-                    idx,
-                )
-                for idx, path, date in self.iter_available(paths)
-            ],
+            [(time, path, idx) for idx, path, time in self.iter_available(paths)],
             key=lambda row: (row[0], row[2]),
         )
         seconds = [row[0] for row in timeline_rows]
