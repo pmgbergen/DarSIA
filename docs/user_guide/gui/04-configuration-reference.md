@@ -308,6 +308,16 @@ temperature_celsius = 20.0
 `[data].folders`, with folder keys that must match exactly (for multiple
 folders, a value can also be `["<file>.xlsx", "Sheet1"]`).
 
+An imaging protocol has the column `path` and one time column: dates under
+`datetime` (what the modes `"exif"`, `"ctime"` and `"interval"` write), or, in a file
+of yours (`imaging_mode = "Load from CSV"`), times since the start of the experiment
+under `time_s`, `time_min`, `time_h`, `time_hh:mm`, `time_hh:mm:ss` or
+`time_dd:hh:mm:ss`, in the formats of the time column of the pressure-temperature
+protocol below. Dates come from the camera clock and may define the start of the
+experiment; times since the start cannot. An image keeps the date of a dated table,
+and its time is that date minus the start; in a table of times since the start, its
+date is the start plus its time.
+
 **Injection.** By default an experiment has no injection (`injection_mode = "none"`):
 no injection protocol. The analyses then write the detected amounts only. Rescaled
 products, the comparison and the rule `"injection start"` need an injection protocol
@@ -379,6 +389,9 @@ need no date for it.
   `"2026-01-01 12:00:00"`.
 
 The dates of images come from the imaging protocols, not from the image files.
+The rules `"baseline"`, `"first image"` and `"image"` read them, so they need imaging
+protocols with dates; with times since the start, choose `"date"`, or
+`"injection start"` with dates in the injection protocol.
 `start_reference` (in the GUI: *Imaging anchor*) is not the start of the experiment:
 it anchors the timestamps of interval-mode imaging. The protocol setup stores
 the start with its rule in `<results>/setup/protocols/experiment.json`
