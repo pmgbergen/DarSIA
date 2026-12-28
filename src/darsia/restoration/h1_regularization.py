@@ -17,7 +17,7 @@ def _H1_regularization_array(
     mu: float,
     omega: float = 1.0,
     dim: int = 2,
-    solver: darsia.Solver = darsia.Jacobi(),
+    solver: darsia.Solver | None = None,
 ) -> np.ndarray:
     """
     H1 regularization of numpy arrays.
@@ -37,8 +37,9 @@ def _H1_regularization_array(
         effects).
     dim : int
         Dimension of the image. Default is 2.
-    solver : darsia.Solver
-        Solver to use. Default is darsia.Jacobi().
+    solver : darsia.Solver, optional
+        Solver of the linear system; a fresh ``darsia.Jacobi()`` (one sweep) per call
+        if None.
 
     Returns
     -------
@@ -51,6 +52,8 @@ def _H1_regularization_array(
     img_float = skimage.img_as_float(img)
 
     # Setup the solver (L2-diffusion equation)
+    if solver is None:
+        solver = darsia.Jacobi()
     solver.update_params(
         mass_coeff=omega,
         diffusion_coeff=mu,
@@ -85,7 +88,7 @@ def _H1_regularization_image(
     mu: float,
     omega: float = 1.0,
     dim: int = 2,
-    solver: darsia.Solver = darsia.Jacobi(),
+    solver: darsia.Solver | None = None,
 ) -> darsia.Image:
     """H1 regularization of darsia.Image.
 
@@ -100,8 +103,9 @@ def _H1_regularization_image(
         effects).
     dim : int
         Dimension of the image. Default is 2.
-    solver : darsia.Solver
-        Solver to use. Default is darsia.Jacobi().
+    solver : darsia.Solver, optional
+        Solver of the linear system; a fresh ``darsia.Jacobi()`` (one sweep) per call
+        if None.
 
     Returns
     -------
@@ -124,7 +128,7 @@ def H1_regularization(
     mu: float,
     omega: float = 1.0,
     dim: int = 2,
-    solver: darsia.Solver = darsia.Jacobi(),
+    solver: darsia.Solver | None = None,
 ) -> Union[np.ndarray, darsia.Image]:
     """Inline application of H1 regularization.
 
@@ -139,8 +143,9 @@ def H1_regularization(
         effects).
     dim : int
         Dimension of the image. Default is 2.
-    solver : darsia.Solver
-        Solver to use. Default is darsia.Jacobi().
+    solver : darsia.Solver, optional
+        Solver of the linear system; a fresh ``darsia.Jacobi()`` (one sweep) per call
+        if None.
 
     Returns
     -------
