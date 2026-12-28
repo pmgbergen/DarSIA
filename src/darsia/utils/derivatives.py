@@ -1,6 +1,7 @@
 """Functionality for taking derivatives of single-channeled images.
 
-All functions are based on numpy.diff().
+All functions are based on numpy.diff(). For a gradient and a divergence that are exact
+adjoints (up to the sign), use :func:`darsia.gradient` and :func:`darsia.divergence`.
 
 """
 
@@ -16,7 +17,11 @@ import darsia
 def backward_diff(
     img: np.ndarray, axis: int, dim: int = 2, h: Optional[float] = None
 ) -> np.ndarray:
-    """Backward difference of image matrix in direction of axis.
+    """Difference to the next entry along ``axis``: ``img[i + 1] - img[i]``.
+
+    The last entry is 0 (the last value repeated). Despite the name a forward
+    difference: it equals component ``axis`` of :func:`darsia.gradient` (with ``h`` as
+    the voxel size), whose exact adjoint is minus :func:`darsia.divergence`.
 
     Parameters
     ----------
@@ -32,7 +37,7 @@ def backward_diff(
     Returns
     -------
     np.ndarray
-        Backward difference image matrix.
+        The differences, in the shape of ``img``, divided by ``h`` if given.
     """
     assert axis < dim, "axis must be smaller than dimension"
     if h is None:
@@ -49,7 +54,12 @@ def backward_diff(
 def forward_diff(
     img: np.ndarray, axis: int, dim: int = 2, h: Optional[float] = None
 ) -> np.ndarray:
-    """Forward difference of image matrix in direction of axis.
+    """Difference to the previous entry along ``axis``: ``img[i] - img[i - 1]``.
+
+    The first entry is 0 (the first value repeated). Despite the name a backward
+    difference. Minus it is the adjoint of :func:`backward_diff` (on a field that is 0
+    in the last entry) except in the first entry, which misses the term ``-img[0]``.
+    For an exact pair use :func:`darsia.gradient` and :func:`darsia.divergence`.
 
     Parameters
     ----------
@@ -65,7 +75,7 @@ def forward_diff(
     Returns
     -------
     np.ndarray
-        Forward difference image matrix.
+        The differences, in the shape of ``img``, divided by ``h`` if given.
     """
     assert axis < dim, "axis must be smaller than dimension"
     if h is None:
