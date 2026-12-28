@@ -324,28 +324,52 @@ def _bad_times_message(
     )
 
 
+def _protocol_file(path: Path | tuple[Path, str]) -> Path:
+    """File of a protocol, given as a file or as (file, sheet) of a spreadsheet."""
+    return Path(path[0] if isinstance(path, (list, tuple)) else path)
+
+
 def _read_table(path: Path | tuple[Path, str]) -> pd.DataFrame:
     """Table of a protocol, from a CSV or (file, sheet) of a spreadsheet, with
-    lowercase headers.
+    lowercase headers. A spreadsheet without a sheet is read from its first sheet.
 
     Raises
     ------
     ValueError
-        If the file is neither a CSV nor an Excel file.
+        If the file is neither a CSV nor an Excel file, or a CSV is given with a
+        sheet.
     """
-    if isinstance(path, (list, tuple)):
-        protocol_path, sheet = Path(path[0]), path[1]
+    protocol_file = _protocol_file(path)
+    sheet = path[1] if isinstance(path, (list, tuple)) else None
+    if protocol_file.suffix == ".csv":
+        if sheet is not None:
+            raise ValueError(
+                f"The protocol {protocol_file} is a CSV, which has no sheet {sheet!r}."
+            )
+        df = pd.read_csv(protocol_file)
+    elif protocol_file.suffix in [".xls", ".xlsx"]:
+        df = pd.read_excel(protocol_file, sheet_name=0 if sheet is None else sheet)
     else:
-        protocol_path, sheet = Path(path), None
-    if protocol_path.suffix == ".csv":
-        assert sheet is None, "Sheet name should not be provided for CSV files."
-        df = pd.read_csv(protocol_path)
-    elif protocol_path.suffix in [".xls", ".xlsx"]:
-        df = pd.read_excel(protocol_path, sheet_name=sheet)
-    else:
-        raise ValueError("Unsupported file format. Use CSV or Excel files.")
+        raise ValueError(
+            f"The protocol {protocol_file} is neither a CSV nor an Excel file."
+        )
     df.columns = [str(column).lower() for column in df.columns]
     return df
+
+
+def _require_columns(df: pd.DataFrame, columns: tuple[str, ...], protocol: str) -> None:
+    """Check that a protocol has the columns.
+
+    Raises
+    ------
+    ValueError
+        If the protocol lacks any of the columns, listing them.
+    """
+    missing = [column for column in columns if column not in df.columns]
+    if missing:
+        raise ValueError(
+            f"The {protocol} lacks the columns {missing} (the header is row 1)."
+        )
 
 
 @dataclass
@@ -488,7 +512,7 @@ class ImagingProtocol:
     start : datetime, optional
         Start of the experiment; needed for the times of a dated table.
     blacklist : Path | tuple[Path, str], optional
-        Images to leave out, one path per row.
+        Images to leave out, one path per row under the header `path`.
     """
 
     def __init__(
@@ -497,8 +521,7 @@ class ImagingProtocol:
         start: datetime | None = None,
         blacklist: Optional[Path | tuple[Path, str]] = None,
     ) -> None:
-        protocol_path = Path(path[0] if isinstance(path, (list, tuple)) else path)
-        self._name = f"imaging protocol {protocol_path}"
+        self._name = f"imaging protocol {_protocol_file(path)}"
         """Name of the protocol, for the messages."""
         self.df = self._load_protocol(path, start)
         """The protocol: `path`, `datetime` in a dated table, and `time_s` (seconds
@@ -519,12 +542,7 @@ class ImagingProtocol:
 
         self.row_by_path_key: dict[str, int] = {}
         """Row of each image in the protocol, by its normalized path."""
-        for row, image_path in enumerate(self.df["path"]):
-            key = (
-                ""
-                if image_path is None or pd.isna(image_path)
-                else self._normalize_protocol_path(str(image_path))
-            )
+        for row, key in enumerate(self.df["path"]):
             if key.lower() in {"nan", "none", ""}:
                 logger.warning(
                     "Skipping row %d of the %s: no path (the header is row 1).",
@@ -649,7 +667,7 @@ class ImagingProtocol:
             row = self.row_by_path_key.get(key)
             if row is not None:
                 return row
-        raise ValueError(f"Path {file_name} not found in protocol.")
+        raise ValueError(f"The {self._name} does not list the image {file_name}.")
 
     @staticmethod
     def _normalize_protocol_path(path: str) -> str:
@@ -673,14 +691,8 @@ class ImagingProtocol:
         table = _read_table(path)
 
         # Associate path and time
-        assert "path" in table.columns, "Column 'Path' not found in the protocol file."
-        paths = (
-            table["path"]
-            .astype(str)
-            .str.replace(r"\\", "/", regex=False)
-            .str.lstrip("./")
-        )
-        df = pd.DataFrame({"path": paths})
+        _require_columns(table, ("path",), self._name)
+        df = pd.DataFrame({"path": table["path"].map(self._normalize_protocol_path)})
         dated = TIME_COLUMNS[_time_column(table, self._name, TIME_COLUMNS)] is None
         if dated:
             df["datetime"] = protocol_dates(table, self._name)
@@ -692,13 +704,9 @@ class ImagingProtocol:
     def _load_blacklist(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
         df = _read_table(path)
 
-        # Expect only one column without any header, listing image paths
-        assert (
-            df.shape[1] == 1
-        ), "Blacklist protocol file should contain only one column."
-        df.columns = ["path"]
-        paths = df["path"]
-        return pd.DataFrame({"path": paths})
+        # Images to leave out, under the header `path` as in the imaging protocol
+        _require_columns(df, ("path",), f"blacklist {_protocol_file(path)}")
+        return df[["path"]]
 
     def find_images_for_paths(self, paths: list[Path]) -> list[Path]:
         """Find image paths for given paths.
@@ -747,6 +755,8 @@ class InjectionProtocol:
     def __init__(
         self, path: Path | tuple[Path, str], start: datetime | None = None
     ) -> None:
+        self._name = f"injection protocol {_protocol_file(path)}"
+        """Name of the protocol, for the messages."""
         self.df = self._load_protocol(path, start)
         """The protocol: `start_s` and `end_s` (seconds since the start of the
         experiment), the location and the rates of each injection."""
@@ -776,10 +786,8 @@ class InjectionProtocol:
         ValueError
             If the starts are times since the start of the experiment, not dates.
         """
-        protocol_path = Path(path[0] if isinstance(path, (list, tuple)) else path)
-        starts = protocol_dates(
-            _read_table(path), f"injection protocol {protocol_path}", cls.START_COLUMNS
-        )
+        name = f"injection protocol {_protocol_file(path)}"
+        starts = protocol_dates(_read_table(path), name, cls.START_COLUMNS)
         return None if starts.empty else starts.min().to_pydatetime()
 
     @property
@@ -818,7 +826,7 @@ class InjectionProtocol:
         """
         if not self.has_mass:
             raise ValueError(
-                "The injection protocol has no mass rate: volumetric rates need a "
+                f"The {self._name} has no mass rate: volumetric rates need a "
                 "column 'density kg/m3' to give a mass. Use injected_volume or add "
                 "the density column."
             )
@@ -850,7 +858,7 @@ class InjectionProtocol:
         """
         if not self.has_volume:
             raise ValueError(
-                "The injection protocol has no volume rate: use a volumetric rate "
+                f"The {self._name} has no volume rate: use a volumetric rate "
                 "column (rate_mL/s, rate_mL/min or rate_mL/hr) to get a volume."
             )
         return self._injected("rate_m3_s", time, roi)
@@ -933,13 +941,7 @@ class InjectionProtocol:
 
         # Expect columns 'id', 'location_x', 'location_y' and a rate; the start and the
         # end are checked when they are read
-        assert "id" in df.columns, "Column 'ID' not found in the protocol file."
-        assert (
-            "location_x" in df.columns
-        ), "Column 'Location_X' not found in the protocol file."
-        assert (
-            "location_y" in df.columns
-        ), "Column 'Location_Y' not found in the protocol file."
+        _require_columns(df, ("id", "location_x", "location_y"), self._name)
         # Mass rate in kg/s and volume rate in m3/s. Volumetric rates give a mass rate
         # only if the density is provided (column 'density kg/m3'); mass rates give no
         # volume rate. Missing rates are NaN.
@@ -952,9 +954,7 @@ class InjectionProtocol:
         if "rate_sccm" in df.columns:
             # Standard cubic centimeters: the volume depends on the reference state,
             # hence only a mass rate is defined, and it needs the density.
-            assert (
-                density is not None
-            ), "Column 'Density kg/m3' not found in the protocol file."
+            _require_columns(df, ("density kg/m3",), self._name)
             rate = df["rate_sccm"].astype(float)
             mass_rate_kg_s = rate * density * 1e-6 / 60.0  # kg/s
         elif "rate_ml/min" in df.columns:
@@ -979,18 +979,21 @@ class InjectionProtocol:
             mass_rate_kg_s = df["rate_g/s"].astype(float) * 1e-3  # kg/s
         elif "rate_g/hr" in df.columns:
             mass_rate_kg_s = df["rate_g/hr"].astype(float) * 1e-3 / 3600.0  # kg/s
-        else:
-            assert (
-                "rate_kg/s" in df.columns
-            ), "Column 'Rate kg/s' not found in the protocol file."
+        elif "rate_kg/s" in df.columns:
             mass_rate_kg_s = df["rate_kg/s"].astype(float)
+        else:
+            raise ValueError(
+                f"The {self._name} has no rate column, one of rate_kg/s, rate_g/s, "
+                "rate_g/min, rate_g/hr, rate_mL/s, rate_mL/min, rate_mL/hr or "
+                "rate_sccm (the header is row 1)."
+            )
 
         # Generate a new dataframe with correct types
         ids = df["id"].astype(int)
         location_x = df["location_x"].astype(float)
         location_y = df["location_y"].astype(float)
-        starts = protocol_times(df, start, "injection protocol", self.START_COLUMNS)
-        ends = protocol_times(df, start, "injection protocol", self.END_COLUMNS)
+        starts = protocol_times(df, start, self._name, self.START_COLUMNS)
+        ends = protocol_times(df, start, self._name, self.END_COLUMNS)
 
         return pd.DataFrame(
             {
@@ -1175,6 +1178,8 @@ class PressureTemperatureProtocol:
     def __init__(
         self, path: Path | tuple[Path, str], start: datetime | None = None
     ) -> None:
+        self._name = f"pressure/temperature protocol {_protocol_file(path)}"
+        """Name of the protocol, for the messages."""
         self.df = self._load_protocol(path, start)
         """The protocol: `time_s` (seconds since the start of the experiment, in
         increasing order) and the columns of the state."""
@@ -1209,7 +1214,7 @@ class PressureTemperatureProtocol:
         if self.is_constant:
             values = self.df.iloc[0]
         elif time is None:
-            raise ValueError("The pressure/temperature protocol needs a time.")
+            raise ValueError(f"The {self._name} needs a time.")
         else:
             values = self._interpolate(time)
         return ConstantThermodynamicState(*(float(values[c]) for c in self._COLUMNS))
@@ -1238,20 +1243,12 @@ class PressureTemperatureProtocol:
     def _load_protocol(
         self, path: Path | tuple[Path, str], start: datetime | None
     ) -> pd.DataFrame:
-        protocol_path = Path(path[0] if isinstance(path, (list, tuple)) else path)
         df = _read_table(path)
-        missing = [column for column in self._COLUMNS if column not in df.columns]
-        if missing:
-            raise ValueError(
-                f"The pressure/temperature protocol {protocol_path} lacks the columns "
-                f"{missing}."
-            )
+        _require_columns(df, self._COLUMNS, self._name)
         if df.empty:
-            raise ValueError(
-                f"The pressure/temperature protocol {protocol_path} has no rows."
-            )
+            raise ValueError(f"The {self._name} has no rows.")
 
-        times = protocol_times(df, start, "pressure/temperature protocol")
+        times = protocol_times(df, start, self._name)
         protocol = pd.DataFrame(
             {
                 "time_s": times,

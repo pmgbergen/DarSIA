@@ -4,6 +4,7 @@ start of the experiment."""
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 import darsia
@@ -109,5 +110,44 @@ def test_images_not_listed_and_blacklisted(tmp_path: Path) -> None:
     )
     assert not protocol.is_blacklisted(_image(0))
     assert protocol.is_blacklisted(_image(1))
-    with pytest.raises(ValueError, match="not found in protocol"):
+    with pytest.raises(ValueError, match="does not list the image"):
         protocol.get_time(_image(2))
+
+
+def test_the_protocol_needs_the_column_path(tmp_path: Path) -> None:
+    path = tmp_path / "imaging.csv"
+    path.write_text("image,time_s\nimg_0000.JPG,0\n")
+    with pytest.raises(ValueError, match=r"imaging\.csv lacks the columns \['path'\]"):
+        darsia.ImagingProtocol(path)
+
+
+def test_the_blacklist_needs_the_header_path(tmp_path: Path) -> None:
+    """A file of bare paths would lose its first path to the header."""
+    blacklist = tmp_path / "blacklist.csv"
+    blacklist.write_text("img_0000.JPG\nimg_0001.JPG\n")
+    path = _protocol(tmp_path, "time_s", ["0", "60"])
+    message = r"blacklist .*blacklist\.csv lacks the columns \['path'\]"
+    with pytest.raises(ValueError, match=message):
+        darsia.ImagingProtocol(path, blacklist=blacklist)
+
+
+def test_the_protocol_is_a_csv_or_an_excel_file(tmp_path: Path) -> None:
+    path = _protocol(tmp_path, "time_s", ["0"])
+    with pytest.raises(ValueError, match=r"imaging\.csv is a CSV, which has no sheet"):
+        darsia.ImagingProtocol((path, "Sheet1"))
+    text = path.rename(tmp_path / "imaging.txt")
+    with pytest.raises(ValueError, match=r"imaging\.txt is neither a CSV nor an Excel"):
+        darsia.ImagingProtocol(text)
+
+
+def test_an_excel_file_is_read_from_its_first_sheet(tmp_path: Path) -> None:
+    """Without a sheet, as a bare path in the config."""
+    path = tmp_path / "imaging.xlsx"
+    with pd.ExcelWriter(path) as writer:
+        pd.DataFrame({"path": ["img_0000.JPG"], "time_s": [90]}).to_excel(
+            writer, sheet_name="imaging", index=False
+        )
+        pd.DataFrame({"notes": ["other"]}).to_excel(
+            writer, sheet_name="notes", index=False
+        )
+    assert darsia.ImagingProtocol(path).get_time(_image(0)) == 90.0
