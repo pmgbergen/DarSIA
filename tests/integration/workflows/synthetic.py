@@ -186,6 +186,7 @@ def make_synthetic_experiment(
     fluid: str = "co2",
     pressure_temperature: str = "constant",
     injection: str = "dated",
+    imaging: str = "dated",
     illumination: bool = False,
     checker: bool = False,
     quantiles: tuple[float, ...] | None = None,
@@ -224,6 +225,13 @@ def make_synthetic_experiment(
         the baseline, the default) or "none" (no protocol; the config keeps the
         defaults). The baseline is also the start of the first injection: the same
         time axis in all three.
+    imaging : str
+        The imaging protocol: "dated" (dates under `datetime`, as the modes exif and
+        ctime write) or "relative" (the same images in time since the start,
+        `time_hh:mm:ss`). A relative imaging protocol needs the dated injection: its
+        rule "injection start" (`START`) defines the start, since the rules that read
+        dates of images ("baseline", the default otherwise) refuse times since the
+        start.
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
@@ -323,13 +331,16 @@ def make_synthetic_experiment(
 
     # Protocols.
     stamp = "%Y-%m-%d %H:%M:%S"
-    imaging = meta / "imaging.csv"
-    imaging.write_text(
-        "path,datetime\n"
-        + "".join(
-            f"{p.name},{(START + k * STEP).strftime(stamp)}\n"
-            for k, p in enumerate(experiment.images)
-        )
+    if imaging == "dated":
+        header = "datetime"
+        values = [(START + k * STEP).strftime(stamp) for k in range(num_images + 1)]
+    else:
+        header = "time_hh:mm:ss"
+        values = [_hh_mm_ss(k * STEP) for k in range(num_images + 1)]
+    imaging_csv = meta / "imaging.csv"
+    imaging_csv.write_text(
+        f"path,{header}\n"
+        + "".join(f"{p.name},{v}\n" for p, v in zip(experiment.images, values))
     )
     end = START + num_images * STEP
     if injection == "none":
@@ -495,7 +506,7 @@ start_reference = "fixed"
 start_reference_fixed = "{START.isoformat()}"
 
 [protocols.imaging]
-"{images}" = "{_toml_path(imaging)}"
+"{images}" = "{_toml_path(imaging_csv)}"
 
 [physics]
 fluid = "{fluid}"
