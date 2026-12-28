@@ -22,6 +22,7 @@ off. Each names the exception it expects, so a failure of another kind still fai
 
 import numpy as np
 import pytest
+from numba.core.errors import TypingError
 
 import darsia
 
@@ -35,10 +36,7 @@ CHECKERBOARD = (
     "one Jacobi sweep per Bregman iteration (the default solver) leaves a checkerboard "
     "where omega = 0"
 )
-SHRINKAGE = (
-    "the compiled isotropic shrinkage has a fixed float64 signature with a scalar "
-    "threshold"
-)
+SHRINKAGE = "the compiled isotropic shrinkage takes a scalar threshold only"
 
 
 def _disk(position: str) -> tuple[np.ndarray, np.ndarray]:
@@ -175,8 +173,16 @@ def test_split_bregman_takes_a_single_channel():
         darsia.split_bregman_tvd(np.zeros((8, 8, 3)), max_num_iter=1)
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=SHRINKAGE)
-@pytest.mark.parametrize("case", ["float32 signal", "mu per pixel"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "float32 signal",
+        pytest.param(
+            "mu per pixel",
+            marks=pytest.mark.xfail(strict=True, raises=TypingError, reason=SHRINKAGE),
+        ),
+    ],
+)
 def test_isotropic_split_bregman_takes_float32_and_mu_per_pixel(case):
     """The isotropic shrinkage takes a float32 signal (the float64 result in float32)
     and a mu per pixel (a constant one gives the result of the scalar)."""
