@@ -9,7 +9,6 @@ from datetime import time as time_of_day
 from datetime import timedelta
 from pathlib import Path
 from typing import Optional
-from warnings import warn
 
 import numpy as np
 import pandas as pd
@@ -473,15 +472,39 @@ class ImagingProtocolOld:
 
 
 class ImagingProtocol:
-    """Imaging protocol mapping image file names to acquisition times."""
+    """Imaging protocol: the images of a folder with their times.
+
+    A table with the column `path` and one time column, whose header names the format
+    of its values (`time_columns`): dates under `datetime`, or times since the start
+    of the experiment under `time_s`, `time_min`, `time_h`, `time_hh:mm`,
+    `time_hh:mm:ss` or `time_dd:hh:mm:ss`. The dates of a dated table are primary:
+    they come from the camera clock and may define the start of the experiment, so a
+    dated table is read also without the start; its times since the start need it.
+
+    Parameters
+    ----------
+    path : Path | tuple[Path, str]
+        The protocol, a CSV or (file, sheet) of a spreadsheet.
+    start : datetime, optional
+        Start of the experiment; needed for the times of a dated table.
+    blacklist : Path | tuple[Path, str], optional
+        Images to leave out, one path per row.
+    """
 
     def __init__(
         self,
         path: Path | tuple[Path, str],
+        start: datetime | None = None,
         blacklist: Optional[Path | tuple[Path, str]] = None,
     ) -> None:
-        self.df = self._load_protocol(path)
-        """DataFrame containing the protocol."""
+        protocol_path = Path(path[0] if isinstance(path, (list, tuple)) else path)
+        self._name = f"imaging protocol {protocol_path}"
+        """Name of the protocol, for the messages."""
+        self.df = self._load_protocol(path, start)
+        """The protocol: `path`, `datetime` in a dated table, and `time_s` (seconds
+        since the start) unless a dated table is read without the start."""
+        self.dated = "datetime" in self.df.columns
+        """Whether the table has dates, else times since the start."""
 
         if blacklist is not None:
             self.blacklist_df = self._load_blacklist(blacklist)
@@ -494,21 +517,40 @@ class ImagingProtocol:
             if p is not None and not pd.isna(p)
         }
 
-        self.datetime_by_path_key: dict[str, datetime] = {}
-        for protocol_path, dt in zip(self.df["path"], self.df["datetime"]):
-            if protocol_path is None or pd.isna(protocol_path):
-                logger.warning("Skipping protocol row with no path: datetime %s.", dt)
-                continue
-            key = self._normalize_protocol_path(str(protocol_path))
+        self.row_by_path_key: dict[str, int] = {}
+        """Row of each image in the protocol, by its normalized path."""
+        for row, image_path in enumerate(self.df["path"]):
+            key = (
+                ""
+                if image_path is None or pd.isna(image_path)
+                else self._normalize_protocol_path(str(image_path))
+            )
             if key.lower() in {"nan", "none", ""}:
-                logger.warning("Skipping protocol row with no path: datetime %s.", dt)
+                logger.warning(
+                    "Skipping row %d of the %s: no path (the header is row 1).",
+                    row + 2,
+                    self._name,
+                )
                 continue
-            if key not in self.datetime_by_path_key:
-                self.datetime_by_path_key[key] = dt
+            if key not in self.row_by_path_key:
+                self.row_by_path_key[key] = row
 
     @property
-    def start(self) -> datetime | None:
-        """Earliest date of the images; None without images."""
+    def first_image(self) -> datetime | None:
+        """Date of the first image, the earliest in a dated table, for the rule "first
+        image" of the start of the experiment; None without images.
+
+        Raises
+        ------
+        ValueError
+            If the table has times since the start of the experiment, which cannot
+            define the start.
+        """
+        if not self.dated:
+            raise ValueError(
+                f"The {self._name} has times since the start of the experiment, "
+                "which cannot define the start: give dates (column 'datetime')."
+            )
         if len(self.df) == 0:
             return None
         return self.df["datetime"].min().to_pydatetime()
@@ -536,27 +578,77 @@ class ImagingProtocol:
             for key in self._candidate_protocol_paths(file_name)
         )
 
-    def get_datetime(self, file_name: Path) -> Optional[datetime]:
-        """Get the datetime of the image based on its path.
+    def get_time(self, file_name: Path) -> float:
+        """Time of an image in seconds since the start of the experiment.
 
         Parameters
         ----------
         file_name : Path
-            Path to the image file. The file name should end
-            with a number. If contained in a considered imaging interval,
-            the id can be correlated to a datetime.
+            Path to the image file, matched with the paths of the protocol.
 
         Returns
         -------
-        Optional[datetime]
-            The datetime of the image. None, if the file name
-            is not contained in any of the imaging intervals.
+        float
+            Seconds since the start: from the table in time since the start, or the
+            date minus the start in a dated table.
+
+        Raises
+        ------
+        ValueError
+            If the protocol does not list the image, or is a dated table read without
+            the start of the experiment.
+
+        Notes
+        -----
+        TODO (central time module): the conversion between dates and times since the
+        start may move to the central time module.
+        """
+        row = self._row(file_name)
+        if "time_s" not in self.df.columns:
+            raise ValueError(
+                f"The {self._name} has dates, which need the start of the experiment "
+                "for times since the start."
+            )
+        return float(self.df["time_s"].iat[row])
+
+    def get_datetime(self, file_name: Path) -> Optional[datetime]:
+        """Date of an image in a dated table, as in the table.
+
+        Parameters
+        ----------
+        file_name : Path
+            Path to the image file, matched with the paths of the protocol.
+
+        Returns
+        -------
+        datetime, optional
+            The date of the image; None in a table of times since the start.
+
+        Raises
+        ------
+        ValueError
+            If the protocol does not list the image.
+
+        Notes
+        -----
+        TODO (central time module): the conversion between dates and times since the
+        start may move to the central time module.
+        """
+        row = self._row(file_name)
+        return self.df["datetime"].iat[row] if self.dated else None
+
+    def _row(self, file_name: Path) -> int:
+        """Row of an image in the protocol.
+
+        Raises
+        ------
+        ValueError
+            If the protocol does not list the image.
         """
         for key in self._candidate_protocol_paths(file_name):
-            dt = self.datetime_by_path_key.get(key)
-            if dt is not None:
-                return dt
-
+            row = self.row_by_path_key.get(key)
+            if row is not None:
+                return row
         raise ValueError(f"Path {file_name} not found in protocol.")
 
     @staticmethod
@@ -575,24 +667,27 @@ class ImagingProtocol:
             self._normalize_protocol_path(two_level),
         )
 
-    def _load_protocol(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
-        df = _read_table(path)
+    def _load_protocol(
+        self, path: Path | tuple[Path, str], start: datetime | None
+    ) -> pd.DataFrame:
+        table = _read_table(path)
 
         # Associate path and time
-        assert "path" in df.columns, "Column 'Path' not found in the protocol file."
-        assert (
-            "datetime" in df.columns
-        ), "Column 'Datetime' not found in the protocol file."
+        assert "path" in table.columns, "Column 'Path' not found in the protocol file."
         paths = (
-            df["path"].astype(str).str.replace(r"\\", "/", regex=False).str.lstrip("./")
+            table["path"]
+            .astype(str)
+            .str.replace(r"\\", "/", regex=False)
+            .str.lstrip("./")
         )
-        datetimes = df["datetime"]
-
-        # Convert datetimes to pandas datetime objects
-        datetimes = pd.to_datetime(datetimes)
-
-        # Make a new dataframe object and return
-        return pd.DataFrame({"path": paths, "datetime": datetimes})
+        df = pd.DataFrame({"path": paths})
+        dated = TIME_COLUMNS[_time_column(table, self._name, TIME_COLUMNS)] is None
+        if dated:
+            df["datetime"] = protocol_dates(table, self._name)
+        # A dated table without the start has no times since the start
+        if start is not None or not dated:
+            df["time_s"] = protocol_times(table, start, self._name)
+        return df
 
     def _load_blacklist(self, path: Path | tuple[Path, str]) -> pd.DataFrame:
         df = _read_table(path)
@@ -623,106 +718,6 @@ class ImagingProtocol:
         if num_skipped > 0:
             logger.info(f"Skipping {num_skipped} blacklisted paths.")
         return available_paths
-
-    def find_images_for_datetimes(
-        self,
-        paths: Path | list[Path],
-        datetimes: list[datetime],
-        tol: float | None = None,
-    ) -> list[Path]:
-        """Find images in the folder that are closest to the specified times.
-
-        Parameters
-        ----------
-        paths : Path | list[Path]
-            Path to the folder containing images.
-        datetimes : list of datetime
-            List of datetimes to find corresponding images for.
-        tol : float | None
-            Tolerance (in seconds) for finding closest images.
-
-        Returns
-        -------
-        list[Path]
-            List of image paths corresponding to the specified datetimes.
-        """
-        # Restrict df from imaging_interval to available image ids
-        if isinstance(paths, list):
-            all_paths = paths
-        else:
-            all_paths = list(paths.glob("*"))
-
-        # Remove blacklisted paths
-        available_paths = self.find_images_for_paths(all_paths)
-
-        # Convert to normalized protocol path keys.
-        available_paths_by_key: dict[str, Path] = {}
-        for p in available_paths:
-            for key in self._candidate_protocol_paths(p):
-                if key in self.datetime_by_path_key:
-                    available_paths_by_key[key] = p
-                    break
-
-        df = self.df[self.df["path"].isin(available_paths_by_key.keys())]
-
-        # Safety check.
-        if df.empty:
-            raise ValueError("No available images found in the specified paths.")
-
-        # Collect the closest images
-        closest_available_image_paths = []
-        for dt in datetimes:
-            closest_available_time = min(
-                df["datetime"], key=lambda t: abs((t - dt).total_seconds())
-            )
-            time_distance = abs((df["datetime"] - dt).dt.total_seconds())
-            if tol is None:
-                closest_available_image_path = available_paths_by_key[
-                    df[df["datetime"] == closest_available_time]["path"].values[0]
-                ]
-                closest_available_image_paths.append(closest_available_image_path)
-            elif time_distance.min() < tol:
-                closest_available_image_path = available_paths_by_key[
-                    df[df["datetime"] == closest_available_time]["path"].values[0]
-                ]
-                closest_available_image_paths.append(closest_available_image_path)
-
-        # Return unique paths only but keep order
-        return_paths = list(dict.fromkeys(closest_available_image_paths))
-        if len(return_paths) < len(datetimes):
-            warn(
-                f"Only found {len(return_paths)} images for {len(datetimes)} requested times."
-            )
-        return return_paths
-
-    def find_ideal_images_for_datetimes(
-        self,
-        datetimes: list[datetime],
-    ) -> list:
-        """Find images in the folder that are closest to the specified times.
-
-        Parameters
-        ----------
-        datetimes : list of datetime
-            List of datetimes to find corresponding images for.
-
-        Returns
-        -------
-        list
-            List of image ids corresponding to the specified datetimes.
-        """
-        # Collect the closest images
-        image_paths = []
-
-        for dt in datetimes:
-            closest_available_time = min(
-                self.df["datetime"], key=lambda t: abs((t - dt).total_seconds())
-            )
-            image_path = self.df[self.df["datetime"] == closest_available_time]["path"]
-            image_paths.append(image_path.values[0])
-
-        # Return unique paths only but keep order
-        return list(dict.fromkeys(image_paths))
 
 
 class InjectionProtocol:

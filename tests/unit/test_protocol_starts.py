@@ -47,4 +47,4 @@ def test_imaging_start_is_the_earliest_image(tmp_path: Path) -> None:
         "img_0002.JPG,2026-01-01T12:05:00\n"
         "img_0001.JPG,2026-01-01T12:00:00\n"
     )
-    assert darsia.ImagingProtocol(path).start == datetime(2026, 1, 1, 12, 0)
+    assert darsia.ImagingProtocol(path).first_image == datetime(2026, 1, 1, 12, 0)

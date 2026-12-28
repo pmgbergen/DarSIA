@@ -452,7 +452,9 @@ def experiment_start_by_rule(config: FluidFlowerConfig) -> tuple[datetime, str]:
         return _parse_experiment_start_date(date), rule
     protocols = _imaging_protocols(config)
     if rule == "first image":
-        starts = [start for start in (p.start for p in protocols) if start is not None]
+        starts = [
+            start for start in (p.first_image for p in protocols) if start is not None
+        ]
         if not starts:
             raise ValueError(
                 "The start of the experiment is the first image, but the imaging "

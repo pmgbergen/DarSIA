@@ -136,7 +136,7 @@ class ProtocolledExperiment:
             self.imaging_protocol = None
             self.imaging_protocols = {
                 Path(folder): darsia.ImagingProtocol(
-                    protocol, blacklist_map.get(Path(folder))
+                    protocol, blacklist=blacklist_map.get(Path(folder))
                 )
                 for folder, protocol in imaging_protocol.items()
             }
@@ -153,7 +153,7 @@ class ProtocolledExperiment:
                 None if isinstance(blacklist_protocol, dict) else blacklist_protocol
             )
             self.imaging_protocol = darsia.ImagingProtocol(
-                imaging_protocol, single_blacklist
+                imaging_protocol, blacklist=single_blacklist
             )
             self.imaging_protocols = None
             self._resolved_protocol_folders = []

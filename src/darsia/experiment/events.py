@@ -32,7 +32,7 @@ def find_images_for_datetimes(
     available_paths_by_key: dict[str, Path] = {}
     for p in available_paths:
         for key in imaging_protocol._candidate_protocol_paths(p):
-            if key in imaging_protocol.datetime_by_path_key:
+            if key in imaging_protocol.row_by_path_key:
                 available_paths_by_key[key] = p
                 break
     df = imaging_protocol.df[
