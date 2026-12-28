@@ -40,10 +40,6 @@ CHECKERBOARD = (
     "one Jacobi sweep per Bregman iteration (the default solver) leaves a checkerboard "
     "where omega = 0"
 )
-SHARED = (
-    "the default solver is one Jacobi shared by every call, and it keeps the diagonal of "
-    "its first call"
-)
 SHRINKAGE = (
     "the compiled isotropic shrinkage has a fixed float64 signature with a scalar "
     "threshold"
@@ -196,7 +192,6 @@ def test_tv_inpainting_of_constant_data_gives_the_constant(default_solver):
     assert np.abs(restored - 1).max() < 1e-2
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=SHARED)
 def test_split_bregman_call_does_not_depend_on_earlier_calls(default_solver):
     """The same call gives the same result after a call with another penalty ell as
     from a clean state, with the default solver."""

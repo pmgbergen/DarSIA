@@ -110,28 +110,22 @@ class Jacobi(darsia.Solver):
         #   )
         # To reduce computations, the expression is mildly optimized.
 
-        # Precompute constant expressions
-        if not hasattr(self, "const_diag"):
-            self.const_diag = self._diag(h)
-        if not hasattr(self, "const_diag_scaled"):
-            self.const_diag_scaled = np.divide(
-                self.const_diag, self.diffusion_coeff / h**2
-            )
-        rhs_scaled = np.divide(rhs, self.const_diag)
+        # The diagonal and its ratio to the coupling, from the current coefficients.
+        diag = self._diag(h)
+        diag_scaled = np.divide(diag, self.diffusion_coeff / h**2)
+        rhs_scaled = np.divide(rhs, diag)
 
         # Split the tolerance based part to avoid unnecessary boolean evaluation
         if self.tol is None:
             for _ in range(self.maxiter):
-                x = rhs_scaled + np.divide(
-                    self._neighbor_accumulation(x), self.const_diag_scaled
-                )
+                x = rhs_scaled + np.divide(self._neighbor_accumulation(x), diag_scaled)
                 if self.verbose:
                     print(f"Jacobi iteration {_} of {self.maxiter} completed.")
 
         else:
             for _ in range(self.maxiter):
                 x_new = rhs_scaled + np.divide(
-                    self._neighbor_accumulation(x), self.const_diag_scaled
+                    self._neighbor_accumulation(x), diag_scaled
                 )
                 err = np.linalg.norm(x_new - x) / np.linalg.norm(x0)
                 if err < self.tol:
