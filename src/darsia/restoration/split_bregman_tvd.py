@@ -35,7 +35,7 @@ def split_bregman_tvd(
     Parameters
     ----------
     img : array
-        Image array.
+        Image array: a single-channel field with ``dim`` axes.
     mu : float or array
         TV penalization parameter.
     omega : float or array
@@ -65,7 +65,18 @@ def split_bregman_tvd(
     -------
     array
         Denoised image.
+
+    Raises
+    ------
+    ValueError
+        If ``img`` does not have ``dim`` axes (e.g. a field with channels).
     """
+    if img.ndim != dim:
+        raise ValueError(
+            f"split_bregman_tvd takes a single-channel field with {dim} axes, "
+            f"got the shape {img.shape}."
+        )
+
     # Keep track of input type and convert input image to float for further calculations
     img_dtype = img.dtype
 

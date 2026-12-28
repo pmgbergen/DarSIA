@@ -12,6 +12,7 @@ kernels, a primal-dual method); only the calls change:
 - it reaches the energy of an independent solver (Chambolle, scikit-image);
 - TV inpainting (omega = 0 in the holes) of constant data gives that constant;
 - a call does not depend on the calls before it;
+- split Bregman refuses a field with channels;
 - the isotropic shrinkage takes float32 and a mu per pixel.
 
 Tests marked ``xfail(strict=True)`` fail with today's code for the reason they name,
@@ -183,6 +184,12 @@ def test_split_bregman_call_does_not_depend_on_earlier_calls():
         signal, mu=0.1, ell=0.11, max_num_iter=10, solver=darsia.Jacobi()
     )
     np.testing.assert_allclose(after_another_call, with_a_fresh_solver)
+
+
+def test_split_bregman_takes_a_single_channel():
+    """A field with channels is refused, not restored with its channels coupled."""
+    with pytest.raises(ValueError, match="single-channel"):
+        darsia.split_bregman_tvd(np.zeros((8, 8, 3)), max_num_iter=1)
 
 
 @pytest.mark.xfail(strict=True, raises=TypeError, reason=SHRINKAGE)
