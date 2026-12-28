@@ -209,6 +209,14 @@ gprox_options = {
 # ! ---- Tests ----
 
 
+def assert_normalized_potential(info):
+    """Check that the Kantorovich potential vanishes in the constrained cell."""
+    pressure = info["pressure"]
+    shape = pressure.shape
+    constrained_cell = np.ravel_multi_index(np.array(shape) // 2, shape)
+    assert pressure.ravel("F")[constrained_cell] == 0.0
+
+
 @pytest.mark.parametrize("a_key", range(len(accelerations)))
 @pytest.mark.parametrize("s_key", range(len(solvers)))
 @pytest.mark.parametrize("dim", [2, 3])
@@ -225,6 +233,7 @@ def test_newton(a_key, s_key, dim):
     )
     assert np.isclose(distance, true_distance[dim], rtol=1e-2)
     assert info["converged"]
+    assert_normalized_potential(info)
 
 
 @pytest.mark.parametrize("a_key", range(len(accelerations)))
@@ -243,6 +252,7 @@ def test_std_bregman(a_key, s_key, dim):
     )
     assert np.isclose(distance, true_distance[dim], rtol=1e-2)
     assert info["converged"]
+    assert_normalized_potential(info)
 
 
 @pytest.mark.parametrize("a_key", range(len(accelerations)))
@@ -261,6 +271,7 @@ def test_adaptive_bregman(a_key, s_key, dim):
     )
     assert np.isclose(distance, true_distance[dim], rtol=1e-2)
     assert info["converged"]
+    assert_normalized_potential(info)
 
 
 @pytest.mark.parametrize("dim", [2, 3])
@@ -278,3 +289,4 @@ def test_gprox(dim, s_key):
     print(f"distance: {distance} true_distance: {true_distance[dim]}")
     assert np.isclose(distance, true_distance[dim], rtol=5e-2)
     assert info["converged"]
+    assert_normalized_potential(info)

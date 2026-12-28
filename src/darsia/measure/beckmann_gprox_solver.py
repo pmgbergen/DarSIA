@@ -153,6 +153,13 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
 
         """
 
+        # ! ---- Reference cell for normalizing the Kantorovich potential ----
+        center_cell = np.array(self.grid.shape) // 2
+        self.constrained_cell_flat_index = np.ravel_multi_index(
+            center_cell, self.grid.shape
+        )
+        """int: flat index of the cell where the Kantorovich potential is zero"""
+
         # ! ---- Discretization operators ----
         self.div = darsia.FVDivergence(self.grid).mat
         """sps.csc_matrix: divergence operator: flat fluxes -> flat pressures"""
@@ -497,6 +504,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
 
         # Compute Kantorovich potential solving the weighed-Poisson problem
         pressure = self.compute_kantorovich_potential(flat_mass_diff, solution)
+        pressure = self.normalize_kantorovich_potential(pressure)
         pressure = pressure.reshape(self.grid.shape, order="F")
 
         # reshape the solution

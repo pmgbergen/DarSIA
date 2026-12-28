@@ -435,7 +435,7 @@ class BeckmannProblem(darsia.EMD):
 
         # Split the solution
         flux = solution[self.flux_slice]
-        pressure = solution[self.pressure_slice]
+        pressure = self.normalize_kantorovich_potential(solution[self.pressure_slice])
 
         # Reshape the fluxes and pressure to grid format
         flux_img = darsia.face_to_cell(self.grid, flux)
@@ -476,6 +476,25 @@ class BeckmannProblem(darsia.EMD):
             return distance, info["converged"]
         else:
             return distance
+
+    def normalize_kantorovich_potential(self, pressure: np.ndarray) -> np.ndarray:
+        """Normalize the Kantorovich potential to zero in the constrained cell.
+
+        The potential is unique only up to a constant, which depends on the solver.
+        Shifting it to zero in the constrained cell makes the potentials of
+        different solvers comparable.
+
+        Parameters
+        ----------
+        pressure : np.ndarray
+            Flat Kantorovich potential.
+
+        Returns
+        -------
+        np.ndarray
+            Kantorovich potential, zero in the constrained cell.
+        """
+        return pressure - pressure[self.constrained_cell_flat_index]
 
     # ! ---- Problem definition ----
 
