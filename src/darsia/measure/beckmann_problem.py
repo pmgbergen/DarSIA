@@ -901,7 +901,9 @@ class BeckmannProblem(darsia.EMD):
                 solution[self.lagrange_multiplier_slice] = 0.0
             else:
                 # solve without removing lagrange multiplier
-                solution[self.reduced_system_slice] = self.linear_solver.solve(self.reduced_rhs)
+                solution[self.reduced_system_slice] = self.linear_solver(
+                    self.reduced_rhs
+                )
 
             # 4. Compute flux update
             solution[self.flux_slice] = self._compute_flux_update(solution, rhs)

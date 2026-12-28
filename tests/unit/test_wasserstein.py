@@ -120,6 +120,10 @@ lu_options = {
     "linear_solver": "direct",
     "formulation": "full",
 }
+lu_flux_reduced_options = {
+    "linear_solver": "direct",
+    "formulation": "flux_reduced",
+}
 amg_options = {
     "linear_solver": "amg",
     "linear_solver_options": {
@@ -155,7 +159,7 @@ ksp_block_krylov_options = {
 }
 
 
-solvers = [lu_options, amg_options]
+solvers = [lu_options, lu_flux_reduced_options, amg_options]
 
 if HAVE_PETSC:
     solvers += [
