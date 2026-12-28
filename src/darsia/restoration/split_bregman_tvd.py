@@ -108,13 +108,12 @@ def split_bregman_tvd(
     def _shrink(x: np.ndarray, k: Union[float, np.ndarray]) -> np.ndarray:
         return np.maximum(np.abs(x) - k, 0) * np.sign(x)
 
-    # Define right hand side function
+    # Define right hand side function: omega f + ell D'(d - b), with D' the adjoint of
+    # the gradient, i.e., minus darsia.divergence.
     def _rhs_function(dt: np.ndarray, bt: np.ndarray, ellt) -> np.ndarray:
-        result = np.multiply(omega, img)
-        for i in range(dim):
-            diff = ellt * (bt[..., i] - dt[..., i])
-            result += darsia.forward_diff(img=diff, axis=i, dim=dim)
-        return result
+        ell_per_component = ellt[..., None] if isinstance(ellt, np.ndarray) else ellt
+        flux = ell_per_component * (bt - dt)
+        return np.multiply(omega, img) + darsia.divergence(flux)
 
     # Define initial guess if provided, otherwise start with input image and allovate
     # zero arrays for the split Bregman variables.
