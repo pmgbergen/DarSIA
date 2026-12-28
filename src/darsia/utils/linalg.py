@@ -238,7 +238,7 @@ try:
             """
             # check if x0 is provided as kwargs
             # if the solver is not "preonly", otherwise petsc does not accept an initial guess
-            if "x0" in kwargs and not (self.ksp.getType() == "preonly"): 
+            if "x0" in kwargs and not (self.ksp.getType() == "preonly"):
                 x0 = kwargs["x0"]
                 self.ksp.setInitialGuessNonzero(True)
                 if isinstance(x0, np.ndarray):

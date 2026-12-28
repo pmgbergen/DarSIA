@@ -141,9 +141,8 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
             self.darcy_init.copy(), beckmann_problem_rhs.copy(), solution
         )
         # self.solution = solution
-        # pointer created for callbacks and convergence history, updated in-place during iteration.
-
-
+        # pointer created for callbacks and convergence history, updated in-place
+        # during iteration.
 
         # Initialize distance in case below iteration fails
         distance = 0
@@ -215,7 +214,6 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
 
             # Update discrete W1 distance
             flux = self.flux_view(solution)
-            pressure = self.pressure_view(solution)
             distance = self.l1_dissipation(flux)
 
             # Update statistics

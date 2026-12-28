@@ -343,17 +343,23 @@ class BeckmannProblem(darsia.EMD):
         self.linear_solver_type = linear_solver_type
         """str: type of linear solver"""
 
-        if linear_solver_type == "dct" and self.options.get("formulation") == "flux_reduced":
+        if (
+            linear_solver_type == "dct"
+            and self.options.get("formulation") == "flux_reduced"
+        ):
             # used only by bregman with fixed relaxation
             from darsia.utils.linear_solvers.dct import DCTSolver
+
             self.linear_solver = DCTSolver(self.grid)
         else:
             self.linear_solver = darsia.BeckmannLinearSolverFactory.create(
-                linear_solver_type, self.options, 
+                linear_solver_type,
+                self.options,
                 # arguments used only by the ksp solver, but passed to all for simplicity
-                flux_indices=self.flux_indices, pressure_indices=self.pressure_indices
+                flux_indices=self.flux_indices,
+                pressure_indices=self.pressure_indices,
             )
-    
+
     def _setup_schur_complement_reduction(self) -> None:
         # TODO: Move to setup_schur_complement_reduction()
         self.formulation: str = self.options.get("formulation", "pressure")
@@ -941,16 +947,20 @@ class BeckmannProblem(darsia.EMD):
 
             # 1. Reduce flux block
             if setup_linear_solver:
-                self.reduced_matrix, self.matrix_flux_inv = self.eliminate_flux_lhs(matrix)
+                self.reduced_matrix, self.matrix_flux_inv = self.eliminate_flux_lhs(
+                    matrix
+                )
             self.reduced_rhs = self.eliminate_flux_rhs(self.matrix_flux_inv, rhs)
-            
+
             # 2. Reduce to pure pressure system
             if setup_linear_solver:
-                self.fully_reduced_matrix = self.eliminate_lagrange_multiplier_lhs(self.reduced_matrix)
+                self.fully_reduced_matrix = self.eliminate_lagrange_multiplier_lhs(
+                    self.reduced_matrix
+                )
             self.fully_reduced_rhs = self.eliminate_lagrange_multiplier_rhs(
                 self.reduced_rhs,
             )
-            
+
             # 3. Build linear solver for pure pressure system
             if setup_linear_solver:
                 self.linear_solver.setup(self.fully_reduced_matrix)
@@ -963,9 +973,6 @@ class BeckmannProblem(darsia.EMD):
             solution[self.fully_reduced_system_indices_full] = self.linear_solver(
                 self.fully_reduced_rhs
             )
-            res = self.fully_reduced_matrix.dot(
-                solution[self.fully_reduced_system_indices_full]
-            ) - self.fully_reduced_rhs
 
             # 5. Compute lagrange multiplier - not required, as it is zero
             pass
@@ -1020,7 +1027,7 @@ class BeckmannProblem(darsia.EMD):
         reduced_residual -= self.D.dot(J_inv.dot(residual[self.flux_slice]))
 
         return reduced_jacobian, reduced_residual, J_inv
-    
+
     def eliminate_flux_lhs(self, jacobian: sps.csc_matrix) -> tuple:
         """Eliminate the flux block from the jacobian and residual.
 
@@ -1053,8 +1060,6 @@ class BeckmannProblem(darsia.EMD):
         reduced_residual = residual[self.reduced_system_slice].copy()
         reduced_residual -= self.D.dot(J_inv.dot(residual[self.flux_slice]))
         return reduced_residual
-
-
 
     def _setup_eliminate_flux(self, matrix: sps.csc_matrix) -> None:
         """Setup the infrastructure for reduced systems through Gauss elimination.
@@ -1146,10 +1151,8 @@ class BeckmannProblem(darsia.EMD):
         ].copy()
 
         return self.fully_reduced_jacobian, fully_reduced_residual
-    
-    def eliminate_lagrange_multiplier_lhs(
-        self, reduced_jacobian
-    ) -> tuple:
+
+    def eliminate_lagrange_multiplier_lhs(self, reduced_jacobian) -> tuple:
         """Eliminate the lagrange multiplier from the reduced system.
 
         Employ a Schur complement/block Gauss elimination approach.
@@ -1180,10 +1183,8 @@ class BeckmannProblem(darsia.EMD):
         # FIXME omit if not required
         self.fully_reduced_jacobian.indices = self.fully_reduced_jacobian_indices.copy()
         return self.fully_reduced_jacobian
-    
-    def eliminate_lagrange_multiplier_rhs(
-        self, reduced_residual
-        ) -> np.ndarray:
+
+    def eliminate_lagrange_multiplier_rhs(self, reduced_residual) -> np.ndarray:
         # Rhs is not affected by Gauss elimination as it is assumed that the residual
         # is zero in the constrained cell, and the pressure is zero there as well.
         # If not, we need to do a proper Gauss elimination on the right hand side!

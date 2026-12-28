@@ -315,7 +315,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         """
         if hasattr(self, "linear_solver"):
             self.linear_solver.kill()
-        
+
         # Define CG solver
         self.linear_solver = linalg.KSP(
             matrix
@@ -408,18 +408,14 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
         self.ndof_pressure = field_ises[1][1].size
         self.ndof = self.ndof_flux + self.ndof_pressure
 
-
         self.field_ises = field_ises
         """list: list of (field name, indices) tuples to define block structure"""
 
         self.nullspace: list[np.ndarray] = nullspace
         """ list of nullspace vectors of the matrix"""
 
-
-        #self.setup(self.solver_options)
-        #"""dict: options for the iterative linear solver"""
-
-        
+        # self.setup(self.solver_options)
+        # """dict: options for the iterative linear solver"""
 
     def setup(
         self,
@@ -441,12 +437,11 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
         #     # Maybe fix J = (0, grad) + (D_flux, 0          )
         #     #               (-div, 0) + (0,      -D_pressure)
 
-
         # Define Krylov solver with field splits and nullspace
         self.linear_solver = linalg.KSP(
-            matrix[0:self.ndof, 0:self.ndof],
-            field_ises=self.field_ises, 
-            nullspace=self.nullspace
+            matrix[0 : self.ndof, 0 : self.ndof],
+            field_ises=self.field_ises,
+            nullspace=self.nullspace,
         )
         # setup solver with options
         self.linear_solver.setup(self.solver_options)
@@ -472,10 +467,9 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
 
         # Solve system
         solution = np.zeros_like(rhs)
-        solution[0:self.ndof] = self.linear_solver.solve(rhs[0:self.ndof], 
-                                                         x0=x0[0:self.ndof], 
-                                                         **self.solver_options)
-
+        solution[0 : self.ndof] = self.linear_solver.solve(
+            rhs[0 : self.ndof], x0=x0[0 : self.ndof], **self.solver_options
+        )
 
         return solution
 
@@ -520,10 +514,11 @@ class BeckmannLinearSolverFactory:
         elif solver_type == darsia.BeckmannLinearSolverType.KSP:
             return darsia.BeckmannKSPSolver(options.get("linear_solver_options", {}))
         elif solver_type == darsia.BeckmannLinearSolverType.KSPFIELDSPLIT:
-            nullspace = [np.concatenate([
-                np.zeros_like(flux_indices), 
-                np.ones_like(pressure_indices)
-                ])]
+            nullspace = [
+                np.concatenate(
+                    [np.zeros_like(flux_indices), np.ones_like(pressure_indices)]
+                )
+            ]
             nullspace /= np.linalg.norm(nullspace)
             solver = darsia.BeckmannKSPFieldSplitSolver(
                 options.get("linear_solver_options", {}),
@@ -531,9 +526,9 @@ class BeckmannLinearSolverFactory:
                     ("flux", flux_indices),
                     ("pressure", pressure_indices),
                 ],
-                nullspace=nullspace
-                )
+                nullspace=nullspace,
+            )
             return solver
-           
+
         else:
             raise NotImplementedError("Linear solver not implemented.")

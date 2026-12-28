@@ -688,6 +688,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         if linear_solver_type == "dct":
             # dct is matrix-free
             from darsia.utils.linear_solvers.dct import DCTSolver
+
             Poisson_solver = DCTSolver(self.grid)
             return Poisson_solver
 
@@ -745,9 +746,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
 
         return Poisson_solver
 
-    def _weighted_poisson_relative_residual(
-        self, flat_mass_diff: np.ndarray
-    ) -> float:
+    def _weighted_poisson_relative_residual(self, flat_mass_diff: np.ndarray) -> float:
         """Relative residual of the current Kantorovich potential against the
         transport-density-weighted Poisson problem at the current flux.
 
