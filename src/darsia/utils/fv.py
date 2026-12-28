@@ -443,6 +443,103 @@ def cell_to_face_average(
     return face_qty
 
 
+# ! ---- Matrix-free operators on cell arrays ----
+
+
+def _voxel_sizes(voxel_size: float | list[float] | np.ndarray, dim: int) -> list[float]:
+    """One voxel size per axis, as Python floats (which keep float32 arrays float32)."""
+    sizes = np.atleast_1d(np.asarray(voxel_size, dtype=float))
+    if sizes.size == 1:
+        return [float(sizes[0])] * dim
+    if sizes.shape != (dim,):
+        raise ValueError(f"voxel_size needs one value or {dim}, got {sizes.size}.")
+    return [float(h) for h in sizes]
+
+
+def gradient(
+    img: np.ndarray, voxel_size: float | list[float] | np.ndarray = 1.0
+) -> np.ndarray:
+    """Gradient of cell values on the inner faces, stored as a cell array.
+
+    Component ``d`` at a cell is the difference to the next cell along axis ``d``,
+    divided by the voxel size along ``d``. The last cell along ``d`` holds 0: its face
+    is on the border, where nothing flows (Grid's convention, inner faces only). With
+    :func:`divergence` this is an exact adjoint pair,
+    ``<gradient(u), q> = -<u, divergence(q)>`` for all ``u`` and ``q``.
+
+    Matrix-free counterpart of :class:`FVDivergence`: on the inner faces of
+    ``grid = Grid(img.shape, voxel_size)``, ``-FVDivergence(grid).mat.T @
+    img.ravel("F")`` is this gradient times the cell volume, the faces of each axis
+    in Fortran order.
+
+    Args:
+        img (np.ndarray): cell values, any dimension.
+        voxel_size (float or array-like): one voxel size, or one per axis.
+
+    Returns:
+        np.ndarray: shape ``(*img.shape, img.ndim)``. Floating input keeps its dtype,
+            other input gives float64.
+
+    """
+    img = np.asarray(img)
+    if not np.issubdtype(img.dtype, np.floating):
+        img = img.astype(np.float64)
+    dim = img.ndim
+    field = np.zeros((*img.shape, dim), dtype=img.dtype)
+    for axis, h in enumerate(_voxel_sizes(voxel_size, dim)):
+        component = field[..., axis]
+        component[(slice(None),) * axis + (slice(None, -1),)] = np.diff(img, axis=axis)
+        component /= h
+    return field
+
+
+def divergence(
+    field: np.ndarray, voxel_size: float | list[float] | np.ndarray = 1.0
+) -> np.ndarray:
+    """Divergence of face values stored as a cell array, minus the adjoint of gradient.
+
+    Component ``d`` of ``field`` at a cell is the value on its face to the next cell
+    along axis ``d``, as :func:`gradient` returns it. Each such face adds ``q / h`` to
+    the cell before it and ``-q / h`` to the cell after it, so cell ``i`` gets
+    ``(q[i] - q[i - 1]) / h`` with ``q[-1] = 0``. The entries of the last cell along
+    ``d`` are border faces, where nothing flows: they are ignored. Hence
+    ``<gradient(u), q> = -<u, divergence(q)>`` for all ``u`` and ``q``.
+
+    Matrix-free counterpart of :class:`FVDivergence`: with the inner faces of
+    ``grid = Grid(field.shape[:-1], voxel_size)`` in Fortran order,
+    ``FVDivergence(grid).mat @ q`` is this divergence times the cell volume.
+
+    Args:
+        field (np.ndarray): face values as a cell array of shape ``(*shape, dim)``,
+            with ``dim = len(shape)``.
+        voxel_size (float or array-like): one voxel size, or one per axis.
+
+    Returns:
+        np.ndarray: shape ``field.shape[:-1]``. Floating input keeps its dtype, other
+            input gives float64.
+
+    Raises:
+        ValueError: if the last axis of ``field`` does not hold one value per axis.
+
+    """
+    field = np.asarray(field)
+    dim = field.ndim - 1
+    if field.shape[-1] != dim:
+        raise ValueError(
+            f"field needs the shape (*shape, {dim}) for {dim} axes, got {field.shape}."
+        )
+    if not np.issubdtype(field.dtype, np.floating):
+        field = field.astype(np.float64)
+    result = np.zeros(field.shape[:-1], dtype=field.dtype)
+    for axis, h in enumerate(_voxel_sizes(voxel_size, dim)):
+        before = (slice(None),) * axis + (slice(None, -1),)
+        after = (slice(None),) * axis + (slice(1, None),)
+        inner = field[before + (Ellipsis, axis)] / h
+        result[before] += inner
+        result[after] -= inner
+    return result
+
+
 # NOTE: Currently not in use. TODO rm?
 #    def face_restriction(self, cell_flux: np.ndarray) -> np.ndarray:
 #        """Restrict vector-valued fluxes on cells to normal components on faces.
