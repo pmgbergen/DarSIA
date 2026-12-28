@@ -12,26 +12,26 @@ import darsia
 
 
 @njit(cache=True, fastmath=True)
-def _isotropic_shrinkage(input_dub, output_d, output_b, quot):  # pragma: no cover
-    """Isotropic shrinkage of ``input_dub`` = Du + b by ``quot`` = mu / ell, into ``d``
-    and ``b``; compiled for the float dtypes it meets (2D images, a scalar threshold):
+def _isotropic_shrinkage(dub, d, b, threshold):  # pragma: no cover
+    """Isotropic shrinkage of ``dub`` = Du + b by the scalar ``threshold`` = mu / ell,
+    into ``d`` and ``b``: all three of the shape ``(pixels, dim)``, one row per pixel,
+    for any dim; compiled for the float dtypes it meets:
 
     s = np.linalg.norm(dub, 2, axis=-1)
-    shrinkage_factor = np.maximum(s - mu / ell, 0) / (s + 1e-18)
+    shrinkage_factor = np.maximum(s - threshold, 0) / (s + 1e-18)
     d = dub * shrinkage_factor[..., None]
     b = dub - d
 
     """
-    for i in range(input_dub.shape[0]):
-        for j in range(input_dub.shape[1]):
-            s = 0
-            for k in range(input_dub.shape[2]):
-                s += input_dub[i, j, k] ** 2
-            s = s**0.5
-            shrinkage = max(s - quot, 0) / (s + 1e-18)
-            for k in range(input_dub.shape[2]):
-                output_d[i, j, k] = input_dub[i, j, k] * shrinkage
-                output_b[i, j, k] = input_dub[i, j, k] * (1 - shrinkage)
+    for p in range(dub.shape[0]):
+        s = 0
+        for k in range(dub.shape[1]):
+            s += dub[p, k] ** 2
+        s = s**0.5
+        shrinkage = max(s - threshold, 0) / (s + 1e-18)
+        for k in range(dub.shape[1]):
+            d[p, k] = dub[p, k] * shrinkage
+            b[p, k] = dub[p, k] * (1 - shrinkage)
 
 
 def split_bregman_tvd(
@@ -60,11 +60,13 @@ def split_bregman_tvd(
     img : array
         Image array: a single-channel field with ``dim`` axes.
     mu : float or array
-        TV penalization parameter.
+        TV penalization parameter. An array is for the anisotropic method only: it
+        weights the face to the next pixel along each axis by the value of the pixel
+        itself (one-sided).
     omega : float or array
         Mass penalization parameter.
     ell : float or array
-        Regularization parameter.
+        Regularization parameter; an array as for ``mu``.
     dim : int
         Spatial dimension of the image.
     max_num_iter : int
@@ -92,12 +94,18 @@ def split_bregman_tvd(
     Raises
     ------
     ValueError
-        If ``img`` does not have ``dim`` axes (e.g. a field with channels).
+        If ``img`` does not have ``dim`` axes (e.g. a field with channels), or if the
+        isotropic method gets an array ``mu`` or ``ell``, or ``adaptive``.
     """
     if img.ndim != dim:
         raise ValueError(
             f"split_bregman_tvd takes a single-channel field with {dim} axes, "
             f"got the shape {img.shape}."
+        )
+    if isotropic and (np.ndim(mu) > 0 or np.ndim(ell) > 0 or adaptive is not None):
+        raise ValueError(
+            "isotropic split Bregman takes a scalar mu and ell (no adaptive ell); "
+            "weights per pixel need a projection to the faces, not supported yet."
         )
 
     # Keep track of input type and convert input image to float for further calculations
@@ -141,8 +149,9 @@ def split_bregman_tvd(
     if x0 is not None:
         img0, d0, b0 = x0
         img_iter = skimage.img_as_float(img0)
-        d = d0
-        b = b0
+        # Contiguous, so that the (pixels, dim) views of the shrinkage write into them.
+        d = np.ascontiguousarray(d0)
+        b = np.ascontiguousarray(b0)
     else:
         img_iter = skimage.img_as_float(img.copy())
         d = np.zeros((*img.shape, dim), dtype=img.dtype)
@@ -162,7 +171,12 @@ def split_bregman_tvd(
         # right hand side.
         grad = darsia.gradient(img_new)
         if isotropic:
-            _isotropic_shrinkage(grad + b, d, b, mu / ell)
+            _isotropic_shrinkage(
+                (grad + b).reshape(-1, dim),
+                d.reshape(-1, dim),
+                b.reshape(-1, dim),
+                mu / ell,
+            )
 
         else:
             for j in range(dim):
