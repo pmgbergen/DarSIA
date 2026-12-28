@@ -11,6 +11,29 @@ from numba import njit
 import darsia
 
 
+@njit(cache=True, fastmath=True)
+def _isotropic_shrinkage(input_dub, output_d, output_b, quot):  # pragma: no cover
+    """Isotropic shrinkage of ``input_dub`` = Du + b by ``quot`` = mu / ell, into ``d``
+    and ``b``; compiled for the float dtypes it meets (2D images, a scalar threshold):
+
+    s = np.linalg.norm(dub, 2, axis=-1)
+    shrinkage_factor = np.maximum(s - mu / ell, 0) / (s + 1e-18)
+    d = dub * shrinkage_factor[..., None]
+    b = dub - d
+
+    """
+    for i in range(input_dub.shape[0]):
+        for j in range(input_dub.shape[1]):
+            s = 0
+            for k in range(input_dub.shape[2]):
+                s += input_dub[i, j, k] ** 2
+            s = s**0.5
+            shrinkage = max(s - quot, 0) / (s + 1e-18)
+            for k in range(input_dub.shape[2]):
+                output_d[i, j, k] = input_dub[i, j, k] * shrinkage
+                output_b[i, j, k] = input_dub[i, j, k] * (1 - shrinkage)
+
+
 def split_bregman_tvd(
     img: np.ndarray,
     mu: Union[float, np.ndarray] = 1.0,
@@ -128,28 +151,6 @@ def split_bregman_tvd(
     if verbose if isinstance(verbose, bool) else verbose > 0:
         print(f"The energy functional starts at {_functional(img)}")
 
-    # Numba version of performing shrinkage
-    @njit("void(f8[:,:,:],f8[:,:,:], f8[:,:,:], f8)", fastmath=True)
-    def numba_shrinkage(input_dub, output_d, output_b, quot):
-        """Numba implementation (6 x faster) for:
-
-        s = np.linalg.norm(dub, 2, axis=-1)
-        shrinkage_factor = np.maximum(s - mu / ell, 0) / (s + 1e-18)
-        d = dub * shrinkage_factor[..., None]
-        b = dub - d
-
-        """
-        for i in range(input_dub.shape[0]):
-            for j in range(input_dub.shape[1]):
-                s = 0
-                for k in range(input_dub.shape[2]):
-                    s += input_dub[i, j, k] ** 2
-                s = s**0.5
-                shrinkage = max(s - quot, 0) / (s + 1e-18)
-                for k in range(input_dub.shape[2]):
-                    output_d[i, j, k] = input_dub[i, j, k] * shrinkage
-                    output_b[i, j, k] = input_dub[i, j, k] * (1 - shrinkage)
-
     # Bregman iterations
     for iter in range(max_num_iter):
 
@@ -161,7 +162,7 @@ def split_bregman_tvd(
         # right hand side.
         grad = darsia.gradient(img_new)
         if isotropic:
-            numba_shrinkage(grad + b, d, b, mu / ell)
+            _isotropic_shrinkage(grad + b, d, b, mu / ell)
 
         else:
             for j in range(dim):
