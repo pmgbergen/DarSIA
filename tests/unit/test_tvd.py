@@ -31,10 +31,6 @@ LENGTH = 1.5
 """The length mu / omega [px]."""
 EXPECTED = 1 - 2 * LENGTH / RADIUS
 """The value inside the disk after isotropic TV: 0.8."""
-ADJOINT = (
-    "the divergence of split_bregman_tvd is not the adjoint of its gradient in the first "
-    "row and column (backward_diff / forward_diff)"
-)
 CHECKERBOARD = (
     "one Jacobi sweep per Bregman iteration (the default solver) leaves a checkerboard "
     "where omega = 0"
@@ -86,20 +82,11 @@ def test_chambolle_weight_is_the_length():
     assert restored[inside].mean() == pytest.approx(EXPECTED, abs=0.01)
 
 
-@pytest.mark.parametrize(
-    "position",
-    [
-        "center",
-        pytest.param(
-            "border",
-            marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason=ADJOINT),
-        ),
-    ],
-)
+@pytest.mark.parametrize("position", ["center", "border"])
 @pytest.mark.parametrize("omega", [1.0, 2.0])
 def test_split_bregman_length_is_mu_over_omega(position, omega):
     """Only the ratio mu / omega counts, and it is the length of the theory, also at
-    the border (theory 0.8; today 0.898 there)."""
+    the border."""
     disk, inside = _disk(position)
     restored = darsia.split_bregman_tvd(
         disk,
@@ -113,12 +100,10 @@ def test_split_bregman_length_is_mu_over_omega(position, omega):
     assert restored[inside].mean() == pytest.approx(EXPECTED, abs=0.01)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=ADJOINT)
 @pytest.mark.parametrize("omega, isotropic", [("uniform", True), ("pores", False)])
 def test_split_bregman_keeps_the_weighted_mean(omega, isotropic):
     """At the minimum, sum omega (u - f) = 0: a constant shift of u changes only the
-    data term. With the pores as omega, the mean over the pores is kept. Off by 1.6e-2
-    (uniform) and 2.6e-2 (pores) today; below 1e-9 with the divergence fixed."""
+    data term. With the pores as omega, the mean over the pores is kept."""
     f = _field()
     weight = np.ones(f.shape) if omega == "uniform" else _pores(f.shape) * 1.0
     restored = darsia.split_bregman_tvd(
@@ -135,11 +120,9 @@ def test_split_bregman_keeps_the_weighted_mean(omega, isotropic):
     assert shift == pytest.approx(0, abs=1e-6)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=ADJOINT)
 def test_split_bregman_reaches_the_minimum():
     """Isotropic split Bregman reaches the energy of Chambolle (scikit-image), an
-    independent solver of the same discrete problem. 3.1e-2 above it today; 7e-5 with
-    the divergence fixed (1000 iterations)."""
+    independent solver of the same discrete problem."""
     f = _field()
     mu = 0.5
     restored = darsia.split_bregman_tvd(
@@ -164,8 +147,8 @@ def test_split_bregman_reaches_the_minimum():
 def test_tv_inpainting_of_constant_data_gives_the_constant():
     """With omega = 0 in the holes and the data 1 elsewhere, the minimizer is 1
     everywhere (no total variation, no data error), with the default solver and number
-    of iterations. Off by 1.1 today; 2e-3 with one red-black Gauss-Seidel sweep, 6e-4
-    with the divergence fixed too."""
+    of iterations. Off by 1.1 today (one Jacobi sweep); 6e-4 with one red-black
+    Gauss-Seidel sweep."""
     pores = _pores((48, 48))
     data = np.where(pores, 1.0, 0.0)
     restored = darsia.split_bregman_tvd(data, mu=0.5, omega=pores * 1.0, ell=1.0)
