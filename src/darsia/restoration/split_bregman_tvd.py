@@ -159,24 +159,20 @@ def split_bregman_tvd(
         # TODO: Moderate bottleneck - takes ca. 75% CPU time per iteration
         img_new = solver(x0=img_iter, rhs=_rhs_function(d, b, ell))
 
-        # Second step - shrinkage.
+        # Second step - shrinkage of Du + b, with D the gradient whose adjoint enters the
+        # right hand side.
+        grad = darsia.gradient(img_new)
         if isotropic:
-            dub = b.copy()
-            for j in range(dim):
-                dub[..., j] += darsia.backward_diff(img=img_new, axis=j, dim=dim)
-            numba_shrinkage(dub, d, b, mu / ell)
+            numba_shrinkage(grad + b, d, b, mu / ell)
 
         else:
             for j in range(dim):
-                dub = darsia.backward_diff(img=img_new, axis=j, dim=dim) + b[..., j]
+                dub = grad[..., j] + b[..., j]
                 d[..., j] = _shrink(dub, mu / ell)
                 b[..., j] = dub - d[..., j]
 
         # Update ell
         if adaptive is not None and adaptive(iter):
-            grad = np.zeros((*img.shape, dim), dtype=img.dtype)
-            for j in range(dim):
-                grad[..., j] = darsia.backward_diff(img=img_new, axis=j, dim=dim)
             ell = 1.0 / np.maximum(np.linalg.norm(grad, ord=1, axis=-1), 1e-12)
             solver.update_params(
                 mass_coeff=omega,
