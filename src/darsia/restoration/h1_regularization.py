@@ -9,7 +9,7 @@ from typing import Union
 import numpy as np
 import skimage
 
-import darsia as da
+import darsia
 
 
 def _H1_regularization_array(
@@ -17,7 +17,7 @@ def _H1_regularization_array(
     mu: float,
     omega: float = 1.0,
     dim: int = 2,
-    solver: da.Solver = da.Jacobi(),
+    solver: darsia.Solver = darsia.Jacobi(),
 ) -> np.ndarray:
     """
     H1 regularization of numpy arrays.
@@ -37,8 +37,8 @@ def _H1_regularization_array(
         effects).
     dim : int
         Dimension of the image. Default is 2.
-    solver : da.Solver
-        Solver to use. Default is da.Jacobi().
+    solver : darsia.Solver
+        Solver to use. Default is darsia.Jacobi().
 
     Returns
     -------
@@ -77,16 +77,16 @@ def _H1_regularization_array(
         out_img = solver(x0=img, rhs=omega * img)
 
     # Convert output image to the same type as the input image
-    return da.convert_dtype(out_img, img_dtype)
+    return darsia.convert_dtype(out_img, img_dtype)
 
 
 def _H1_regularization_image(
-    img: da.Image,
+    img: darsia.Image,
     mu: float,
     omega: float = 1.0,
     dim: int = 2,
-    solver: da.Solver = da.Jacobi(),
-) -> da.Image:
+    solver: darsia.Solver = darsia.Jacobi(),
+) -> darsia.Image:
     """H1 regularization of darsia.Image.
 
     Parameters
@@ -100,8 +100,8 @@ def _H1_regularization_image(
         effects).
     dim : int
         Dimension of the image. Default is 2.
-    solver : da.Solver
-        Solver to use. Default is da.Jacobi().
+    solver : darsia.Solver
+        Solver to use. Default is darsia.Jacobi().
 
     Returns
     -------
@@ -120,12 +120,12 @@ def _H1_regularization_image(
 
 
 def H1_regularization(
-    img: Union[np.ndarray, da.Image],
+    img: Union[np.ndarray, darsia.Image],
     mu: float,
     omega: float = 1.0,
     dim: int = 2,
-    solver: da.Solver = da.Jacobi(),
-) -> Union[np.ndarray, da.Image]:
+    solver: darsia.Solver = darsia.Jacobi(),
+) -> Union[np.ndarray, darsia.Image]:
     """Inline application of H1 regularization.
 
     Parameters
@@ -139,8 +139,8 @@ def H1_regularization(
         effects).
     dim : int
         Dimension of the image. Default is 2.
-    solver : da.Solver
-        Solver to use. Default is da.Jacobi().
+    solver : darsia.Solver
+        Solver to use. Default is darsia.Jacobi().
 
     Returns
     -------
@@ -155,7 +155,7 @@ def H1_regularization(
             dim=dim,
             solver=solver,
         )
-    elif isinstance(img, da.Image):
+    elif isinstance(img, darsia.Image):
         return _H1_regularization_image(
             img=img,
             mu=mu,

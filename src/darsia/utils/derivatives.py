@@ -10,7 +10,7 @@ from typing import Optional, Union
 
 import numpy as np
 
-import darsia as da
+import darsia
 
 
 def backward_diff(
@@ -36,10 +36,13 @@ def backward_diff(
     """
     assert axis < dim, "axis must be smaller than dimension"
     if h is None:
-        return np.diff(img, axis=axis, append=da.array_slice(img, axis, -1, None, 1))
+        return np.diff(
+            img, axis=axis, append=darsia.array_slice(img, axis, -1, None, 1)
+        )
     else:
         return (
-            np.diff(img, axis=axis, append=da.array_slice(img, axis, -1, None, 1)) / h
+            np.diff(img, axis=axis, append=darsia.array_slice(img, axis, -1, None, 1))
+            / h
         )
 
 
@@ -66,9 +69,11 @@ def forward_diff(
     """
     assert axis < dim, "axis must be smaller than dimension"
     if h is None:
-        return np.diff(img, axis=axis, prepend=da.array_slice(img, axis, 0, 1, 1))
+        return np.diff(img, axis=axis, prepend=darsia.array_slice(img, axis, 0, 1, 1))
     else:
-        return np.diff(img, axis=axis, prepend=da.array_slice(img, axis, 0, 1, 1)) / h
+        return (
+            np.diff(img, axis=axis, prepend=darsia.array_slice(img, axis, 0, 1, 1)) / h
+        )
 
 
 def laplace(

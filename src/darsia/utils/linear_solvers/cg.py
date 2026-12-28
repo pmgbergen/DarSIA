@@ -4,10 +4,10 @@ import numpy as np
 import scipy.sparse as sps
 from scipy.sparse.linalg import LinearOperator
 
-import darsia as da
+import darsia
 
 
-class CG(da.Solver):
+class CG(darsia.Solver):
     """Conjugate gradient solver based on scipy's cg for the problem:
     mass_coeff * x - diffusion_coeff * laplace(x) = rhs
 
@@ -45,7 +45,9 @@ class CG(da.Solver):
             # Apply the operator and flatten the output
             return (
                 self.mass_coeff * x
-                - da.laplace(x, dim=self.dim, h=h, diffusion_coeff=self.diffusion_coeff)
+                - darsia.laplace(
+                    x, dim=self.dim, h=h, diffusion_coeff=self.diffusion_coeff
+                )
             ).flatten()
 
         # Define the linear operator

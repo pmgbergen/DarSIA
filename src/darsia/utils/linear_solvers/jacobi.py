@@ -8,10 +8,10 @@ from typing import Union
 
 import numpy as np
 
-import darsia as da
+import darsia
 
 
-class Jacobi(da.Solver):
+class Jacobi(darsia.Solver):
     """Jacobi solver for the problem:
     mass_coeff * x - diffusion_coeff * laplace(x) = rhs
 
@@ -43,16 +43,18 @@ class Jacobi(da.Solver):
         im_av: np.ndarray = np.zeros_like(im)
         for ax in range(im.ndim):
             # Use ghost copy from outside
-            im_av[da.array_slice_argument(im, ax, 0, 1)] += da.array_slice(im, ax, 0, 1)
+            im_av[darsia.array_slice_argument(im, ax, 0, 1)] += darsia.array_slice(
+                im, ax, 0, 1
+            )
             # 'Left' and 'right' copies in the interior
-            im_av[da.array_slice_argument(im, ax, 1, None)] += da.array_slice(
+            im_av[darsia.array_slice_argument(im, ax, 1, None)] += darsia.array_slice(
                 im, ax, 0, -1
             )
-            im_av[da.array_slice_argument(im, ax, 0, -1)] += da.array_slice(
+            im_av[darsia.array_slice_argument(im, ax, 0, -1)] += darsia.array_slice(
                 im, ax, 1, None
             )
             # Use ghost copy from outside
-            im_av[da.array_slice_argument(im, ax, -1, None)] += da.array_slice(
+            im_av[darsia.array_slice_argument(im, ax, -1, None)] += darsia.array_slice(
                 im, ax, -1, None
             )
         return im_av
