@@ -95,14 +95,12 @@ def split_bregman_tvd(
         dim=dim,
     )
 
-    # Define energy functional for verbose
+    # Define energy functional for verbose: the energy minimized,
+    # 1/2 sum omega (x - f)^2 + sum mu |grad x|, with the 2-norm if isotropic.
     def _functional(x: np.ndarray) -> float:
-        return 0.5 * np.linalg.norm(omega * (x - img)) ** 2 + sum(
-            [
-                np.sum(np.abs(mu * darsia.backward_diff(img=x, axis=j, dim=dim)))
-                for j in range(dim)
-            ]
-        )
+        grad = darsia.gradient(x)
+        tv = np.linalg.norm(grad, axis=-1) if isotropic else np.abs(grad).sum(axis=-1)
+        return float(0.5 * np.sum(omega * (x - img) ** 2) + np.sum(mu * tv))
 
     # Define shrinkage operator (shrinks element-wise by k)
     def _shrink(x: np.ndarray, k: Union[float, np.ndarray]) -> np.ndarray:
@@ -186,7 +184,7 @@ def split_bregman_tvd(
             print(
                 f"""Split Bregman iteration {iter} - """
                 f"""relative increment: {relative_increment}, """
-                f"""energy functional: {_functional(img_iter)}"""
+                f"""energy functional: {_functional(img_new)}"""
             )
 
         # Update of result
