@@ -8,7 +8,7 @@ import numpy as np
 import skimage
 from numba import njit
 
-import darsia as da
+import darsia
 
 
 def split_bregman_tvd(
@@ -22,7 +22,7 @@ def split_bregman_tvd(
     x0: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
     isotropic: bool = False,
     verbose: Union[bool, int] = False,
-    solver: da.Solver = da.Jacobi(),
+    solver: darsia.Solver = darsia.Jacobi(),
     adaptive=None,
 ) -> np.ndarray:
     """Split Bregman algorithm for TV denoising.
@@ -55,7 +55,7 @@ def split_bregman_tvd(
         Whether to use isotropic TV denoising.
     verbose : bool, int
         Verbosity (frequency if int).
-    solver : da.Solver
+    solver : darsia.Solver
         Solver to use for the inner linear system.
     adaptive : lambda, Optional
         Adaptivity schedule.
@@ -85,7 +85,7 @@ def split_bregman_tvd(
     def _functional(x: np.ndarray) -> float:
         return 0.5 * np.linalg.norm(omega * (x - img)) ** 2 + sum(
             [
-                np.sum(np.abs(mu * da.backward_diff(img=x, axis=j, dim=dim)))
+                np.sum(np.abs(mu * darsia.backward_diff(img=x, axis=j, dim=dim)))
                 for j in range(dim)
             ]
         )
@@ -99,7 +99,7 @@ def split_bregman_tvd(
         result = np.multiply(omega, img)
         for i in range(dim):
             diff = ellt * (bt[..., i] - dt[..., i])
-            result += da.forward_diff(img=diff, axis=i, dim=dim)
+            result += darsia.forward_diff(img=diff, axis=i, dim=dim)
         return result
 
     # Define initial guess if provided, otherwise start with input image and allovate
@@ -150,12 +150,12 @@ def split_bregman_tvd(
         if isotropic:
             dub = b.copy()
             for j in range(dim):
-                dub[..., j] += da.backward_diff(img=img_new, axis=j, dim=dim)
+                dub[..., j] += darsia.backward_diff(img=img_new, axis=j, dim=dim)
             numba_shrinkage(dub, d, b, mu / ell)
 
         else:
             for j in range(dim):
-                dub = da.backward_diff(img=img_new, axis=j, dim=dim) + b[..., j]
+                dub = darsia.backward_diff(img=img_new, axis=j, dim=dim) + b[..., j]
                 d[..., j] = _shrink(dub, mu / ell)
                 b[..., j] = dub - d[..., j]
 
@@ -163,7 +163,7 @@ def split_bregman_tvd(
         if adaptive is not None and adaptive(iter):
             grad = np.zeros((*img.shape, dim), dtype=img.dtype)
             for j in range(dim):
-                grad[..., j] = da.backward_diff(img=img_new, axis=j, dim=dim)
+                grad[..., j] = darsia.backward_diff(img=img_new, axis=j, dim=dim)
             ell = 1.0 / np.maximum(np.linalg.norm(grad, ord=1, axis=-1), 1e-12)
             solver.update_params(
                 mass_coeff=omega,
@@ -188,4 +188,4 @@ def split_bregman_tvd(
             if relative_increment < eps:
                 break
 
-    return da.convert_dtype(img_iter, img_dtype)
+    return darsia.convert_dtype(img_iter, img_dtype)

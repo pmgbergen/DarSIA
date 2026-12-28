@@ -7,10 +7,10 @@ from typing import Optional, Union
 
 import numpy as np
 
-import darsia as da
+import darsia
 
 
-class MG(da.Solver):
+class MG(darsia.Solver):
     """
     Muiltilvel solver for the problem: mass_coeff * x - diffusion_coeff * laplace(x) = rhs.
     For arrays with odd number of elements the last element is dropped in the refinement
@@ -66,7 +66,7 @@ class MG(da.Solver):
         )
 
         # Smoother related properties
-        self.smoother = da.Jacobi(
+        self.smoother = darsia.Jacobi(
             maxiter=smoother_iterations,
             mass_coeff=mass_coeff,
             diffusion_coeff=diffusion_coeff,
@@ -117,7 +117,7 @@ class MG(da.Solver):
             Output (np.ndarray).
         """
 
-        return self.mass_coeff * x - self.diffusion_coeff * da.laplace(
+        return self.mass_coeff * x - self.diffusion_coeff * darsia.laplace(
             x, dim=self.dim, h=h
         )
 
@@ -156,7 +156,7 @@ class MG(da.Solver):
             self.mass_coeff = self.restriction(self.mass_coeff)
         if isinstance(self.diffusion_coeff, np.ndarray):
             self.diffusion_coeff = self.restriction(self.diffusion_coeff)
-        self.smoother = da.Jacobi(
+        self.smoother = darsia.Jacobi(
             mass_coeff=self.mass_coeff,
             diffusion_coeff=self.diffusion_coeff,
             dim=self.dim,
@@ -200,7 +200,7 @@ class MG(da.Solver):
         if isinstance(self.diffusion_coeff, np.ndarray):
             self.diffusion_coeff = self.prolongation(self.diffusion_coeff)
             self.diffusion_coeff = np.pad(self.diffusion_coeff, pad_tuple, "edge")
-        self.smoother = da.Jacobi(
+        self.smoother = darsia.Jacobi(
             mass_coeff=self.mass_coeff,
             diffusion_coeff=self.diffusion_coeff,
             dim=self.dim,
