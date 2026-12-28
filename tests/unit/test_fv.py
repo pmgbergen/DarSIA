@@ -1,6 +1,7 @@
 """Unit tests for finite volume utilities."""
 
 import numpy as np
+import pytest
 
 import darsia
 
@@ -276,3 +277,53 @@ def test_face_to_cell_3d():
     assert np.allclose(cell_flux[0, 0, 0], [0, 20, 42.5])
     assert np.allclose(cell_flux[2, 3, 4], [19.5, 42, 66])
     assert np.allclose(cell_flux[1, 1, 1], [10.5, 51.5, 95])
+
+
+@pytest.mark.parametrize(
+    "shape, voxel_size", [((5, 7), [0.5, 2.0]), ((3, 4, 5), [0.5, 0.25, 2.0])]
+)
+def test_gradient_and_divergence_are_adjoint(shape, voxel_size):
+    """<gradient(u), q> = -<u, divergence(q)>, also with nonzero border entries in q."""
+    rng = np.random.default_rng(0)
+    u = rng.random(shape)
+    q = rng.random((*shape, len(shape)))
+    assert np.all(q[-1, ..., 0] != 0)
+    np.testing.assert_allclose(
+        np.sum(darsia.gradient(u, voxel_size) * q),
+        -np.sum(u * darsia.divergence(q, voxel_size)),
+    )
+
+
+def test_gradient_and_divergence_match_fv_divergence():
+    """On the inner faces: -div.T @ u = gradient(u) and div @ q = divergence(q), each
+    times the cell volume, the faces of each axis in Fortran order."""
+    grid = darsia.Grid(shape=(5, 7), voxel_size=[0.5, 2.0])
+    div = darsia.FVDivergence(grid).mat
+    cell_volume = np.prod(grid.voxel_size)
+    rng = np.random.default_rng(0)
+    u = rng.random(grid.shape)
+    q = rng.random((*grid.shape, grid.dim))
+
+    def inner_faces(field):
+        """The inner faces of a cell array of face values, as Grid orders them."""
+        return np.concatenate(
+            [
+                field[(slice(None),) * d + (slice(None, -1), Ellipsis, d)].ravel("F")
+                for d in range(grid.dim)
+            ]
+        )
+
+    np.testing.assert_allclose(
+        -div.T @ u.ravel("F"),
+        cell_volume * inner_faces(darsia.gradient(u, grid.voxel_size)),
+    )
+    np.testing.assert_allclose(
+        div @ inner_faces(q),
+        cell_volume * darsia.divergence(q, grid.voxel_size).ravel("F"),
+    )
+
+
+def test_gradient_and_divergence_keep_float32():
+    u = np.random.default_rng(0).random((4, 5)).astype(np.float32)
+    assert darsia.gradient(u, [0.5, 2.0]).dtype == np.float32
+    assert darsia.divergence(darsia.gradient(u), [0.5, 2.0]).dtype == np.float32

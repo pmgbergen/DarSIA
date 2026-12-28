@@ -21,6 +21,8 @@ Grids and finite volumes
    FVTangentialFaceReconstruction
    cell_to_face_average
    face_to_cell
+   gradient
+   divergence
 
 Points, voxels and coordinates
 ==============================

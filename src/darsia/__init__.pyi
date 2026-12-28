@@ -514,7 +514,9 @@ from .utils.fv import FVFullFaceReconstruction as FVFullFaceReconstruction
 from .utils.fv import FVMass as FVMass
 from .utils.fv import FVTangentialFaceReconstruction as FVTangentialFaceReconstruction
 from .utils.fv import cell_to_face_average as cell_to_face_average
+from .utils.fv import divergence as divergence
 from .utils.fv import face_to_cell as face_to_cell
+from .utils.fv import gradient as gradient
 from .utils.grid import Grid as Grid
 from .utils.grid import generate_grid as generate_grid
 from .utils.interpolation import (
