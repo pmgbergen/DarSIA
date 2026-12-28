@@ -227,6 +227,7 @@ def helper_result_reader(
     frames: list[ResultFrame] = []
     for source_path, result_path in zip(image_paths, result_paths):
         date = experiment.get_datetime(source_path)
+        time = experiment.get_time(source_path)
         if format_spec.type == "npz":
             image = darsia.imread(result_path)
         else:
@@ -235,6 +236,7 @@ def helper_result_reader(
                 delimiter=format_spec.delimiter,
                 date=date,
                 reference_date=experiment.experiment_start,
+                time=time,
                 name=source_path.name,
                 extensive="extensive" in str(result_path).lower(),
             )

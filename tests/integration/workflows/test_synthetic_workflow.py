@@ -4,7 +4,8 @@ Setup (depth, labels, facies, rig, image porosity) -> colour calibration (automa
 paths, default mass calibration) -> analysis (mass, thresholding), through the same entry
 points as the CLI and the GUI, on 64 x 128 pixel images (`synthetic.py`), for CO2
 (with a constant and with a changing pressure/temperature, dated and in time since the
-start; with the injection dated, in time since the start, and without), for a tracer,
+start; with the injection dated, in time since the start, and without; with the imaging
+protocol in time since the start), for a tracer,
 and for CO2 under uneven light. The results are compared with the painted ground truth, and the
 integrated masses with reference values.
 
@@ -15,6 +16,7 @@ kept) instead of a temporary folder, e.g. to open `<folder>/config.toml` in the 
 
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -71,6 +73,9 @@ SCENARIOS = {
     "co2_without_injection": dict(
         crop=True, fluid="co2", pressure_temperature="constant", injection="none"
     ),
+    "co2_relative_imaging": dict(
+        crop=True, fluid="co2", pressure_temperature="constant", imaging="relative"
+    ),
     "co2_changing": dict(crop=False, fluid="co2", pressure_temperature="changing"),
     "co2_changing_relative": dict(
         crop=False, fluid="co2", pressure_temperature="changing relative"
@@ -83,7 +88,8 @@ SCENARIOS = {
 }
 """Synthetic experiments: CO2 with a curvature crop of the full image, also with the
 injection protocol in time since the start or without an injection protocol (time zero
-is then the baseline); CO2 without a
+is then the baseline), or with the imaging protocol in time since the start;
+CO2 without a
 crop (the physical size then comes from `[rig]` alone) and with a pressure/temperature
 protocol that changes over time; a tracer without a crop; CO2 (with crop) under uneven
 light and the illumination correction from colour statistics, also with a red block in
@@ -430,6 +436,8 @@ REFERENCE["co2_without_injection"] = {
 }
 # The same injections in time since the start give the same masses
 REFERENCE["co2_relative_injection"] = REFERENCE["co2"]
+# The same images in time since the start give the same masses
+REFERENCE["co2_relative_imaging"] = REFERENCE["co2"]
 # The same protocol in time since the start gives the same masses
 REFERENCE["co2_changing_relative"] = REFERENCE["co2_changing"]
 
@@ -444,6 +452,18 @@ def test_detected_amounts_only_without_injection(scenario, analysed):
     assert found == []
 
 
+def test_times_and_dates_of_the_results(experiment, analysed):
+    """Each image has its time since the start (seconds) and its date in the results:
+    the date of a dated imaging protocol, or the start plus the time of one in time
+    since the start ("co2_relative_imaging"); both agree here."""
+    mass = pd.read_csv(analysed / "sparse_data" / "integrated_mass.csv")
+    seconds = [3600 * t for t in experiment.times]
+    assert mass["time"].tolist() == pytest.approx(seconds)
+    assert pd.to_datetime(mass["datetime"]).tolist() == [
+        START + timedelta(seconds=s) for s in seconds
+    ]
+
+
 def test_masses_match_the_reference(scenario, analysed):
     """The integrated masses per image match the reference values.
 
@@ -452,7 +472,8 @@ def test_masses_match_the_reference(scenario, analysed):
     and a pressure/temperature protocol that changes over time ("co2_changing"; same
     colour paths as "co2"; dated, and in time since the start in
     "co2_changing_relative"); "co2_relative_injection" has the injections of "co2"
-    in time since the start. Change it only for a deliberate change of the numbers,
+    in time since the start, "co2_relative_imaging" its imaging protocol. Change it
+    only for a deliberate change of the numbers,
     named in the commit: run with
     `DARSIA_SYNTHETIC_KEEP=<folder>` and copy the columns from
     `<folder>/<scenario>/results/sparse_data/integrated_mass.csv`.

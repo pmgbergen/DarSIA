@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -55,32 +54,38 @@ def _protocol_sort_frames(
     experiment: darsia.ProtocolledExperiment,
     image_paths: list[Path],
     sorting_method: Literal["protocols", "name"],
-) -> list[tuple[Path, datetime, float]]:
+) -> list[tuple[Path, float | None, float]]:
+    """Frames with their time in seconds since the start (None when sorted by name)
+    and their elapsed time in hours, for the overlay.
+
+    TODO (time units): the overlay takes hours, as the configurable
+    `elapsed_time_format` (default "Elapsed: {:.2f} h") expects; move to seconds,
+    or a time with its unit, together with the format once darsia settles the
+    units of time.
+    """
     if sorting_method == "name":
-        # Sort by filename only, ignoring protocol datetimes and blacklisting.
+        # Sort by filename only, ignoring protocol times and blacklisting.
         # Elapsed time is set to 0.
         rows = [(path, None, 0) for path in natsorted(image_paths, alg=ns.IGNORECASE)]
     elif sorting_method == "protocols":
-        rows: list[tuple[Path, datetime, float]] = []
+        rows: list[tuple[Path, float | None, float]] = []
         if (
             hasattr(experiment, "iter_available")
             and len(experiment.iter_available(image_paths)) > 0
         ):
-            for _, path, dt in experiment.iter_available(image_paths):
-                print(path, dt)
-                elapsed_time_h = experiment.time_since_start(dt)
-                rows.append((path, dt, elapsed_time_h))
+            for _, path, time in experiment.iter_available(image_paths):
+                print(path, time)
+                rows.append((path, time, time / 3600))
         else:
             for path in image_paths:
                 print(path)
                 try:
                     if experiment.is_blacklisted(path):
                         continue
-                    dt = experiment.get_datetime(path)
+                    time = experiment.get_time(path)
                 except ValueError:
                     continue
-                elapsed_time_h = experiment.time_since_start(dt)
-                rows.append((path, dt, elapsed_time_h))
+                rows.append((path, time, time / 3600))
             rows.sort(key=lambda item: item[1])
     else:
         raise ValueError(
@@ -160,7 +165,7 @@ def _rgb_to_bgr(color: tuple[int, int, int]) -> tuple[int, int, int]:
 
 
 def _read_and_process_frames(
-    ordered_frames: list[tuple[Path, datetime, float]],
+    ordered_frames: list[tuple[Path, float | None, float]],
     resolution: tuple[int, int] | None,
     overlay_config,
 ) -> list[np.ndarray]:
@@ -249,7 +254,7 @@ def build_media(path: Path | list[Path]) -> dict[str, Path]:
             "blacklisted)."
         )
     logger.info(
-        "Matched %d/%d source images to protocol and sorted by protocol datetime.",
+        "Matched %d/%d source images to protocol and sorted by protocol time.",
         len(ordered),
         len(source_paths),
     )

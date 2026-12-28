@@ -32,6 +32,7 @@ def experiment() -> SimpleNamespace:
     """An experiment whose imaging protocol knows every file."""
     return SimpleNamespace(
         get_datetime=lambda path: PROTOCOL_DATE,
+        get_time=lambda path: (PROTOCOL_DATE - START).total_seconds(),
         experiment_start=START,
         injection_protocol=None,
     )
@@ -93,11 +94,14 @@ TIME = 1800.0
 def experiment_without_protocol() -> SimpleNamespace:
     """An experiment whose imaging protocol must not be read."""
 
-    def get_datetime(path: Path) -> datetime:
+    def read_protocol(path: Path) -> datetime:
         raise AssertionError(f"The imaging protocol was read for {path}.")
 
     return SimpleNamespace(
-        get_datetime=get_datetime, experiment_start=START, injection_protocol=None
+        get_datetime=read_protocol,
+        get_time=read_protocol,
+        experiment_start=START,
+        injection_protocol=None,
     )
 
 

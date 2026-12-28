@@ -375,8 +375,11 @@ def _injection_start(config: FluidFlowerConfig) -> datetime:
     return start
 
 
-def _imaging_protocols(config: FluidFlowerConfig) -> list[darsia.ImagingProtocol]:
-    """The imaging protocols of all folders.
+def _imaging_protocols(
+    config: FluidFlowerConfig, start: datetime | None = None
+) -> list[darsia.ImagingProtocol]:
+    """The imaging protocols of all folders; a dated table has times since the start
+    only if `start` is given.
 
     Raises
     ------
@@ -392,7 +395,15 @@ def _imaging_protocols(config: FluidFlowerConfig) -> list[darsia.ImagingProtocol
             f"they do not exist yet ({', '.join(missing)}): run the protocol setup "
             "(user_interface_preprocessing --protocol)."
         )
-    return [darsia.ImagingProtocol(value) for value in values]
+    return [darsia.ImagingProtocol(value, start) for value in values]
+
+
+_RULES_WITHOUT_IMAGE_DATES = (
+    "choose a rule in [protocols].experiment_start that reads no dates of images: "
+    "'date', or 'injection start' with dates in the injection protocol"
+)
+"""The rules for the start of the experiment with imaging protocols in time since
+the start, for the messages."""
 
 
 def _date_in_imaging_protocols(
@@ -403,13 +414,22 @@ def _date_in_imaging_protocols(
     Raises
     ------
     ValueError
-        If no imaging protocol lists the image.
+        If no imaging protocol lists the image, or the one that lists it has times
+        since the start, which cannot define the start.
     """
     for protocol in protocols:
         try:
-            return pd.Timestamp(protocol.get_datetime(Path(image))).to_pydatetime()
+            date = protocol.get_datetime(Path(image))
         except ValueError:
             continue
+        if date is None:
+            raise ValueError(
+                f"The start of the experiment is the date of {key} {image}, but its "
+                "imaging protocol has times since the start of the experiment, which "
+                "cannot define the start: give dates (column 'datetime'), or "
+                f"{_RULES_WITHOUT_IMAGE_DATES}."
+            )
+        return pd.Timestamp(date).to_pydatetime()
     raise ValueError(
         f"The start of the experiment is the date of {key} {image}, but no imaging "
         "protocol lists it."
@@ -423,9 +443,11 @@ def experiment_start_by_rule(config: FluidFlowerConfig) -> tuple[datetime, str]:
     the earliest date in the imaging protocols ("first image"); the date of the
     baseline or of [protocols].experiment_start_image in the imaging protocols
     ("baseline", "image"); [protocols].experiment_start_date ("date"). Dates of
-    images come from the imaging protocols, which the protocol setup writes. The
-    setup of the start stores it (`setup_experiment_start`); the experiment checks
-    the stored start against it when it loads.
+    images come from the imaging protocols, which the protocol setup writes; the
+    rules that read them need dated imaging protocols, since times since the start
+    cannot define the start. The setup of the start stores it
+    (`setup_experiment_start`); the experiment checks the stored start against it
+    when it loads.
 
     Parameters
     ----------
@@ -440,7 +462,8 @@ def experiment_start_by_rule(config: FluidFlowerConfig) -> tuple[datetime, str]:
     Raises
     ------
     ValueError
-        If the rule finds no start.
+        If the rule finds no start, or reads the dates of images from an imaging
+        protocol in time since the start.
     FileNotFoundError
         If the rule reads imaging protocols that do not exist yet.
     """
@@ -452,7 +475,17 @@ def experiment_start_by_rule(config: FluidFlowerConfig) -> tuple[datetime, str]:
         return _parse_experiment_start_date(date), rule
     protocols = _imaging_protocols(config)
     if rule == "first image":
-        starts = [start for start in (p.start for p in protocols) if start is not None]
+        try:
+            starts = [
+                start
+                for start in (p.first_image for p in protocols)
+                if start is not None
+            ]
+        except ValueError as error:
+            raise ValueError(
+                f"The start of the experiment is the first image. {error} Or "
+                f"{_RULES_WITHOUT_IMAGE_DATES}."
+            ) from error
         if not starts:
             raise ValueError(
                 "The start of the experiment is the first image, but the imaging "
@@ -491,7 +524,8 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
     """Store the injection protocol the analyses use (`protocol_csv`).
 
     In mode 'constant' it is a single row of the values in [protocols], in time since
-    the start: from time zero to the last image in the imaging protocols; in mode
+    the start: from time zero to the time of the last image in the imaging protocols
+    (dated or in time since the start); in mode
     'Load from CSV' the user's table as given (`_store_user_table`), after it is
     checked; in mode 'none' no protocol, and a stored one is removed. Always
     rewritten: the stored protocol is a product of the setup, not input.
@@ -513,17 +547,18 @@ def _store_injection_protocol(config: FluidFlowerConfig, start: datetime) -> Non
         path.unlink(missing_ok=True)
         return
     if mode == "constant":
-        end = max(p.df["datetime"].max() for p in _imaging_protocols(config))
-        end = pd.Timestamp(end).to_pydatetime()
-        if end < start:
+        duration = float(
+            max(p.df["time_s"].max() for p in _imaging_protocols(config, start))
+        )
+        if duration < 0:
             raise ValueError(
                 f"A constant injection runs from the start of the experiment ({start}) "
-                f"to the last image ({end}), but the last image is before the start: "
-                "check [protocols].experiment_start."
+                f"to the last image ({duration:g} s since the start), but the last "
+                "image is before the start: check [protocols].experiment_start."
             )
         _write_constant_injection(
             path,
-            (end - start).total_seconds(),
+            duration,
             protocols.injection_rate,
             protocols.injection_coordinates,
             protocols.injection_rate_unit,

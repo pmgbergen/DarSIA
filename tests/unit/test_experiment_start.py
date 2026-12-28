@@ -193,6 +193,30 @@ def test_constant_injection_needs_a_start_before_the_last_image(
     assert not experiment_json(tmp_path / "results").exists()
 
 
+def _relative_imaging(tmp_path: Path) -> None:
+    """Imaging protocol of the user in time since the start: the images at 0 and 10
+    minutes."""
+    (tmp_path / "imaging_images.csv").write_text(
+        "path,time_min\nimg_0001.JPG,0\nimg_0002.JPG,10\n"
+    )
+
+
+def test_constant_injection_to_the_last_image_in_time_since_the_start(
+    tmp_path: Path,
+) -> None:
+    path = _config(
+        tmp_path,
+        'injection_mode = "constant"\nexperiment_start = "date"\n'
+        f'experiment_start_date = "{FIRST_IMAGE}"',
+        imaging_mode="Load from CSV",
+    )
+    _relative_imaging(tmp_path)
+    setup_imaging_protocol(path)
+    stored = _stored_injection(tmp_path)
+    assert stored["start_s"].tolist() == [0.0]
+    assert stored["end_s"].tolist() == [600.0]
+
+
 def test_injection_from_csv_is_stored(tmp_path: Path) -> None:
     """The analyses read the stored copy of the user's file, in its format."""
     path = _config(tmp_path, _injection(tmp_path, [INJECTION_START]))
@@ -476,6 +500,28 @@ def test_start_is_a_given_date(tmp_path: Path, value: str) -> None:
 def test_rule_without_a_start_is_refused(tmp_path: Path, keys: str, match: str) -> None:
     path = _config(tmp_path, keys)
     with pytest.raises(ValueError, match=match):
+        setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        'experiment_start = "baseline"',
+        'experiment_start = "first image"',
+        'experiment_start = "image"\nexperiment_start_image = "img_0002.JPG"',
+    ],
+)
+def test_rules_that_read_dates_of_images_need_dated_imaging_protocols(
+    tmp_path: Path, rule: str
+) -> None:
+    """Times since the start count from the start they would define: circular. The
+    message names the rules that work."""
+    path = _config(tmp_path, rule, imaging_mode="Load from CSV")
+    _relative_imaging(tmp_path)
+    with pytest.raises(
+        ValueError, match="cannot define the start.*'date', or 'injection start'"
+    ):
         setup_imaging_protocol(path)
     assert not experiment_json(tmp_path / "results").exists()
 
