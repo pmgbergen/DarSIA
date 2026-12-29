@@ -347,7 +347,8 @@ class BeckmannProblem(darsia.EMD):
             linear_solver_type == "dct"
             and self.options.get("formulation") == "flux_reduced"
         ):
-            # used only by bregman with fixed relaxation
+            # requires a scalar multiple of the face mass matrix as flux block, e.g.,
+            # bregman with fixed relaxation (checked in linear_solve)
             from darsia.utils.linear_solvers.dct import DCTSolver
 
             self.linear_solver = DCTSolver(self.grid)
@@ -920,8 +921,25 @@ class BeckmannProblem(darsia.EMD):
             # 3. Solve for the pressure and lagrange multiplier
             tic = time.time()
             if self.linear_solver_type == "dct":
+                # The DCT inverts the constant-coefficient Laplacian div M^{-1} div^T.
+                # It applies if the flux block is a scalar multiple alpha * M of the
+                # face mass matrix (alpha = 1/L for Bregman), after scaling the rhs
+                # by alpha.
+                ratio = (
+                    matrix.diagonal()[self.flux_slice]
+                    / self.mass_matrix_faces.diagonal()
+                )
+                if not np.allclose(ratio, ratio[0], rtol=1e-12, atol=0):
+                    raise NotImplementedError(
+                        "The DCT solver requires the flux block to be a scalar "
+                        "multiple of the face mass matrix (scalar L); heterogeneous "
+                        "weights and Bregman updates are not supported. Use another "
+                        "linear solver."
+                    )
                 # solve removing lagrange multiplier
-                solution_pressure = self.linear_solver.solve(self.reduced_rhs[:-1])
+                solution_pressure = self.linear_solver.solve(
+                    ratio[0] * self.reduced_rhs[:-1]
+                )
                 solution[self.pressure_slice] = solution_pressure
                 solution[self.lagrange_multiplier_slice] = 0.0
             else:

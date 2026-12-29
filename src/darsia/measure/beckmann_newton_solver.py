@@ -189,6 +189,8 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
             # the current solution.
             try:
                 increment, timings = self.linear_solve(jacobian, -residual, solution)
+            except NotImplementedError:
+                raise
             except Exception:
                 warnings.warn("Newton iteration abruptly stopped due to some error.")
                 break

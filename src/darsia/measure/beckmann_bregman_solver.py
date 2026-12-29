@@ -291,6 +291,8 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
                         rhs_copy,
                         reuse_solver=False,  # force to update solver
                     )
+                except NotImplementedError:
+                    raise
                 except Exception:
                     warnings.warn(
                         "Bregman iteration abruptly stopped due to some error."
@@ -324,6 +326,8 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
                         rhs_copy,
                         reuse_solver=iter > 0,  # force to reuse solver
                     )
+                except NotImplementedError:
+                    raise
                 except Exception:
                     warnings.warn(
                         "Bregman iteration abruptly stopped due to some error."

@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import scipy.sparse as sps
 
 import darsia
 
@@ -290,3 +291,67 @@ def test_gprox(dim, s_key):
     assert np.isclose(distance, true_distance[dim], rtol=5e-2)
     assert info["converged"]
     assert_normalized_potential(info)
+
+
+# ! ---- DCT solver (2d only) ----
+
+
+def dct_problem_and_rhs():
+    """Bregman problem with DCT solver, and a right hand side of the mixed system."""
+    grid = darsia.generate_grid(src_image[2])
+    problem = darsia.BeckmannBregmanSolver(
+        grid, options={"linear_solver": "dct", "formulation": "flux_reduced"}
+    )
+    mass_diff = np.ravel(dst_image[2].img - src_image[2].img, "F")
+    rhs = np.concatenate(
+        [
+            np.random.default_rng(0).standard_normal(grid.num_faces),
+            problem.mass_matrix_cells.dot(mass_diff),
+            np.zeros(1),
+        ]
+    )
+    return problem, rhs
+
+
+@pytest.mark.parametrize("factor", [0.5, 1.0, 2.0])
+def test_dct_scalar_flux_block(factor):
+    """DCT solves systems with a scalar multiple of the mass matrix as flux block."""
+    problem, rhs = dct_problem_and_rhs()
+    matrix = problem.broken_darcy_with_custom_flux_block(
+        factor * problem.mass_matrix_faces
+    )
+    solution, _ = problem.linear_solve(matrix, rhs)
+    # Skip the constraint row: the DCT fixes the mean, not the constrained cell.
+    residual = (matrix @ solution - rhs)[:-1]
+    assert np.linalg.norm(residual) < 1e-10 * np.linalg.norm(rhs[:-1])
+
+
+def test_dct_heterogeneous_flux_block_raises():
+    """DCT refuses systems with a heterogeneous flux block."""
+    problem, rhs = dct_problem_and_rhs()
+    face_factors = np.random.default_rng(1).uniform(0.5, 2.0, problem.grid.num_faces)
+    matrix = problem.broken_darcy_with_custom_flux_block(
+        sps.diags(face_factors) @ problem.mass_matrix_faces
+    )
+    with pytest.raises(NotImplementedError):
+        problem.linear_solve(matrix, rhs)
+
+
+@pytest.mark.parametrize(
+    "method, method_options",
+    [("newton", newton_options), ("bregman", bregman_adaptive_options)],
+)
+def test_dct_heterogeneous_iteration_raises(method, method_options):
+    """Newton and Bregman updates with DCT raise instead of stopping with a warning."""
+    dct_options = {
+        "l1_mode": darsia.L1Mode.CONSTANT_CELL_PROJECTION,
+        "mobility_mode": darsia.MobilityMode.FACE_BASED,
+        "num_iter": 10,
+        "linear_solver": "dct",
+        "formulation": "flux_reduced",
+        **method_options,
+    }
+    with pytest.raises(NotImplementedError):
+        darsia.wasserstein_distance(
+            src_image[2], dst_image[2], options=dct_options, method=method
+        )
