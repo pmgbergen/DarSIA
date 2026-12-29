@@ -22,3 +22,19 @@ def test_jacobi_solves_the_system_of_its_current_coefficients():
     np.testing.assert_allclose(
         solver(x0=rhs, rhs=rhs), _jacobi(2.0, 0.11)(x0=rhs, rhs=rhs)
     )
+
+
+def test_jacobi_keeps_float32():
+    """A float32 system stays float32: neither Python-float coefficients nor a float64
+    array coefficient promote it, and the result is the float64 one to float32
+    precision."""
+    rhs = np.random.default_rng(0).random((12, 12))
+    mass = np.random.default_rng(1).random((12, 12)) + 0.5
+    solver = darsia.Jacobi(maxiter=5)
+    solver.update_params(mass_coeff=mass, diffusion_coeff=0.73, dim=2)
+    single = rhs.astype(np.float32)
+    restored = solver(x0=single, rhs=single)
+    assert restored.dtype == np.float32
+    np.testing.assert_allclose(restored, solver(x0=rhs, rhs=rhs), rtol=1e-5)
+    solver.update_params(mass_coeff=1.0)
+    assert solver(x0=single, rhs=single).dtype == np.float32
