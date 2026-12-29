@@ -87,6 +87,9 @@ class Jacobi(darsia.Solver):
     ) -> np.ndarray:
         """One iteration of a Jacobi solver for linear systems.
 
+        Computes in the dtype of ``x0`` and ``rhs`` (``np.result_type``); the
+        coefficients do not promote it, so a float32 system stays float32.
+
         Parameters
         ----------
         x0 : np.ndarray
@@ -110,10 +113,13 @@ class Jacobi(darsia.Solver):
         #   )
         # To reduce computations, the expression is mildly optimized.
 
-        # The diagonal and its ratio to the coupling, from the current coefficients.
-        diag = self._diag(h)
-        diag_scaled = np.divide(diag, self.diffusion_coeff / h**2)
-        rhs_scaled = np.divide(rhs, diag)
+        # The diagonal and its ratio to the coupling, from the current coefficients, in
+        # the dtype of the system (np.divide of two Python floats would give an
+        # np.float64, which promotes float32 arrays).
+        dtype = np.result_type(x0, rhs)
+        diag = np.asarray(self._diag(h), dtype=dtype)
+        diag_scaled = np.asarray(diag / (self.diffusion_coeff / h**2), dtype=dtype)
+        rhs_scaled = np.asarray(rhs / diag, dtype=dtype)
 
         # Split the tolerance based part to avoid unnecessary boolean evaluation
         if self.tol is None:
