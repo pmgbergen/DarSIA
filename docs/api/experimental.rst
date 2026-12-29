@@ -16,7 +16,7 @@ Experiment and protocols
 Data models for an imaging experiment and its imaging / injection /
 pressure-temperature protocols. The pressure and temperature conditions are a
 thermodynamic state, constant or following a protocol, held by the fluid model
-(``FluidMassAnalysis``), which is updated with the date of each analyzed image.
+(``FluidMassAnalysis``), which is updated with the time of each analyzed image.
 For example, in a script:
 ``darsia.FluidMassAnalysis(baseline, darsia.ConstantThermodynamicState(pressure=1.013, temperature=20.0))``.
 
@@ -26,7 +26,6 @@ For example, in a script:
    Experiment
    ProtocolledExperiment
    ImagingProtocol
-   ImagingInterval
    InjectionProtocol
    PressureTemperatureProtocol
    ThermodynamicState
