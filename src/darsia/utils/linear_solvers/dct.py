@@ -20,10 +20,9 @@ class DCTSolver:
             grid (darsia.Grid): The grid on which to solve the Poisson equation.
         """
         if grid.dim == 2:
-            # note the permutation of x and y in the grid
+            # grid.shape and grid.voxel_size use matrix indexing: (rows, cols) = (y, x)
             ny, nx = grid.shape
-            # hy, hx = 1.0 / (nx-1) , 1.0/(ny-1) #grid.voxel_size
-            hy, hx = 1.0 / nx, 1.0 / ny  # grid.voxel_size
+            hy, hx = grid.voxel_size
 
             lambda_x = 2 * (np.cos(np.pi * np.arange(nx) / nx) - 1)
             lambda_y = 2 * (np.cos(np.pi * np.arange(ny) / ny) - 1)

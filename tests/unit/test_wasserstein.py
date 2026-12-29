@@ -296,27 +296,37 @@ def test_gprox(dim, s_key):
 # ! ---- DCT solver (2d only) ----
 
 
-def dct_problem_and_rhs():
+def dct_problem_and_rhs(grid=None):
     """Bregman problem with DCT solver, and a right hand side of the mixed system."""
-    grid = darsia.generate_grid(src_image[2])
+    if grid is None:
+        grid = darsia.generate_grid(src_image[2])
     problem = darsia.BeckmannBregmanSolver(
         grid, options={"linear_solver": "dct", "formulation": "flux_reduced"}
     )
-    mass_diff = np.ravel(dst_image[2].img - src_image[2].img, "F")
+    rng = np.random.default_rng(0)
+    flux_rhs = rng.standard_normal(grid.num_faces)
+    # Zero-mean mass difference, as required by the pure Neumann problem.
+    mass_diff = rng.standard_normal(grid.num_cells)
+    mass_diff -= np.mean(mass_diff)
     rhs = np.concatenate(
-        [
-            np.random.default_rng(0).standard_normal(grid.num_faces),
-            problem.mass_matrix_cells.dot(mass_diff),
-            np.zeros(1),
-        ]
+        [flux_rhs, problem.mass_matrix_cells.dot(mass_diff), np.zeros(1)]
     )
     return problem, rhs
 
 
+@pytest.mark.parametrize(
+    "shape, voxel_size",
+    [
+        ((10, 10), [0.1, 0.1]),  # unit square, square grid
+        ((10, 20), [0.1, 0.05]),  # unit square, non-square grid
+        ((10, 10), [0.2, 0.2]),  # non-unit domain
+        ((10, 10), [0.1, 0.2]),  # non-square cells
+    ],
+)
 @pytest.mark.parametrize("factor", [0.5, 1.0, 2.0])
-def test_dct_scalar_flux_block(factor):
+def test_dct_scalar_flux_block(factor, shape, voxel_size):
     """DCT solves systems with a scalar multiple of the mass matrix as flux block."""
-    problem, rhs = dct_problem_and_rhs()
+    problem, rhs = dct_problem_and_rhs(darsia.Grid(shape, voxel_size))
     matrix = problem.broken_darcy_with_custom_flux_block(
         factor * problem.mass_matrix_faces
     )
