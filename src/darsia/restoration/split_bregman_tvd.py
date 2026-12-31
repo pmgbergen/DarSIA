@@ -34,6 +34,15 @@ def _isotropic_shrinkage(dub, d, b, threshold):  # pragma: no cover
             b[p, k] = dub[p, k] * (1 - shrinkage)
 
 
+def _in_dtype(value: float | np.ndarray, dtype: np.dtype) -> float | np.ndarray:
+    """``value`` for arithmetic with arrays of the float ``dtype``: an array cast to it
+    (no copy if it has it already), a scalar as a Python float, which does not promote
+    float32 arrays (an ``np.float64`` scalar does, under NumPy 2)."""
+    if np.ndim(value) > 0:
+        return np.asarray(value, dtype=dtype)
+    return float(value)
+
+
 def split_bregman_tvd(
     img: np.ndarray,
     mu: Union[float, np.ndarray] = 1.0,
@@ -58,11 +67,14 @@ def split_bregman_tvd(
     Parameters
     ----------
     img : array
-        Image array: a single-channel field with ``dim`` axes.
+        Image array: a single-channel field with ``dim`` axes. Integers are scaled to
+        [0, 1] as in scikit-image (``img_as_float``); the iteration runs in the float
+        dtype of the image (float32 stays float32).
     mu : float or array
         TV penalization parameter. An array is for the anisotropic method only: it
         weights the face to the next pixel along each axis by the value of the pixel
-        itself (one-sided).
+        itself (one-sided). Arrays of ``mu``, ``omega`` and ``ell`` are cast to the
+        dtype of the iteration.
     omega : float or array
         Mass penalization parameter.
     ell : float or array
@@ -89,7 +101,7 @@ def split_bregman_tvd(
     Returns
     -------
     array
-        Denoised image.
+        Denoised image, in the dtype of ``img``.
 
     Raises
     ------
@@ -108,16 +120,20 @@ def split_bregman_tvd(
             "weights per pixel need a projection to the faces, not supported yet."
         )
 
-    # Keep track of input type and convert input image to float for further calculations
+    # Keep track of the input type; integers are scaled to [0, 1] as in scikit-image, and
+    # float32 / float64 are kept. From here on everything uses this image.
     img_dtype = img.dtype
+    img = skimage.img_as_float(img)
 
-    # Store input image and its norm for convergence check
+    # Norm of the input image for the convergence check
     img_nrm = np.linalg.norm(img)
 
     # Feed the solver with parameters, follow the suggestion to use double the weight
-    # for the diffusion coefficient if no value is provided.
+    # for the diffusion coefficient if no value is provided. The coefficients in the
+    # dtype of the image, so that they do not promote float32 to float64.
     if ell is None:
         ell = 2 * mu
+    mu, omega, ell = (_in_dtype(value, img.dtype) for value in (mu, omega, ell))
     if solver is None:
         solver = darsia.Jacobi()
     solver.update_params(
@@ -148,12 +164,12 @@ def split_bregman_tvd(
     # zero arrays for the split Bregman variables.
     if x0 is not None:
         img0, d0, b0 = x0
-        img_iter = skimage.img_as_float(img0)
+        img_iter = skimage.img_as_float(img0).astype(img.dtype, copy=False)
         # Contiguous, so that the (pixels, dim) views of the shrinkage write into them.
-        d = np.ascontiguousarray(d0)
-        b = np.ascontiguousarray(b0)
+        d = np.ascontiguousarray(d0, dtype=img.dtype)
+        b = np.ascontiguousarray(b0, dtype=img.dtype)
     else:
-        img_iter = skimage.img_as_float(img.copy())
+        img_iter = img.copy()
         d = np.zeros((*img.shape, dim), dtype=img.dtype)
         b = np.zeros((*img.shape, dim), dtype=img.dtype)
 
