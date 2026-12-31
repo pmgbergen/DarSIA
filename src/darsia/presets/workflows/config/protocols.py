@@ -21,8 +21,7 @@ from .utils import _get_section_from_toml, _normalize_mode
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_IMAGING_MODES = {"exif", "ctime", "interval", "Load from CSV"}
-_SUPPORTED_START_REFERENCES = {"first_image", "baseline", "fixed", "image"}
+_SUPPORTED_IMAGING_MODES = {"exif", "ctime", "Uniform time steps", "Load from CSV"}
 _SUPPORTED_EXPERIMENT_STARTS = {
     "injection start",
     "first image",
@@ -56,14 +55,25 @@ def _parse_protocol_value(
     )
 
 
+def _time_map(table: object) -> dict[Path, str] | None:
+    """A per-folder table of times, with its values as text; None for a missing or
+    empty table.
+
+    Notes
+    -----
+    A TOML number or a TOML date without quotes becomes its text form, as for
+    [protocols].experiment_start_date. The values are read by the protocol setup,
+    which alone needs them.
+    """
+    if not isinstance(table, dict) or not table:
+        return None
+    return {Path(folder): str(value).strip() for folder, value in table.items()}
+
+
 @dataclass
 class ImagingProtocolConfig:
-    """Which image was taken when: the imaging protocol and how to build it.
-
-    Also owns the imaging anchor (`start_reference`), since that is a statement about
-    the imaging timeline: interval-mode timestamps are anchored to it. The start of
-    the experiment is chosen separately
-    (:class:`ExperimentStartConfig`).
+    """Which image was taken when: the imaging protocol and how to build it. The
+    start of the experiment is chosen separately (:class:`ExperimentStartConfig`).
     """
 
     imaging: dict[Path, Path | tuple[Path, str]] | None = field(
@@ -106,73 +116,59 @@ class ImagingProtocolConfig:
         metadata={
             "name": "Imaging mode",
             "help": (
-                "Datetime extraction mode for imaging protocol setup. 'exif'/"
-                "'ctime' read each image's real timestamp (auto from metadata); "
-                "'interval' computes timestamps from a prescribed cadence instead "
-                "(see 'Imaging interval'); 'Load from CSV' leaves an existing "
+                "How the protocol setup builds the imaging protocols. 'exif' and "
+                "'ctime' read each image's date (from the camera, or the file). "
+                "'Uniform time steps' gives the images of a folder the time of its "
+                "first image plus a time step each, in the order of their names, "
+                "without reading the files. 'Load from CSV' leaves an existing "
                 "imaging protocol file alone (author it by hand instead)."
             ),
-            "options": ["exif", "ctime", "interval", "Load from CSV"],
+            "options": ["exif", "ctime", "Uniform time steps", "Load from CSV"],
             "group": "Image registry",
         },
     )
-    """Datetime extraction mode for imaging protocol setup: 'exif', 'ctime',
-    'interval' (prescribed time increments, no per-file reads), or 'Load from CSV'."""
-    imaging_interval_seconds: dict[Path, float] | None = field(
+    """Mode of the imaging protocol setup: 'exif', 'ctime', 'Uniform time steps' or
+    'Load from CSV'."""
+    imaging_first_image_time: dict[Path, str] | None = field(
         default=None,
         metadata={
-            "name": "Imaging interval",
+            "name": "Time of the first image",
             "help": (
-                "Table mapping each data folder to a fixed imaging interval in "
-                "seconds, used when Imaging mode is 'interval'. One uniform "
-                "interval per folder. The folder column mirrors [data].folders "
-                "and is not editable here; add or remove folders in the Data tab."
+                "Table mapping each data folder to the time of its first image, "
+                "required for every folder in the mode 'Uniform time steps'. A time "
+                "since the start of the experiment in S, HH:MM or HH:MM:SS (0, or "
+                "negative before the start), or a date. A time since the start needs "
+                "the rule 'date' for time zero, or 'injection start' with dated "
+                "injections. The folder column mirrors [data].folders and is not "
+                "editable here; add or remove folders in the Data tab."
             ),
-            "widget": "number_map",
+            "placeholder": "S, HH:MM, HH:MM:SS or YYYY-MM-DD HH:MM:SS",
+            "widget": "time_map",
             "key_source": "data.folders",
             "group": "Image registry",
-            "depends_on": {"field": "imaging_mode", "value": "interval"},
+            "depends_on": {"field": "imaging_mode", "value": "Uniform time steps"},
         },
     )
-    """Per-folder fixed imaging interval in seconds (interval mode only)."""
-    start_reference: str = field(
-        default="first_image",
+    """Per-folder time of the first image, a time since the start or a date, as
+    text (mode 'Uniform time steps' only)."""
+    imaging_time_step: dict[Path, str] | None = field(
+        default=None,
         metadata={
-            "name": "Imaging anchor",
+            "name": "Time step",
             "help": (
-                "What anchors the timestamps of interval-mode imaging: the first "
-                "image in each folder, the configured baseline image, a fixed "
-                "datetime, or a specific reference image. Not the start of the "
-                "experiment (time zero), which has its own setting."
+                "Table mapping each data folder to the time between two images, in "
+                "S, HH:MM or HH:MM:SS, required for every folder in the mode "
+                "'Uniform time steps'. The folder column mirrors [data].folders and "
+                "is not editable here; add or remove folders in the Data tab."
             ),
-            "options": ["first_image", "baseline", "fixed", "image"],
+            "placeholder": "S, HH:MM or HH:MM:SS, e.g. 600 or 00:10",
+            "widget": "time_map",
+            "key_source": "data.folders",
             "group": "Image registry",
+            "depends_on": {"field": "imaging_mode", "value": "Uniform time steps"},
         },
     )
-    """What anchors interval-mode imaging: 'first_image', 'baseline', 'fixed', or
-    'image'."""
-    start_reference_fixed: str | None = field(
-        default=None,
-        metadata={
-            "name": "Fixed anchor time",
-            "help": "ISO-8601 datetime to use as the anchor (start_reference='fixed').",
-            "placeholder": "e.g., 2023-10-31 11:08:28",
-            "depends_on": {"field": "start_reference", "value": "fixed"},
-            "group": "Image registry",
-        },
-    )
-    """ISO-8601 datetime string used as the anchor when start_reference='fixed'."""
-    start_reference_image: Path | None = field(
-        default=None,
-        metadata={
-            "name": "Anchor image",
-            "help": "Image file to use as the anchor (start_reference='image').",
-            "widget": "file",
-            "depends_on": {"field": "start_reference", "value": "image"},
-            "group": "Image registry",
-        },
-    )
-    """Reference image used as the anchor when start_reference='image'."""
+    """Per-folder time step, as text (mode 'Uniform time steps' only)."""
 
     def load_imaging(self, sec: dict) -> None:
         """Read the imaging keys from a flat [protocols] section."""
@@ -211,35 +207,8 @@ class ImagingProtocolConfig:
             key="[protocols].imaging_mode",
         )
 
-        imaging_interval_seconds = sec.get("imaging_interval_seconds")
-        if isinstance(imaging_interval_seconds, dict) and imaging_interval_seconds:
-            self.imaging_interval_seconds = {
-                Path(folder): float(value)
-                for folder, value in imaging_interval_seconds.items()
-            }
-        else:
-            self.imaging_interval_seconds = None
-
-        self.start_reference = str(sec.get("start_reference", "first_image")).lower()
-        if self.start_reference not in _SUPPORTED_START_REFERENCES:
-            raise ValueError(
-                "Start reference must be one of "
-                f"{sorted(_SUPPORTED_START_REFERENCES)} via [protocols].start_reference."
-            )
-
-        start_reference_fixed = sec.get("start_reference_fixed")
-        self.start_reference_fixed = (
-            str(start_reference_fixed).strip()
-            if start_reference_fixed and str(start_reference_fixed).strip()
-            else None
-        )
-
-        start_reference_image = sec.get("start_reference_image")
-        self.start_reference_image = (
-            Path(start_reference_image)
-            if start_reference_image and str(start_reference_image).strip()
-            else None
-        )
+        self.imaging_first_image_time = _time_map(sec.get("imaging_first_image_time"))
+        self.imaging_time_step = _time_map(sec.get("imaging_time_step"))
 
 
 @dataclass

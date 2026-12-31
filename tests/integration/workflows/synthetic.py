@@ -502,8 +502,6 @@ tol = "00:01:00"
 imaging_mode = "Load from CSV"
 {injection_config}
 {pressure_temperature_config}
-start_reference = "fixed"
-start_reference_fixed = "{START.isoformat()}"
 
 [protocols.imaging]
 "{images}" = "{_toml_path(imaging_csv)}"

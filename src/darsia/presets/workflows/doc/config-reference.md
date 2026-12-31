@@ -28,10 +28,31 @@ Optional key under `[protocols]`:
 
 ```toml
 [protocols]
-imaging_mode = "exif" # or "ctime"
+imaging_mode = "exif" # or "ctime", "Uniform time steps", "Load from CSV"
 ```
 
-Default is `"exif"` to match the setup protocol extractor behavior.
+Default is `"exif"` to match the setup protocol extractor behavior. The modes `"exif"`
+and `"ctime"` read each image's date and write it under `datetime`; in the mode
+`"Load from CSV"` the imaging protocols are files of yours, left untouched.
+
+The mode `"Uniform time steps"` reads no files: the images of a folder, in the order
+of their names, get the time of the first image plus one time step each. Both are
+required for every folder:
+
+```toml
+[protocols.imaging_first_image_time]
+"/data/run_a" = "0"                    # a time since the start: column time_s
+"/data/run_b" = "2026-01-01 12:05:00"  # a date: column datetime
+
+[protocols.imaging_time_step]
+"/data/run_a" = "00:10"
+"/data/run_b" = "600"
+```
+
+Times are in S, HH:MM or HH:MM:SS (a time of the first image may be 0, or negative
+before the start); a date has no time zone; the time step is positive. A time since
+the start needs the rule `experiment_start = "date"`, or `"injection start"` with
+dated injections (below).
 
 `[protocols].imaging` is always a per-folder table — one row per entry in `[data].folders`,
 even with a single folder. Folder keys must exactly match `[data].folders`:
@@ -74,8 +95,9 @@ time zone. The protocol setup stores the start and its rule in
 Once the protocol setup has run, `user_interface_preprocessing --experiment-start`
 stores the start again after changing the rule or its inputs, without regenerating
 the protocols.
-`start_reference` is not the start of the experiment: it anchors the timestamps of
-interval-mode imaging.
+The keys `start_reference`, `start_reference_fixed`, `start_reference_image` and
+`imaging_interval_seconds` of the former mode `"interval"` are no longer read; remove
+them by hand.
 
 ## Utils section
 Optional keys for utility workflows:

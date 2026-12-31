@@ -563,3 +563,153 @@ def test_sidebar_shows_the_stored_start(tmp_path: Path) -> None:
     assert not has_workflow_output("preprocessing", path, ["experiment_start"])
     setup_imaging_protocol(path)
     assert has_workflow_output("preprocessing", path, ["experiment_start"])
+
+
+DATED_START = f'experiment_start = "date"\nexperiment_start_date = "{FIRST_IMAGE}"\n'
+"""[protocols] keys of a start of the experiment at the date of the first image."""
+
+
+def _uniform(tmp_path: Path, first: dict[str, str], step: dict[str, str]) -> str:
+    """[protocols] tables of the mode 'Uniform time steps': the time of the first
+    image and the time step of the folders of `_config` by name, as TOML values
+    (quoted text, or a number or a date without quotes); a folder without a value has
+    no entry. They go after the plain keys of [protocols]."""
+
+    def table(key: str, values: dict[str, str]) -> str:
+        rows = "".join(
+            f'"{(tmp_path / name).as_posix()}" = {value}\n'
+            for name, value in values.items()
+        )
+        return f"[protocols.{key}]\n{rows}"
+
+    return table("imaging_first_image_time", first) + table("imaging_time_step", step)
+
+
+@pytest.mark.parametrize(
+    "first, step, times",
+    [
+        ("0", "600", [0.0, 600.0]),
+        ('"-00:10"', '"00:00:30"', [-600.0, -570.0]),
+        ('"01:00"', '"00:10"', [3600.0, 4200.0]),
+    ],
+)
+def test_uniform_time_steps_in_time_since_the_start(
+    tmp_path: Path, first: str, step: str, times: list[float]
+) -> None:
+    """Numbers without quotes, or S, HH:MM and HH:MM:SS as text; the dates of the
+    files are not read."""
+    path = _config(
+        tmp_path,
+        DATED_START + _uniform(tmp_path, {"images": first}, {"images": step}),
+        imaging_mode="Uniform time steps",
+    )
+    setup_imaging_protocol(path)
+    protocol = pd.read_csv(tmp_path / "imaging_images.csv")
+    assert protocol.columns.tolist() == ["path", "time_s"]
+    assert protocol["path"].tolist() == ["img_0001.JPG", "img_0002.JPG"]
+    assert protocol["time_s"].tolist() == times
+
+
+def test_uniform_time_steps_folder_by_folder(tmp_path: Path) -> None:
+    """Each folder has its own time of the first image and time step: no date that
+    all folders share."""
+    path = _config(
+        tmp_path,
+        DATED_START
+        + _uniform(tmp_path, {"a": "0", "b": '"02:00"'}, {"a": '"00:10"', "b": "60"}),
+        folders={"a": FIRST_IMAGE, "b": FIRST_IMAGE},
+        imaging_mode="Uniform time steps",
+    )
+    setup_imaging_protocol(path)
+    for name, times in [("a", [0.0, 600.0]), ("b", [7200.0, 7260.0])]:
+        protocol = pd.read_csv(tmp_path / f"imaging_{name}.csv")
+        assert protocol["time_s"].tolist() == times
+    experiment = _experiment(path)
+    assert experiment.get_time(tmp_path / "a" / "img_0002.JPG") == 600.0
+    assert experiment.get_time(tmp_path / "b" / "img_0002.JPG") == 7260.0
+
+
+@pytest.mark.parametrize("first", ['"2026-02-01 08:30:00"', "2026-02-01 08:30:00"])
+def test_uniform_time_steps_from_a_date(tmp_path: Path, first: str) -> None:
+    """Quoted, or a TOML date without quotes. The default rule 'baseline' reads the
+    date of the baseline, the first image, from the protocol."""
+    path = _config(
+        tmp_path,
+        _uniform(tmp_path, {"images": first}, {"images": '"00:01"'}),
+        imaging_mode="Uniform time steps",
+    )
+    setup_imaging_protocol(path)
+    protocol = pd.read_csv(tmp_path / "imaging_images.csv")
+    assert protocol.columns.tolist() == ["path", "datetime"]
+    assert protocol["datetime"].tolist() == [
+        "2026-02-01 08:30:00",
+        "2026-02-01 08:31:00",
+    ]
+    assert _stored_start(tmp_path) == {
+        "start": "2026-02-01T08:30:00",
+        "defined_by": "baseline",
+    }
+
+
+@pytest.mark.parametrize(
+    "first, step, match",
+    [
+        (
+            {},
+            {"images": "600"},
+            r"imaging_first_image_time\] has no entry for the folder .*images",
+        ),
+        (
+            {"images": "0"},
+            {},
+            r"imaging_time_step\] has no entry for the folder .*images",
+        ),
+        (
+            {"images": "0"},
+            {"images": '"0"'},
+            r"imaging_time_step\] of the folder .*images: '0' is not a time step",
+        ),
+        (
+            {"images": "0"},
+            {"images": '"1:2:3:4"'},
+            r"imaging_time_step\] of the folder .*images: '1:2:3:4' is not a time",
+        ),
+        (
+            {"images": '"tomorrow"'},
+            {"images": "600"},
+            r"imaging_first_image_time\] of the folder .*images: 'tomorrow' is "
+            "neither",
+        ),
+        (
+            {"images": '"2026-02-01T08:30:00+01:00"'},
+            {"images": "600"},
+            r"imaging_first_image_time\] of the folder .*images: .* has a time zone",
+        ),
+    ],
+)
+def test_uniform_time_steps_need_a_time_and_a_step_per_folder(
+    tmp_path: Path, first: dict[str, str], step: dict[str, str], match: str
+) -> None:
+    path = _config(
+        tmp_path,
+        DATED_START + _uniform(tmp_path, first, step),
+        imaging_mode="Uniform time steps",
+    )
+    with pytest.raises(ValueError, match=match):
+        setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()
+
+
+def test_uniform_time_steps_since_the_start_need_a_dated_start(
+    tmp_path: Path,
+) -> None:
+    """Times since the start count from the start they would define: circular, with
+    the default rule 'baseline'."""
+    path = _config(
+        tmp_path,
+        _uniform(tmp_path, {"images": '"0"'}, {"images": "600"}),
+        imaging_mode="Uniform time steps",
+    )
+    with pytest.raises(ValueError, match="cannot define the start"):
+        setup_imaging_protocol(path)
+    assert not experiment_json(tmp_path / "results").exists()

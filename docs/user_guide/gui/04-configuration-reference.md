@@ -293,7 +293,7 @@ are interpolated onto a map of `resolution` (height, width in pixels; default
 
 ```toml
 [protocols]
-imaging_mode = "exif"                 # or "ctime"
+imaging_mode = "exif"                 # or "ctime", "Uniform time steps", "Load from CSV"
 injection_mode = "Load from CSV"      # default "none" (no injection), or "constant"
 injection = "/path/to/experiment/protocols/injection_protocol.csv"
 experiment_start = "injection start"  # default "baseline"; or "first image", "image", "date"
@@ -309,14 +309,44 @@ temperature_celsius = 20.0
 folders, a value can also be `["<file>.xlsx", "Sheet1"]`).
 
 An imaging protocol has the column `path` and one time column: dates under
-`datetime` (what the modes `"exif"`, `"ctime"` and `"interval"` write), or, in a file
-of yours (`imaging_mode = "Load from CSV"`), times since the start of the experiment
-under `time_s`, `time_min`, `time_h`, `time_hh:mm`, `time_hh:mm:ss` or
+`datetime` (what the modes `"exif"` and `"ctime"` write), or times since the start of
+the experiment under `time_s`, `time_min`, `time_h`, `time_hh:mm`, `time_hh:mm:ss` or
 `time_dd:hh:mm:ss`, in the formats of the time column of the pressure-temperature
-protocol below. Dates come from the camera clock and may define the start of the
-experiment; times since the start cannot. An image keeps the date of a dated table,
-and its time is that date minus the start; in a table of times since the start, its
-date is the start plus its time.
+protocol below (in a file of yours, `imaging_mode = "Load from CSV"`). The mode
+`"Uniform time steps"` writes either (below). Dates come from the camera clock and
+may define the start of the experiment; times since the start cannot. An image keeps
+the date of a dated table, and its time is that date minus the start; in a table of
+times since the start, its date is the start plus its time.
+
+**Uniform time steps.** For a camera at a fixed rate with an unreliable clock,
+`imaging_mode = "Uniform time steps"` writes the imaging protocol of each folder
+without reading the files: its images, in the order of their names, at the time of
+the first image plus one time step each. Both are required for every folder:
+
+```toml
+[protocols]
+imaging_mode = "Uniform time steps"
+experiment_start = "date"
+experiment_start_date = "2026-01-01 12:00:00"
+
+[protocols.imaging]
+"/path/to/experiment/images_a" = "/path/to/experiment/protocols/imaging_a.csv"
+"/path/to/experiment/images_b" = "/path/to/experiment/protocols/imaging_b.csv"
+
+[protocols.imaging_first_image_time]
+"/path/to/experiment/images_a" = "0"                    # a time since the start
+"/path/to/experiment/images_b" = "2026-01-01 12:05:00"  # a date
+
+[protocols.imaging_time_step]
+"/path/to/experiment/images_a" = "00:10"
+"/path/to/experiment/images_b" = "600"
+```
+The time of the first image is a time since the start of the experiment in S, HH:MM
+or HH:MM:SS (`0`, or negative before the start; the protocol gets the column
+`time_s`), or a local date without a time zone (the column `datetime`). The time step
+is a positive time in S, HH:MM or HH:MM:SS. A time since the start cannot define the
+start, so it needs the rule `"date"`, or `"injection start"` with dates in the
+injection protocol (below).
 
 **Injection.** By default an experiment has no injection (`injection_mode = "none"`):
 no injection protocol. The analyses then write the detected amounts only. Rescaled
@@ -392,8 +422,9 @@ The dates of images come from the imaging protocols, not from the image files.
 The rules `"baseline"`, `"first image"` and `"image"` read them, so they need imaging
 protocols with dates; with times since the start, choose `"date"`, or
 `"injection start"` with dates in the injection protocol.
-`start_reference` (in the GUI: *Imaging anchor*) is not the start of the experiment:
-it anchors the timestamps of interval-mode imaging. The protocol setup stores
+The keys `start_reference`, `start_reference_fixed`, `start_reference_image` and
+`imaging_interval_seconds` of the former mode `"interval"` are no longer read; remove
+them by hand. The protocol setup stores
 the start with its rule in `<results>/setup/protocols/experiment.json`
 (`{"start": ..., "defined_by": "baseline"}`) and logs it; the analyses read
 only that file. If the rule finds no start, for instance `"injection start"` without

@@ -315,7 +315,7 @@ class SettingsFactory:
         "multi_file",
         "multi_folder",
         "path_map",
-        "number_map",
+        "time_map",
         "int_rows",
         "dataclass_group_map",
         "dataclass_list",
@@ -348,11 +348,6 @@ class SettingsFactory:
         if "path_map" in field_or_result:
             return {
                 "path_map": True,
-                "rows": field_or_result["rows"],
-            }
-        elif "number_map" in field_or_result:
-            return {
-                "number_map": True,
                 "rows": field_or_result["rows"],
             }
         elif "int_rows" in field_or_result:
@@ -747,7 +742,7 @@ class SettingsFactory:
         # Wire up depends_on visibility for top-level fields: either a whole nested
         # group/multi-row widget (e.g., restoration method -> inpainting_options
         # / denoising_options), or a single plain-scalar form row (e.g., protocols
-        # start_reference -> start_reference_fixed).
+        # experiment_start -> experiment_start_date).
         for unqualified_key, (
             row_index,
             field_or_result,
@@ -933,12 +928,12 @@ class SettingsFactory:
                 key_source=key_source,
                 form_context=form_context,
             )
-        elif setting_type == "number_map":
+        elif setting_type == "time_map":
             return self.file_dialog.create_path_map_input(
                 setting_dict,
                 key_source=setting_dict.get("key_source"),
                 form_context=form_context,
-                value_is_number=True,
+                value_is_time=True,
             )
         elif setting_type == "int_rows":
             return self.create_int_rows_input(setting_dict, form_context=form_context)
@@ -3075,7 +3070,6 @@ class SettingsFactory:
             # (handled below)
             if isinstance(value, dict) and (
                 "path_map" in value
-                or "number_map" in value
                 or "int_rows" in value
                 or "key_list" in value
                 or "dataclass_group_map" in value
@@ -3148,25 +3142,6 @@ class SettingsFactory:
                     if k.text().strip() and v.text().strip()
                 }
                 self.set_value(self.main_window.config_dict, key, result)
-
-        # Third pass (b): save number_map dicts (key -> float mappings)
-        for key, value in self.main_window.settings_inputs.items():
-            if not (isinstance(value, dict) and "number_map" in value):
-                continue
-            result = {}
-            for key_edit, value_edit in value["rows"]:
-                key_text = key_edit.text().strip()
-                value_text = value_edit.text().strip()
-                if not key_text or not value_text:
-                    continue
-                try:
-                    result[key_text] = float(value_text)
-                except ValueError:
-                    self.main_window.print_log(
-                        f"Skipping invalid value '{value_text}' for {key} "
-                        f"[{key_text}]: not a number."
-                    )
-            self.set_value(self.main_window.config_dict, key, result)
 
         # Fourth pass: parse int_rows editors. Non-pair → list[list[int]];
         # pair → dict[int, list[int]] (or flattened [section].<id>.labels sub-tables).

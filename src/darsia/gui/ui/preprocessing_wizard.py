@@ -200,13 +200,13 @@ STEPS = [
         "Which image was taken when.",
         (
             "This is the timeline everything else hangs off. Pick how it should be "
-            "built: read each image's own timestamp ('exif' from the camera, 'ctime' "
-            "from the file), or compute timestamps from a cadence you declare "
-            "('interval') — useful when the camera fired every N seconds and the "
-            "metadata is unreliable. Choose 'Load from CSV' if you already wrote the CSV "
-            "yourself, and it will be left untouched. The imaging anchor sets where "
-            "'interval' timestamps count from. It is not the start of the experiment, "
-            "set on the previous step."
+            "built: 'exif' and 'ctime' read each image's date (from the camera, or "
+            "the file). 'Uniform time steps' gives each folder the time of its first "
+            "image and a time step, for a camera at a fixed rate with an unreliable "
+            "clock. A time of the first image since the start of the experiment "
+            "needs the rule 'date' for time zero, or 'injection start' with dated "
+            "injections (previous step). Choose 'Load from CSV' if you already wrote "
+            "the CSV yourself, and it will be left untouched."
         ),
     ),
     (

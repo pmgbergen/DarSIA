@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,11 @@ import pandas as pd
 from natsort import natsorted, ns
 
 import darsia
-from darsia.experiment.protocols import time_cells_as_text
+from darsia.experiment.protocols import (
+    TIME_COLUMNS,
+    _time_in_seconds,
+    time_cells_as_text,
+)
 from darsia.presets.workflows.config.fluidflower_config import FluidFlowerConfig
 from darsia.presets.workflows.config.protocols import _parse_experiment_start_date
 from darsia.presets.workflows.config.sections import (
@@ -29,7 +34,15 @@ from darsia.presets.workflows.results_folder import (
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_MODES = {"exif", "ctime", "interval", "Load from CSV"}
+_SUPPORTED_MODES = {"exif", "ctime", "Uniform time steps", "Load from CSV"}
+
+_UNIFORM_FORMATS = {
+    1: TIME_COLUMNS["time_s"],
+    2: TIME_COLUMNS["time_hh:mm"],
+    3: TIME_COLUMNS["time_hh:mm:ss"],
+}
+"""Formats of the times of the mode 'Uniform time steps' by their number of parts:
+S, HH:MM and HH:MM:SS."""
 
 
 def get_modification_time(filepath: Path) -> datetime:
@@ -156,99 +169,124 @@ def _extract_imaging_protocol_dataframe(
     return pd.DataFrame({"path": file_paths, "datetime": date_times})
 
 
-def _build_interval_datetimes(
-    files: list[Path], start: datetime, interval_seconds: float
-) -> list[datetime]:
-    """Compute prescribed-cadence datetimes for a sorted file list.
+def _seconds(value: str) -> float:
+    """Seconds of a time in S, HH:MM or HH:MM:SS (`_UNIFORM_FORMATS`), negative with
+    a leading minus; NaN for anything else.
 
-    No per-file I/O: each file's datetime is ``start + index * interval_seconds``.
+    Notes
+    -----
+    The format follows from the number of colons; the parts are read as in the time
+    columns of the protocols (`_time_in_seconds`): the last part may be fractional.
     """
-    return [start + timedelta(seconds=i * interval_seconds) for i in range(len(files))]
+    # TODO (time units): [[data_interval]] reads a bare number as hours
+    # (`_convert_to_hours`), this reader as seconds; E2.10 brings the two together
+    weights = _UNIFORM_FORMATS.get(value.count(":") + 1)
+    if weights is None:
+        return math.nan
+    return _time_in_seconds(value, weights)
 
 
-def _resolve_start_reference(
-    config: FluidFlowerConfig, folder: Path, files: list[Path]
-) -> datetime:
-    """Resolve [protocols].start_reference to a concrete datetime for `folder`.
+def _uniform_entry(table: dict[Path, str] | None, key: str, folder: Path) -> str:
+    """The entry of a folder in a table of the mode 'Uniform time steps'.
 
-    'first_image' resolves per folder (that folder's first sorted file). 'fixed'
-    resolves to the configured ISO datetime regardless of folder/files. 'baseline'
-    and 'image' resolve to the timestamp of a specific image, which must be found
-    within `files` (raises FileNotFoundError otherwise, letting a caller searching
-    across several folders try the next one).
+    Raises
+    ------
+    ValueError
+        If the folder has no entry.
     """
-    choice = config.protocols.start_reference
-    mode = config.protocols.imaging_mode
-    extraction_mode = "ctime" if mode == "interval" else mode
-
-    if choice == "fixed":
-        fixed = config.protocols.start_reference_fixed
-        if not fixed:
-            raise ValueError(
-                "start_reference='fixed' requires [protocols].start_reference_fixed."
-            )
-        return datetime.fromisoformat(fixed)
-
-    if choice == "first_image":
-        if not files:
-            raise ValueError(f"No images found in {folder} to resolve start_reference.")
-        target = files[0]
-    elif choice == "baseline":
-        target = config.data.baseline
-    elif choice == "image":
-        if config.protocols.start_reference_image is None:
-            raise ValueError(
-                "start_reference='image' requires [protocols].start_reference_image."
-            )
-        target = config.protocols.start_reference_image
-    else:
-        raise ValueError(f"Unknown start_reference: {choice}")
-
-    if choice in {"baseline", "image"} and target not in files:
-        matches = [f for f in files if f.name == target.name]
-        if not matches:
-            raise FileNotFoundError(
-                f"Reference image {target} not found in folder {folder}."
-            )
-        target = matches[0]
-
-    if extraction_mode == "exif":
-        date_time = _extract_exif_datetime(target)
-        if date_time is None:
-            raise ValueError(f"Could not extract EXIF datetime from {target}.")
-        return date_time
-    return get_modification_time(target)
-
-
-def _resolve_global_start_reference(
-    config: FluidFlowerConfig, imaging_targets: dict[Path, Path]
-) -> datetime | None:
-    """Resolve the single, run-wide start_reference datetime, or None.
-
-    Returns None for 'first_image' (resolved per folder instead, by the caller).
-    For 'baseline'/'fixed'/'image', tries each folder in turn until the reference
-    resolves (the reference image need not live in every folder).
-    """
-    choice = config.protocols.start_reference
-    if choice == "first_image":
-        return None
-
-    suffix = config.data.baseline.suffix
-    last_error: Exception | None = None
-    for folder in imaging_targets:
-        files = natsorted(
-            (folder / name for name in os.listdir(folder) if name.endswith(suffix)),
-            alg=ns.IGNORECASE,
+    if table is None or folder not in table:
+        raise ValueError(
+            f"[protocols.{key}] has no entry for the folder {folder}: the mode "
+            "'Uniform time steps' needs the time of the first image and the time "
+            "step of every folder."
         )
-        try:
-            return _resolve_start_reference(config, folder, files)
-        except FileNotFoundError as exc:
-            last_error = exc
-            continue
-    raise FileNotFoundError(
-        f"Could not resolve start_reference={choice!r} in any configured imaging "
-        "folder."
-    ) from last_error
+    return table[folder]
+
+
+def _first_image_time(config: FluidFlowerConfig, folder: Path) -> float | datetime:
+    """Time of the first image of a folder in the mode 'Uniform time steps': seconds
+    since the start of the experiment, or a date.
+
+    Raises
+    ------
+    ValueError
+        If the folder has no entry, or its entry is neither a time since the start
+        nor a date without a time zone.
+    """
+    key = "imaging_first_image_time"
+    value = _uniform_entry(config.protocols.imaging_first_image_time, key, folder)
+    seconds = _seconds(value)
+    if math.isfinite(seconds):
+        return seconds
+    where = f"[protocols.{key}] of the folder {folder}"
+    example = "e.g. '2026-01-01 12:00:00'"
+    try:
+        date = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(
+            f"{where}: {value!r} is neither a time since the start of the experiment "
+            "nor a date: give S, HH:MM or HH:MM:SS, e.g. '0' or '00:10', or a date, "
+            f"{example}."
+        ) from error
+    if date.tzinfo is not None:
+        raise ValueError(
+            f"{where}: {value!r} has a time zone: give the local date without one, "
+            f"like the dates of the images, {example}."
+        )
+    return date
+
+
+def _time_step(config: FluidFlowerConfig, folder: Path) -> float:
+    """Time step of a folder in the mode 'Uniform time steps', in seconds.
+
+    Raises
+    ------
+    ValueError
+        If the folder has no entry, or its entry is not a positive time in S, HH:MM
+        or HH:MM:SS.
+    """
+    key = "imaging_time_step"
+    value = _uniform_entry(config.protocols.imaging_time_step, key, folder)
+    step = _seconds(value)
+    if not (math.isfinite(step) and step > 0):
+        raise ValueError(
+            f"[protocols.{key}] of the folder {folder}: {value!r} is not a time step: "
+            "give a positive time in S, HH:MM or HH:MM:SS, e.g. '600' or '00:10'."
+        )
+    return step
+
+
+def _uniform_imaging_dataframe(
+    files: list[Path], folder: Path, first: float | datetime, step: float
+) -> pd.DataFrame:
+    """Imaging protocol of a folder in the mode 'Uniform time steps': the image `i`
+    (in the order of `files`) at the time of the first image plus `i` time steps,
+    without reading the files.
+
+    Parameters
+    ----------
+    files : list[Path]
+        The images of the folder, in the order of their names.
+    folder : Path
+        The folder, to which the paths of the protocol are relative.
+    first : float | datetime
+        Time of the first image: seconds since the start of the experiment, or a date.
+    step : float
+        Time step in seconds.
+
+    Returns
+    -------
+    pd.DataFrame
+        The column `path` and one time column: `time_s` for a first image in time
+        since the start, `datetime` for a dated first image.
+    """
+    paths = [file.relative_to(folder).as_posix() for file in files]
+    if isinstance(first, datetime):
+        dates = [first + timedelta(seconds=i * step) for i in range(len(files))]
+        return pd.DataFrame({"path": paths, "datetime": dates})
+    return pd.DataFrame(
+        {"path": paths, "time_s": [first + i * step for i in range(len(files))]}
+    )
 
 
 def _write_csv(df: pd.DataFrame, path: Path) -> None:
@@ -730,13 +768,6 @@ def setup_imaging_protocol(
             f"Supported values are: {sorted(_SUPPORTED_MODES)}."
         )
 
-    # The imaging anchor only anchors interval imaging
-    global_start_reference = (
-        _resolve_global_start_reference(config, imaging_targets)
-        if mode == "interval"
-        else None
-    )
-
     suffix = config.data.baseline.suffix
     for folder, imaging_path in imaging_targets.items():
         files = natsorted(
@@ -753,29 +784,16 @@ def setup_imaging_protocol(
                 raise FileNotFoundError(
                     f"imaging_mode='Load from CSV' but {imaging_path} does not "
                     "exist. "
-                    "Author it by hand, or choose 'exif'/'ctime'/'interval' to "
-                    "generate it instead."
+                    "Author it by hand, or choose 'exif', 'ctime' or 'Uniform time "
+                    "steps' to generate it instead."
                 )
             continue
-        if mode == "interval":
-            interval_map = config.protocols.imaging_interval_seconds or {}
-            if folder not in interval_map:
-                raise ValueError(
-                    f"Missing imaging interval (seconds) for folder {folder}. Set "
-                    "it in [protocols.imaging_interval_seconds]."
-                )
-            folder_start = (
-                global_start_reference
-                if global_start_reference is not None
-                else _resolve_start_reference(config, folder, files)
-            )
-            imaging_df = pd.DataFrame(
-                {
-                    "path": [f.relative_to(folder).as_posix() for f in files],
-                    "datetime": _build_interval_datetimes(
-                        files, folder_start, interval_map[folder]
-                    ),
-                }
+        if mode == "Uniform time steps":
+            imaging_df = _uniform_imaging_dataframe(
+                files,
+                folder,
+                _first_image_time(config, folder),
+                _time_step(config, folder),
             )
         else:
             imaging_df = _extract_imaging_protocol_dataframe(files, mode, folder)
