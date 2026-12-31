@@ -535,6 +535,7 @@ from .utils.kernels import GaussianKernel as GaussianKernel
 from .utils.kernels import LinearKernel as LinearKernel
 from .utils.kernels import kernel_from_dict as kernel_from_dict
 from .utils.linear_solvers.cg import CG as CG
+from .utils.linear_solvers.gauss_seidel import GaussSeidel as GaussSeidel
 from .utils.linear_solvers.jacobi import Jacobi as Jacobi
 from .utils.linear_solvers.mg import MG as MG
 from .utils.linear_solvers.solver import Solver as Solver
