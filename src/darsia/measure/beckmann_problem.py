@@ -312,6 +312,13 @@ class BeckmannProblem(darsia.EMD):
                     axis=-1,
                 )
                 self.face_weights = self._harmonic_average(diag)
+                # self.cell_weights (the per-cell forward metric G) is fixed
+                # for the lifetime of this object; cache its Cholesky factor
+                # here instead of recomputing it on every cell_weighted_flux()
+                # call (previously ~0.08s/call, called O(100x)/Newton
+                # iteration, dominating runtime at high nref).
+                L = np.linalg.cholesky(self.cell_weights)
+                self._cell_weighted_flux_LT = np.swapaxes(L, -1, -2)
             else:
                 self.face_weights = self._harmonic_average(self.cell_weights)
 
@@ -700,10 +707,9 @@ class BeckmannProblem(darsia.EMD):
             # With G = L L^T (Cholesky), ||L^T v|| = sqrt(v^T G v),
             # generalizing the diagonal case's elementwise cell_flux *
             # cell_weights (the G = diag(cell_weights**2) case) to a genuine
-            # matrix-vector product.
-            L = np.linalg.cholesky(self.cell_weights)
-            LT = np.swapaxes(L, -1, -2)
-            return np.einsum("...ij,...j->...i", LT, cell_flux)
+            # matrix-vector product. L^T is cached in _setup_face_weights()
+            # since self.cell_weights never changes after setup.
+            return np.einsum("...ij,...j->...i", self._cell_weighted_flux_LT, cell_flux)
         else:
             raise NotImplementedError("Dimension not supported.")
 
