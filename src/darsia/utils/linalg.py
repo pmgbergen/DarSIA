@@ -1,6 +1,6 @@
 """Wrapper to Krylov subspace methods from SciPy."""
 
-from typing import Optional, Union
+from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
@@ -54,11 +54,11 @@ try:
         def __init__(
             self,
             A: sps.csc_matrix,
-            field_ises: Optional[
-                list[tuple[str, Union[PETSc.IS, npt.NDArray[np.int32]]]]
-            ] = None,
-            nullspace: Optional[list[np.ndarray]] = None,
-            appctx: dict = None,
+            field_ises: (
+                list[tuple[str, PETSc.IS | npt.NDArray[np.int32]]] | None
+            ) = None,
+            nullspace: list[np.ndarray] | None = None,
+            appctx: dict | None = None,
             solver_prefix: str = "petsc_solver_",
         ) -> None:
             """
@@ -68,7 +68,7 @@ try:
             ----------
             A : sps.csc_matrix
                 Matrix to solve
-            field_ises : Optional[list[tuple[str,PETSc.IS]]], optional
+            field_ises : list[tuple[str,PETSc.IS]], optional
                 Fields index sets, by default None.
                 This tells how to partition the matrix in blocks for field split
                 (block-based) preconditioners.
@@ -79,7 +79,7 @@ try:
                 [('0',is_0),('1',is_1)]
                 Example with numpy array:
                 [('flux',np.array([0,1,2],np.int32)),('pressure',np.array([3,4,5],np.int32))]
-            nullspace : Optional[list[np.ndarray]], optional
+            nullspace : list[np.ndarray], optional
                 Nullspace vectors, by default None
             appctx : dict, optional
                 Application context, by default None.

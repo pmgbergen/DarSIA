@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import tracemalloc
 import warnings
-from typing import Optional, override
+from typing import override
 
 import numpy as np
 import scipy.sparse as sps
@@ -25,7 +25,7 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
     def __init__(
         self,
         grid: darsia.Grid,
-        weight: Optional[darsia.Image] = None,
+        weight: darsia.Image | None = None,
         options: dict = {},
     ) -> None:
         """Initialise the Bregman solver.

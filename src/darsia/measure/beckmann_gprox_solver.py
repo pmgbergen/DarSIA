@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import tracemalloc
 import warnings
-from typing import Optional, override
+from typing import override
 
 import numpy as np
 import pyamg
@@ -27,7 +27,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     def __init__(
         self,
         grid: darsia.Grid,
-        weight: Optional[darsia.Image] = None,
+        weight: darsia.Image | None = None,
         options: dict = {},
     ) -> None:
         """Initialize the GProx solver.
@@ -62,7 +62,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         """np.ndarray: voxel size"""
 
         self.weight = weight
-        """Optional[darsia.Image]: weight"""
+        """darsia.Image | None: weight"""
         # Gprox solves the unweighted Beckmann problem. A weight is therefore only
         # admissible if it is the uniform unit weight (equivalent to no weight), in
         # any of the formats accepted by the other solvers: None, a scalar field of
@@ -120,14 +120,14 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         self._setup_discretization()
 
     @staticmethod
-    def _is_unit_weight(weight: Optional[darsia.Image]) -> bool:
+    def _is_unit_weight(weight: darsia.Image | None) -> bool:
         """Check whether a weight is the trivial uniform unit weight.
 
         Accepts the formats used by the other solvers: None, a scalar field
         (rows, cols), or a (diagonal) tensor field (rows, cols, dim).
 
         Args:
-            weight (Optional[darsia.Image]): weight to inspect.
+            weight (darsia.Image | None): weight to inspect.
 
         Returns:
             bool: True if the weight is equal to 1.0 everywhere (or None).
@@ -687,7 +687,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         linear_solver_type: str = "cg",
         linear_solver_rtol: float = 1e-6,
         linear_solver_maxiter: int = 100,
-        permeability_faces: Optional[np.ndarray] = None,
+        permeability_faces: np.ndarray | None = None,
     ):
         """Return a Poisson solver of the requested type.
 

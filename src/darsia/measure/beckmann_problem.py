@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 from abc import abstractmethod
 from enum import StrEnum
-from typing import Optional
 
 import numpy as np
 import scipy.sparse as sps
@@ -61,7 +60,7 @@ class BeckmannProblem(darsia.EMD):
     def __init__(
         self,
         grid: darsia.Grid,
-        weight: Optional[darsia.Image] = None,
+        weight: darsia.Image | None = None,
         options: dict = {},
     ) -> None:
         """Initialise the variational Wasserstein distance.
@@ -847,7 +846,7 @@ class BeckmannProblem(darsia.EMD):
         self,
         matrix: sps.csc_matrix,
         rhs: np.ndarray,
-        previous_solution: Optional[np.ndarray] = None,
+        previous_solution: np.ndarray | None = None,
         reuse_solver: bool = False,
     ) -> tuple:
         """Solve the linear system.

@@ -5,7 +5,6 @@ from __future__ import annotations
 import warnings
 from abc import abstractmethod
 from enum import StrEnum
-from typing import Optional
 from warnings import warn
 
 import numpy as np
@@ -35,7 +34,7 @@ class BeckmannLinearSolver:
         self,
         A: sps.csr_matrix,
         b: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> tuple[np.ndarray, dict]:
         """Solve linear system Ax = b.
 
@@ -45,7 +44,7 @@ class BeckmannLinearSolver:
             System matrix.
         b : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -66,7 +65,7 @@ class BeckmannDirectSolver(BeckmannLinearSolver):
     """
 
     def __init__(self, options: dict) -> None:
-        self.linear_solver: Optional[sps.linalg.splu] = None
+        self.linear_solver: sps.linalg.splu | None = None
         """Initialize direct solver."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
@@ -136,7 +135,7 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
         }
         """dict: options for the iterative linear solver"""
 
-        self.linear_solver: Optional[pyamg.amg_core.solve] = None
+        self.linear_solver: pyamg.amg_core.solve | None = None
         """Initialize AMG solver."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
@@ -149,7 +148,7 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b using an AMG solver.
 
@@ -157,7 +156,7 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
         ----------
         rhs : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -209,7 +208,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         }
         """dict: options for the iterative linear solver"""
 
-        self.linear_solver: Optional[linalg.CG] = None
+        self.linear_solver: linalg.CG | None = None
         """Initialize CG solver with AMG preconditioner."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
@@ -239,7 +238,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b using a CG solver with AMG preconditioner.
 
@@ -247,7 +246,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         ----------
         rhs : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -327,7 +326,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b using an AMG solver.
 
@@ -335,7 +334,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         ----------
         rhs : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -450,13 +449,13 @@ class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b KSP block solver.
 
         Args:
             rhs (np.ndarray): right hand side
-            x0 (Optional[np.ndarray]): initial guess
+            x0 (np.ndarray, optional): initial guess
 
         Returns:
             np.ndarray: solution
@@ -481,8 +480,8 @@ class BeckmannLinearSolverFactory:
     def create(
         solver_type: BeckmannLinearSolverType,
         options: dict,
-        flux_indices: Optional[np.ndarray] = None,
-        pressure_indices: Optional[np.ndarray] = None,
+        flux_indices: np.ndarray | None = None,
+        pressure_indices: np.ndarray | None = None,
     ) -> BeckmannLinearSolver:
         """Factory method to create a linear solver for Beckmann's problem.
 
