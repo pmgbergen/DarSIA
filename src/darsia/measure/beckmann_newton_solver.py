@@ -160,10 +160,20 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
 
         # Newton iteration
         iter = 0
+        # Cache of the dissipation at the end of the previous iteration: at the
+        # top of iteration n, old_solution is exactly the solution left over
+        # from the end of iteration n-1, so old_distance is just that
+        # iteration's already-computed distance -- reuse it instead of paying
+        # for another (expensive) l1_dissipation() call. None only before the
+        # very first iteration, where there is no previous value to reuse.
+        cached_distance = None
         for iter in range(self.convergence_criteria.num_iter):
             # Keep track of old flux and distance
             old_solution = solution.copy()
-            old_distance = self.l1_dissipation(self.flux_view(old_solution))
+            if cached_distance is None:
+                old_distance = self.l1_dissipation(self.flux_view(old_solution))
+            else:
+                old_distance = cached_distance
 
             # Assemble linear problem in Newton step. compute_residual() and
             # compute_jacobian() both internally rebuild exact_linearization(solution)
@@ -207,6 +217,7 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
             flux = self.flux_view(solution)
             pressure = self.pressure_view(solution)
             distance = self.l1_dissipation(flux)
+            cached_distance = distance
 
             # Update statistics
             timings["time_assemble"] = time_assemble
