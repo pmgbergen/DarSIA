@@ -17,10 +17,6 @@ kernels, a primal-dual method); only the calls change:
   axis gives the 2D result in each slice), and refuses a mu or ell per pixel;
 - split Bregman takes 8-bit images (scaled to [0, 1], as scikit-image) and computes in
   float32 for float32 input.
-
-Tests marked ``xfail(strict=True)`` fail with today's code for the reason they name,
-and pass once it is removed; strict, so pytest reports the fix and the marker comes
-off. Each names the exception it expects, so a failure of another kind still fails.
 """
 
 import numpy as np
@@ -35,10 +31,6 @@ LENGTH = 1.5
 """The length mu / omega [px]."""
 EXPECTED = 1 - 2 * LENGTH / RADIUS
 """The value inside the disk after isotropic TV: 0.8."""
-CHECKERBOARD = (
-    "one Jacobi sweep per Bregman iteration (the default solver) leaves a checkerboard "
-    "where omega = 0"
-)
 
 
 def _disk(position: str) -> tuple[np.ndarray, np.ndarray]:
@@ -143,12 +135,11 @@ def test_split_bregman_reaches_the_minimum():
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=CHECKERBOARD)
 def test_tv_inpainting_of_constant_data_gives_the_constant():
     """With omega = 0 in the holes and the data 1 elsewhere, the minimizer is 1
     everywhere (no total variation, no data error), with the default solver and number
-    of iterations. Off by 1.1 today (one Jacobi sweep); 6e-4 with one red-black
-    Gauss-Seidel sweep."""
+    of iterations. One Jacobi sweep per Bregman iteration leaves a checkerboard there
+    (off by 1.1); the default, one red-black Gauss-Seidel sweep, gives 6e-4."""
     pores = _pores((48, 48))
     data = np.where(pores, 1.0, 0.0)
     restored = darsia.split_bregman_tvd(data, mu=0.5, omega=pores * 1.0, ell=1.0)
@@ -164,7 +155,7 @@ def test_split_bregman_call_does_not_depend_on_earlier_calls():
         signal, mu=0.1, ell=0.11, max_num_iter=10
     )
     with_a_fresh_solver = darsia.split_bregman_tvd(
-        signal, mu=0.1, ell=0.11, max_num_iter=10, solver=darsia.Jacobi()
+        signal, mu=0.1, ell=0.11, max_num_iter=10, solver=darsia.GaussSeidel()
     )
     np.testing.assert_allclose(after_another_call, with_a_fresh_solver)
 
