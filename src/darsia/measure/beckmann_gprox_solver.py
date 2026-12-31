@@ -30,6 +30,30 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         weight: Optional[darsia.Image] = None,
         options: dict = {},
     ) -> None:
+        """Initialize the GProx solver.
+
+        Parameters
+        ----------
+        grid : darsia.Grid
+            Tensor grid associated with the images.
+        weight : darsia.Image, optional
+            Weight; only a uniform unit weight (or None) is supported.
+        options : dict, optional
+            Solver options. The two Poisson solvers are set with these keys, with
+            defaults::
+
+                poisson_solver (str)          "cg"  unweighted Poisson of every
+                                                    PDHG iteration: "cg", "ksp",
+                                                    "dct"
+                poisson_solver_options        {}    "rtol" (1e-6), "maxiter" (100)
+                tdens_poisson_solver (str)    "cg"  transport-density-weighted
+                                                    Poisson of the Kantorovich
+                                                    potential: "cg", "ksp"
+                tdens_poisson_solver_options  {}    "rtol" (1e-6), "maxiter" (100)
+
+            ``linear_solver`` and ``linear_solver_options``, read by the Newton and
+            Bregman solvers, are ignored here (with a ``FutureWarning``).
+        """
         # Cache geometrical infos
         self.grid = grid
         """darsia.Grid: grid"""
@@ -185,6 +209,16 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         # Poisson solved every PDHG iteration, and ``tdens_poisson_solver``
         # for the transport-density-weighted Poisson (used inside
         # :meth:`compute_kantorovich_potential`).
+        if "linear_solver" in self.options or "linear_solver_options" in self.options:
+            # Read by gprox on dev; now only by the Newton and Bregman solvers
+            warnings.warn(
+                "GProx ignores 'linear_solver' and 'linear_solver_options'. Set its "
+                "Poisson solvers with 'poisson_solver' / 'poisson_solver_options' "
+                "(every PDHG iteration) and 'tdens_poisson_solver' / "
+                "'tdens_poisson_solver_options' (Kantorovich potential).",
+                FutureWarning,
+                stacklevel=3,  # the caller of __init__
+            )
         poisson_solver_type = self.options.get("poisson_solver", "cg")
         poisson_solver_options = self.options.get("poisson_solver_options", {})
         rtol = poisson_solver_options.get("rtol", 1e-6)

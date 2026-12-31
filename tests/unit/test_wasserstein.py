@@ -178,8 +178,12 @@ if HAVE_PETSC:
 
 solvers_gprox = [
     {
-        "linear_solver": "cg",
-        "linear_solver_options": {
+        "poisson_solver": "cg",
+        "poisson_solver_options": {
+            "rtol": 1e-8,
+        },
+        "tdens_poisson_solver": "cg",
+        "tdens_poisson_solver_options": {
             "rtol": 1e-8,
         },
     }
@@ -187,11 +191,13 @@ solvers_gprox = [
 if HAVE_PETSC:
     solvers_gprox += [
         {
-            "linear_solver": "ksp",
-            "linear_solver_options": {
+            "poisson_solver": "ksp",
+            "poisson_solver_options": {
                 "rtol": 1e-8,
-                "approach": "cg",
-                "pc_type": "hypre",
+            },
+            "tdens_poisson_solver": "ksp",
+            "tdens_poisson_solver_options": {
+                "rtol": 1e-8,
             },
         },
     ]
@@ -298,6 +304,13 @@ def test_gprox(dim, s_key):
     assert np.isclose(distance, true_distance[dim], rtol=5e-2)
     assert info["converged"]
     assert_normalized_potential(info)
+
+
+def test_gprox_warns_on_linear_solver_keys():
+    """GProx warns that it ignores linear_solver; it reads poisson_solver."""
+    grid = darsia.generate_grid(src_image[2])
+    with pytest.warns(FutureWarning, match="poisson_solver"):
+        darsia.BeckmannGproxPGHDSolver(grid, options={"linear_solver": "cg"})
 
 
 # ! ---- DCT solver (2d only) ----
