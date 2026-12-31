@@ -14,7 +14,9 @@ kernels, a primal-dual method); only the calls change:
 - a call does not depend on the calls before it;
 - split Bregman refuses a field with channels;
 - isotropic split Bregman takes float32 and any dim (a field constant along the third
-  axis gives the 2D result in each slice), and refuses a mu or ell per pixel.
+  axis gives the 2D result in each slice), and refuses a mu or ell per pixel;
+- split Bregman takes 8-bit images (scaled to [0, 1], as scikit-image) and computes in
+  float32 for float32 input.
 
 Tests marked ``xfail(strict=True)`` fail with today's code for the reason they name,
 and pass once it is removed; strict, so pytest reports the fix and the marker comes
@@ -23,6 +25,7 @@ off. Each names the exception it expects, so a failure of another kind still fai
 
 import numpy as np
 import pytest
+import skimage
 
 import darsia
 
@@ -226,3 +229,55 @@ def test_isotropic_split_bregman_in_3d():
     stacked = restore(np.repeat(field[:, :, None], 3, axis=2))
     planar = np.broadcast_to(restore(field)[:, :, None], stacked.shape)
     np.testing.assert_allclose(stacked, planar, atol=1e-6)
+
+
+@pytest.mark.parametrize("isotropic", [True, False])
+def test_split_bregman_takes_8_bit_input(isotropic):
+    """An 8-bit image is scaled to [0, 1] as in scikit-image: the result is the one of
+    the scaled image, back in 8 bits."""
+    cols = np.indices((16, 16))[1]
+    noise = np.random.default_rng(2).standard_normal((16, 16))
+    field = skimage.img_as_ubyte(np.clip(0.2 + 0.6 * (cols < 7) + 0.05 * noise, 0, 1))
+
+    def restore(values: np.ndarray) -> np.ndarray:
+        return darsia.split_bregman_tvd(
+            values, mu=0.1, isotropic=isotropic, max_num_iter=5, solver=darsia.Jacobi()
+        )
+
+    restored = restore(field)
+    assert restored.dtype == np.uint8
+    np.testing.assert_array_equal(
+        restored, skimage.img_as_ubyte(restore(skimage.img_as_float(field)))
+    )
+
+
+class _RecordingJacobi(darsia.Jacobi):
+    """``darsia.Jacobi`` that records the dtypes of its input and result."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.dtypes: set[np.dtype] = set()
+
+    def __call__(self, x0: np.ndarray, rhs: np.ndarray, h: float = 1.0) -> np.ndarray:
+        result = super().__call__(x0=x0, rhs=rhs, h=h)
+        self.dtypes |= {x0.dtype, rhs.dtype, result.dtype}
+        return result
+
+
+@pytest.mark.parametrize("isotropic", [True, False])
+def test_split_bregman_works_in_float32(isotropic):
+    """float32 input stays float32 throughout: neither a float64 array omega nor an
+    np.float64 mu promotes the arrays of the inner solver."""
+    signal = np.random.default_rng(3).random((16, 16)).astype(np.float32)
+    omega = np.random.default_rng(4).random((16, 16)) + 0.5
+    solver = _RecordingJacobi()
+    restored = darsia.split_bregman_tvd(
+        signal,
+        mu=np.float64(0.1),
+        omega=omega,
+        isotropic=isotropic,
+        max_num_iter=3,
+        solver=solver,
+    )
+    assert solver.dtypes == {np.dtype(np.float32)}
+    assert restored.dtype == np.float32
