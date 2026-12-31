@@ -83,6 +83,7 @@ Linear solvers
 
    Solver
    CG
+   GaussSeidel
    Jacobi
    MG
 
