@@ -165,10 +165,14 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
             old_solution = solution.copy()
             old_distance = self.l1_dissipation(self.flux_view(old_solution))
 
-            # Assemble linear problem in Newton step
+            # Assemble linear problem in Newton step. compute_residual() and
+            # compute_jacobian() both internally rebuild exact_linearization(solution)
+            # from scratch; since they are evaluated at the same (pre-step) solution
+            # here, build it once and derive the residual from it directly (same
+            # formula as optimality_conditions) instead of paying for assembly twice.
             tic = time.time()
-            residual = self.compute_residual(solution, beckmann_problem_rhs)
             jacobian = self.compute_jacobian(solution)
+            residual = jacobian.dot(solution) - beckmann_problem_rhs
             time_assemble = time.time() - tic
 
             # Solve linear system for the update. It is possible that the linear

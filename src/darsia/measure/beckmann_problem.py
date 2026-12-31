@@ -9,9 +9,30 @@ from typing import Optional
 
 import numpy as np
 import scipy.sparse as sps
+import scipy.sparse.linalg as spsla
 from scipy.stats import hmean
 
 import darsia
+
+
+class _FluxBlockILUInverse:
+    """Thin A^-1 surrogate wrapping an incomplete LU/Cholesky factorization.
+
+    Exposes a ``.dot()`` method so it is a drop-in replacement for the
+    ``sps.diags`` Jacobi surrogate wherever only matrix-vector application is
+    required (i.e. everywhere except the explicit Schur complement product,
+    which keeps the diagonal surrogate).
+    """
+
+    def __init__(self, matrix: sps.csc_matrix, options: dict) -> None:
+        self._ilu = spsla.spilu(
+            matrix.tocsc(),
+            drop_tol=options.get("drop_tol", 1e-4),
+            fill_factor=options.get("fill_factor", 10),
+        )
+
+    def dot(self, vector: np.ndarray) -> np.ndarray:
+        return self._ilu.solve(vector)
 
 
 class L1Mode(StrEnum):
@@ -271,7 +292,28 @@ class BeckmannProblem(darsia.EMD):
             """np.ndarray: face weights"""
         else:
             self.cell_weights = self.weight.img
-            self.face_weights = self._harmonic_average(self.cell_weights)
+            if len(
+                self.cell_weights.shape
+            ) == self.grid.dim + 2 and self.cell_weights.shape[-2:] == (
+                self.grid.dim,
+                self.grid.dim,
+            ):
+                # Fully anisotropic (possibly non-diagonal/rotated) weight
+                # tensor: self.face_weights is only used by the lumped/TPFA
+                # mobility machinery (_compute_face_weight) and to build an
+                # initial flux guess (darcy_init), neither of which can
+                # represent off-diagonal coupling anyway -- approximate with
+                # the tensor's own diagonal, reusing the already-validated
+                # per-direction harmonic-averaging path below. The true full
+                # tensor physics is only carried through the consistent RT0
+                # path, see _true_rt0_weighted_mass_matrix_faces.
+                diag = np.stack(
+                    [self.cell_weights[..., d, d] for d in range(self.grid.dim)],
+                    axis=-1,
+                )
+                self.face_weights = self._harmonic_average(diag)
+            else:
+                self.face_weights = self._harmonic_average(self.cell_weights)
 
     def _setup_discretization(self) -> None:
         """Setup of fixed discretization operators."""
@@ -304,6 +346,9 @@ class BeckmannProblem(darsia.EMD):
         """sps.csc_matrix: mass matrix on cells: flat pressures -> flat pressures"""
 
         lumping = self.options.get("lumping", True)
+        self.lumping = lumping
+        """bool: whether the face mass matrix is lumped (TPFA-equivalent, diagonal)
+        or the consistent (non-lumped) RT0 mass matrix."""
 
         self.weighted_mass_matrix_faces_init = sps.diags(
             self.face_weights, format="csc"
@@ -436,6 +481,21 @@ class BeckmannProblem(darsia.EMD):
         self.formulation: str = self.options.get("formulation", "pressure")
         """str: formulation type"""
 
+        # Surrogate for the inverse of the flux-flux block A, used only for the
+        # final flux back-substitution (_compute_flux_update). The Schur
+        # complement itself always keeps the cheap diagonal/Jacobi
+        # approximation of A^-1 (exact for the lumped/FACE_BASED case, forming
+        # it with anything richer would require applying A^-1 to every column
+        # of D^T, which is intractable for RT0's non-diagonal A on large
+        # grids). "diag" reproduces the previous behavior exactly;
+        # "ilu"/"icc" factorize A once per Newton iteration (single rhs solve,
+        # cheap) to recover a more accurate flux given the (still
+        # diagonal-Schur-based) pressure solution.
+        self.flux_inv_mode: str = self.options.get("flux_inv_mode", "diag")
+        """str: surrogate used for the flux-block inverse in flux recovery"""
+        self.flux_inv_options: dict = self.options.get("flux_inv_options", {})
+        """dict: options forwarded to scipy.sparse.linalg.spilu"""
+
     def _setup_acceleration(self) -> None:
         """Setup of acceleration methods."""
 
@@ -554,9 +614,14 @@ class BeckmannProblem(darsia.EMD):
 
         """
         flux = self.flux_view(solution)
-        face_weights, face_weights_inv = self._compute_face_weight(flux)
-        weight = sps.diags(face_weights)
-        return self.broken_darcy_with_custom_flux_block(weight * self.mass_matrix_faces)
+        if self.lumping:
+            face_weights, face_weights_inv = self._compute_face_weight(flux)
+            weight = sps.diags(face_weights)
+            flux_flux_block = weight * self.mass_matrix_faces
+        else:
+            cell_mobility = self._compute_cell_mobility(flux)
+            flux_flux_block = self._true_rt0_weighted_mass_matrix_faces(cell_mobility)
+        return self.broken_darcy_with_custom_flux_block(flux_flux_block)
 
     def optimality_conditions(
         self,
@@ -630,8 +695,15 @@ class BeckmannProblem(darsia.EMD):
             self.grid.dim,
             self.grid.dim,
         ):
-            # Fully anisotropic weight tensor
-            raise NotImplementedError("Need to apply matrix vector product.")
+            # Fully anisotropic (possibly non-diagonal/rotated) weight tensor:
+            # self.cell_weights stores the forward metric G (SPD) per cell.
+            # With G = L L^T (Cholesky), ||L^T v|| = sqrt(v^T G v),
+            # generalizing the diagonal case's elementwise cell_flux *
+            # cell_weights (the G = diag(cell_weights**2) case) to a genuine
+            # matrix-vector product.
+            L = np.linalg.cholesky(self.cell_weights)
+            LT = np.swapaxes(L, -1, -2)
+            return np.einsum("...ij,...j->...i", LT, cell_flux)
         else:
             raise NotImplementedError("Dimension not supported.")
 
@@ -846,10 +918,60 @@ class BeckmannProblem(darsia.EMD):
                 self._setup_face_reconstruction()
             full_face_flux = self.face_reconstruction(flat_flux)
 
-            # Determine the l2 norm of the fluxes on the faces
-            weighted_face_flux = darsia.array_product(
-                harm_avg_face_weights, full_face_flux
-            )
+            # Determine the l2 norm of the fluxes on the faces.
+            #
+            # BUGFIX (anisotropic/diagonal-tensor weights), found 2026-12-23:
+            # for a genuinely anisotropic weight (self.cell_weights has one
+            # value per Cartesian direction, not a single scalar), the
+            # |weight * flux| norm below needs EACH component of the
+            # reconstructed vector flux scaled by its OWN matching weight
+            # component -- exactly as cell_weighted_flux() already does at
+            # the cell level for CELL_BASED*/SUBCELL_BASED modes -- rather
+            # than multiplying the WHOLE vector by the single
+            # orientation-matching scalar `harm_avg_face_weights` (correct
+            # only when the weight is isotropic, i.e. direction-independent,
+            # which silently held for every run before this fix since no
+            # prior experiment used a true per-direction-anisotropic
+            # weight). Using the single scalar there made the discrete
+            # solution converge to the WRONG continuum problem whenever the
+            # weight was genuinely anisotropic: error_w1/error_pot stopped
+            # shrinking under mesh refinement entirely (confirmed via a
+            # convergence sweep with an xperm != yperm layer test case),
+            # even though the isotropic path (used throughout the existing
+            # campaign) was and remains completely unaffected.
+            if (
+                len(self.cell_weights.shape) == self.grid.dim + 1
+                and self.cell_weights.shape[-1] == self.grid.dim
+            ):
+                # Anisotropic, diagonal weight tensor: average EACH component
+                # to EVERY face independently of that face's own orientation.
+                # cell_to_face_average(), given a plain scalar (grid.dim-
+                # dimensional) slice, applies it identically to all
+                # orientations via each face's own actual neighbour
+                # connectivity -- exactly the orientation-agnostic averaging
+                # needed here (as opposed to self._harmonic_average(), which
+                # for a vector-shaped input picks only the single component
+                # matching each face's own orientation).
+                face_weight_components = np.stack(
+                    [
+                        1.0
+                        / darsia.cell_to_face_average(
+                            self.grid,
+                            1.0 / self.cell_weights[..., i],
+                            mode="harmonic",
+                        )
+                        for i in range(self.grid.dim)
+                    ],
+                    axis=1,
+                )
+                weighted_face_flux = face_weight_components * full_face_flux
+            else:
+                # Isotropic (possibly spatially-varying, scalar) weight:
+                # unchanged -- a single value applies identically to every
+                # component, so the orientation-matching scalar is exact.
+                weighted_face_flux = darsia.array_product(
+                    harm_avg_face_weights, full_face_flux
+                )
             norm_weighted_face_flux = np.linalg.norm(weighted_face_flux, 2, axis=1)
             # Avoid division by zero (this safeguard existed in the pre-refactor code
             # and was lost in the split into beckmann_problem.py).
@@ -864,6 +986,165 @@ class BeckmannProblem(darsia.EMD):
             raise ValueError(f"Mobility mode {self.mobility_mode} not supported.")
 
         return face_weights, face_weights_inv
+
+    def _compute_cell_mobility(self, flat_flux: np.ndarray) -> np.ndarray:
+        """Effective mobility weight**2 / |weight * flux|, kept PER CELL.
+
+        Needed (instead of the per-face reduction in _compute_face_weight) to
+        correctly weight the consistent (non-lumped) RT0 mass matrix: that
+        matrix's local block lives on individual cells, coupling a cell's own
+        pair of same-direction faces, so the nonlinear coefficient must be
+        folded in at assembly time, per cell, before summing into the global
+        matrix -- see _true_rt0_weighted_mass_matrix_faces. (Left-multiplying
+        the already-assembled, non-diagonal matrix by a per-FACE diagonal, as
+        done for the lumped/diagonal case in _compute_face_weight, silently
+        breaks the symmetric mixed-FEM structure and was found to diverge
+        under mesh refinement, 2026-12-28.)
+
+        Returns:
+            np.ndarray: cell mobility, same shape as self.cell_weights
+
+        """
+        weighted_cell_flux_norm = self.transport_density(
+            flat_flux, weighted=True, flatten=False
+        )
+        regularized_weighted_cell_flux_norm = np.maximum(
+            weighted_cell_flux_norm, self.regularization
+        )
+        if len(self.cell_weights.shape) == self.grid.dim:
+            return self.cell_weights**2 / regularized_weighted_cell_flux_norm
+        elif len(
+            self.cell_weights.shape
+        ) == self.grid.dim + 2 and self.cell_weights.shape[-2:] == (
+            self.grid.dim,
+            self.grid.dim,
+        ):
+            # Fully anisotropic (possibly non-diagonal/rotated) weight
+            # tensor: cell_weights stores the forward metric G per cell; the
+            # RT0 mobility tensor is G / |flux|_G, generalizing the diagonal
+            # case's cell_weights**2 / norm (there cell_weights**2 = diag(G)).
+            return self.cell_weights / regularized_weighted_cell_flux_norm[
+                ..., np.newaxis, np.newaxis
+            ]
+        else:
+            return self.cell_weights**2 / regularized_weighted_cell_flux_norm[
+                ..., np.newaxis
+            ]
+
+    def _true_rt0_weighted_mass_matrix_faces(
+        self, cell_mobility: np.ndarray
+    ) -> sps.csc_matrix:
+        """Consistent (non-lumped) RT0 mass matrix on faces, weighted by a
+        per-cell (optionally per-direction) mobility coefficient.
+
+        Scales each cell's local RT0 block (see darsia.FVMass, lumping=False)
+        by that cell's OWN mobility value before summing into the global
+        matrix, so that the result is the properly assembled mixed-FEM
+        bilinear form ``sum_cells |cell| * mobility(cell) * [[1/3,1/6],[1/6,1/3]]``
+        -- as opposed to post-multiplying the unweighted matrix by a per-face
+        diagonal, which is only valid when the unweighted matrix is itself
+        diagonal (the lumped case).
+
+        Args:
+            cell_mobility (np.ndarray): per-cell mobility, shape grid.shape or
+                grid.shape + (grid.dim,) for a direction-dependent coefficient.
+
+        Returns:
+            sps.csc_matrix: weighted, consistent mass matrix on faces
+
+        """
+        grid = self.grid
+        cell_measure = np.prod(grid.voxel_size)
+        isotropic = cell_mobility.ndim == grid.dim
+        full_tensor = cell_mobility.ndim == grid.dim + 2 and cell_mobility.shape[
+            -2:
+        ] == (grid.dim, grid.dim)
+
+        rows = []
+        cols = []
+        data = []
+        face0_by_dir = []
+        face1_by_dir = []
+        mask0_by_dir = []
+        mask1_by_dir = []
+        for d in range(grid.dim):
+            face0 = grid.reverse_connectivity[d, :, 0]
+            face1 = grid.reverse_connectivity[d, :, 1]
+            mask0 = face0 >= 0
+            mask1 = face1 >= 0
+            mask_both = mask0 & mask1
+            face0_by_dir.append(face0)
+            face1_by_dir.append(face1)
+            mask0_by_dir.append(mask0)
+            mask1_by_dir.append(mask1)
+
+            if isotropic:
+                w = cell_mobility.ravel("F")
+            elif full_tensor:
+                # Same-direction coefficient = the tensor's own diagonal
+                # entry for that direction, exactly as in the diagonal case.
+                w = cell_mobility[..., d, d].ravel("F")
+            else:
+                w = cell_mobility[..., d].ravel("F")
+            diag_coeff = w * cell_measure / 3.0
+            offdiag_coeff = w * cell_measure / 6.0
+
+            rows.append(face0[mask0])
+            cols.append(face0[mask0])
+            data.append(diag_coeff[mask0])
+
+            rows.append(face1[mask1])
+            cols.append(face1[mask1])
+            data.append(diag_coeff[mask1])
+
+            rows.append(face0[mask_both])
+            cols.append(face1[mask_both])
+            data.append(offdiag_coeff[mask_both])
+
+            rows.append(face1[mask_both])
+            cols.append(face0[mask_both])
+            data.append(offdiag_coeff[mask_both])
+
+        if full_tensor:
+            # Cross-direction coupling (needed for a genuinely non-diagonal,
+            # e.g. rotated, tensor): for axis-aligned RT0, the component in
+            # direction d depends only on the coordinate x_d (linear) and is
+            # constant in every other direction, so the double integral of
+            # v_{d1}(x_{d1}) * v_{d2}(x_{d2}) over the cell factors (Fubini)
+            # into the product of two 1d integrals, each equal to the average
+            # of the two bounding face values times the cell's extent in that
+            # direction. Expanding gives the SAME coefficient
+            # G_{d1,d2} * cell_measure / 4 for all four combinations of
+            # (face0/face1 in direction d1) x (face0/face1 in direction d2).
+            for d1 in range(grid.dim):
+                for d2 in range(d1 + 1, grid.dim):
+                    w_cross = (
+                        cell_mobility[..., d1, d2].ravel("F") * cell_measure / 4.0
+                    )
+                    for f1, m1 in zip(
+                        (face0_by_dir[d1], face1_by_dir[d1]),
+                        (mask0_by_dir[d1], mask1_by_dir[d1]),
+                    ):
+                        for f2, m2 in zip(
+                            (face0_by_dir[d2], face1_by_dir[d2]),
+                            (mask0_by_dir[d2], mask1_by_dir[d2]),
+                        ):
+                            mask = m1 & m2
+                            rows.append(f1[mask])
+                            cols.append(f2[mask])
+                            data.append(w_cross[mask])
+
+                            rows.append(f2[mask])
+                            cols.append(f1[mask])
+                            data.append(w_cross[mask])
+
+        return sps.csc_matrix(
+            (
+                np.concatenate(data),
+                (np.concatenate(rows), np.concatenate(cols)),
+            ),
+            shape=(grid.num_faces, grid.num_faces),
+        )
 
     # ! ---- Linear solver and Schur complement reduction ----
 
@@ -1088,8 +1369,12 @@ class BeckmannProblem(darsia.EMD):
         reduced_residual = residual[self.reduced_system_slice].copy()
         reduced_residual -= self.D.dot(J_inv.dot(residual[self.flux_slice]))
 
+        # Surrogate for A^-1 used only in flux recovery (_compute_flux_update);
+        # the Schur complement above always keeps the diagonal J_inv.
+        self.flux_recovery_inv = self._build_flux_recovery_inv(jacobian, J_inv)
+
         return reduced_jacobian, reduced_residual, J_inv
-    
+
     def eliminate_flux_lhs(self, jacobian: sps.csc_matrix) -> tuple:
         """Eliminate the flux block from the jacobian and residual.
 
@@ -1115,6 +1400,10 @@ class BeckmannProblem(darsia.EMD):
         # Gauss eliminiation on matrices
         reduced_jacobian = self.jacobian_subblock + schur_complement
 
+        # Surrogate for A^-1 used only in flux recovery (_compute_flux_update);
+        # the Schur complement above always keeps the diagonal J_inv.
+        self.flux_recovery_inv = self._build_flux_recovery_inv(jacobian, J_inv)
+
         return reduced_jacobian, J_inv
 
     def eliminate_flux_rhs(self, J_inv: sps.diags, residual: np.ndarray) -> np.ndarray:
@@ -1122,6 +1411,26 @@ class BeckmannProblem(darsia.EMD):
         reduced_residual = residual[self.reduced_system_slice].copy()
         reduced_residual -= self.D.dot(J_inv.dot(residual[self.flux_slice]))
         return reduced_residual
+
+    def _build_flux_recovery_inv(self, jacobian: sps.csc_matrix, J_inv_diag: sps.diags):
+        """Build the A^-1 surrogate used for flux recovery.
+
+        Defaults to the same diagonal/Jacobi surrogate used for the Schur
+        complement (exact previous behavior). With ``flux_inv_mode`` set to
+        "ilu" or "icc", factorizes the true flux-flux block A once (a single
+        rhs solve downstream is cheap, unlike applying it to every column of
+        D^T as the Schur complement would require) to recover a more accurate
+        flux given the pressure solution.
+        """
+        if self.flux_inv_mode == "diag":
+            return J_inv_diag
+        elif self.flux_inv_mode in ("ilu", "icc"):
+            flux_block = jacobian[self.flux_slice, self.flux_slice]
+            return _FluxBlockILUInverse(flux_block, self.flux_inv_options)
+        else:
+            raise NotImplementedError(
+                f"flux_inv_mode {self.flux_inv_mode!r} not implemented."
+            )
 
 
 
@@ -1376,7 +1685,7 @@ class BeckmannProblem(darsia.EMD):
 
         """
         rhs_flux = rhs[self.flux_slice]
-        return self.matrix_flux_inv.dot(
+        return self.flux_recovery_inv.dot(
             rhs_flux + self.DT.dot(solution[self.reduced_system_slice])
         )
 

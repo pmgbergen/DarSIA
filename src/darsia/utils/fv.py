@@ -75,83 +75,70 @@ class FVMass:
                 volume_scaling = np.ones(grid.num_faces, dtype=float)
                 mass_matrix = sps.diags(np.prod(grid.voxel_size) * volume_scaling)
             else:
-                raise NotImplementedError
+                # True (consistent, non-lumped) RT0 mass matrix on faces, assembled
+                # cell by cell. FIX (2026-12-28): the previous version of this branch
+                # referenced grid attributes that were never defined anywhere
+                # (grid.inner_cells_with_vertical_faces,
+                # grid.connectivity_cell_to_vertical_face, ...) and unconditionally
+                # raised NotImplementedError -- this branch had never actually run.
+                #
+                # On an axis-aligned Cartesian cell, the RT0 basis function for a
+                # face normal to axis d is linear in the normal direction and
+                # constant in every tangential direction (tensor-product
+                # construction). Its local overlap integral with the basis function
+                # of the OTHER face of the same cell normal to the same axis d is
+                # the standard 1d/P1-type mass matrix scaled by the cell volume:
+                #   |cell| * [[1/3, 1/6], [1/6, 1/3]]
+                # Faces of a cell normal to DIFFERENT axes are exactly L2-orthogonal
+                # for this unweighted (scalar) mass matrix, since one basis function
+                # is identically zero in the component where the other is nonzero.
+                # (A genuinely anisotropic/off-diagonal weight tensor would couple
+                # them -- not needed here, since any such weighting is applied
+                # downstream as a per-face scalar mobility, see
+                # BeckmannProblem._compute_face_weight.)
+                #
+                # Assembly sums the contribution of each cell's local block into the
+                # global matrix; an interior face is shared by two cells, so its
+                # diagonal entry naturally accumulates 2 * |cell|/3 (duplicate
+                # (row, col) triplets are summed by the sps.csc_matrix constructor).
+                # This reproduces exactly the lumped diagonal above as the row sum:
+                # 2*(|cell|/3) + 2*(|cell|/6) = |cell|.
+                cell_measure = np.prod(grid.voxel_size)
+                diag_coeff = cell_measure / 3.0
+                offdiag_coeff = cell_measure / 6.0
 
-                # Define true RT0 mass matrix on faces: flat fluxes -> flat fluxes
-                num_inner_cells_with_vertical_faces = len(
-                    grid.inner_cells_with_vertical_faces
-                )
-                num_inner_cells_with_horizontal_faces = len(
-                    grid.inner_cells_with_horizontal_faces
-                )
-                mass_matrix_shape = (grid.num_faces, grid.num_faces)
-                mass_matrix_data = np.prod(grid.voxel_size) * np.concatenate(
-                    (
-                        2 / 3 * np.ones(grid.num_faces, dtype=float),  # all faces
-                        1
-                        / 6
-                        * np.ones(
-                            num_inner_cells_with_vertical_faces, dtype=float
-                        ),  # left faces
-                        1
-                        / 6
-                        * np.ones(
-                            num_inner_cells_with_vertical_faces, dtype=float
-                        ),  # right faces
-                        1
-                        / 6
-                        * np.ones(
-                            num_inner_cells_with_horizontal_faces, dtype=float
-                        ),  # top faces
-                        1
-                        / 6
-                        * np.ones(
-                            num_inner_cells_with_horizontal_faces, dtype=float
-                        ),  # bottom faces
-                    )
-                )
-                mass_matrix_row = np.concatenate(
-                    (
-                        np.arange(grid.num_faces, dtype=int),
-                        grid.connectivity_cell_to_vertical_face[
-                            grid.inner_cells_with_vertical_faces, 0
-                        ],
-                        grid.connectivity_cell_to_vertical_face[
-                            grid.inner_cells_with_vertical_faces, 1
-                        ],
-                        grid.connectivity_cell_to_horizontal_face[
-                            grid.inner_cells_with_horizontal_faces, 0
-                        ],
-                        grid.connectivity_cell_to_horizontal_face[
-                            grid.inner_cells_with_horizontal_faces, 1
-                        ],
-                    )
-                )
-                mass_matrix_col = np.concatenate(
-                    (
-                        np.arange(grid.num_faces, dtype=int),
-                        grid.connectivity_cell_to_vertical_face[
-                            grid.inner_cells_with_vertical_faces, 1
-                        ],
-                        grid.connectivity_cell_to_vertical_face[
-                            grid.inner_cells_with_vertical_faces, 0
-                        ],
-                        grid.connectivity_cell_to_horizontal_face[
-                            grid.inner_cells_with_horizontal_faces, 1
-                        ],
-                        grid.connectivity_cell_to_horizontal_face[
-                            grid.inner_cells_with_horizontal_faces, 0
-                        ],
-                    )
-                )
+                rows = []
+                cols = []
+                data = []
+                for d in range(grid.dim):
+                    face0 = grid.reverse_connectivity[d, :, 0]
+                    face1 = grid.reverse_connectivity[d, :, 1]
+                    mask0 = face0 >= 0
+                    mask1 = face1 >= 0
+                    mask_both = mask0 & mask1
 
-                # Define mass matrix in faces
+                    rows.append(face0[mask0])
+                    cols.append(face0[mask0])
+                    data.append(np.full(np.count_nonzero(mask0), diag_coeff))
+
+                    rows.append(face1[mask1])
+                    cols.append(face1[mask1])
+                    data.append(np.full(np.count_nonzero(mask1), diag_coeff))
+
+                    rows.append(face0[mask_both])
+                    cols.append(face1[mask_both])
+                    data.append(np.full(np.count_nonzero(mask_both), offdiag_coeff))
+
+                    rows.append(face1[mask_both])
+                    cols.append(face0[mask_both])
+                    data.append(np.full(np.count_nonzero(mask_both), offdiag_coeff))
+
                 mass_matrix = sps.csc_matrix(
                     (
-                        mass_matrix_data,
-                        (mass_matrix_row, mass_matrix_col),
+                        np.concatenate(data),
+                        (np.concatenate(rows), np.concatenate(cols)),
                     ),
-                    shape=mass_matrix_shape,
+                    shape=(grid.num_faces, grid.num_faces),
                 )
 
         # Cache
