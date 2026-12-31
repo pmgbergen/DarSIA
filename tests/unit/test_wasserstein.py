@@ -236,13 +236,11 @@ def assert_normalized_potential(info):
 @pytest.mark.parametrize("dim", [2, 3])
 def test_newton(a_key, s_key, dim):
     """Test all combinations for Newton."""
-    options.update(newton_options)
-    options.update(accelerations[a_key])
-    options.update(solvers[s_key])
+    opts = {**options, **newton_options, **accelerations[a_key], **solvers[s_key]}
     distance, info = darsia.wasserstein_distance(
         src_image[dim],
         dst_image[dim],
-        options=options,
+        options=opts,
         method="newton",
     )
     assert np.isclose(distance, true_distance[dim], rtol=1e-2)
@@ -255,13 +253,16 @@ def test_newton(a_key, s_key, dim):
 @pytest.mark.parametrize("dim", [2, 3])
 def test_std_bregman(a_key, s_key, dim):
     """Test all combinations for std Bregman."""
-    options.update(bregman_std_options)
-    options.update(accelerations[a_key])
-    options.update(solvers[s_key])
+    opts = {
+        **options,
+        **bregman_std_options,
+        **accelerations[a_key],
+        **solvers[s_key],
+    }
     distance, info = darsia.wasserstein_distance(
         src_image[dim],
         dst_image[dim],
-        options=options,
+        options=opts,
         method="bregman",
     )
     assert np.isclose(distance, true_distance[dim], rtol=1e-2)
@@ -274,13 +275,16 @@ def test_std_bregman(a_key, s_key, dim):
 @pytest.mark.parametrize("dim", [2, 3])
 def test_adaptive_bregman(a_key, s_key, dim):
     """Test all combinations for adaptive Bregman."""
-    options.update(bregman_adaptive_options)
-    options.update(accelerations[a_key])
-    options.update(solvers[s_key])
+    opts = {
+        **options,
+        **bregman_adaptive_options,
+        **accelerations[a_key],
+        **solvers[s_key],
+    }
     distance, info = darsia.wasserstein_distance(
         src_image[dim],
         dst_image[dim],
-        options=options,
+        options=opts,
         method="bregman",
     )
     assert np.isclose(distance, true_distance[dim], rtol=1e-2)
@@ -292,12 +296,11 @@ def test_adaptive_bregman(a_key, s_key, dim):
 @pytest.mark.parametrize("s_key", range(len(solvers_gprox)))
 def test_gprox(dim, s_key):
     """Test all combinations for GProx."""
-    options.update(gprox_options)
-    options.update(solvers_gprox[s_key])
+    opts = {**options, **gprox_options, **solvers_gprox[s_key]}
     distance, info = darsia.wasserstein_distance(
         src_image[dim],
         dst_image[dim],
-        options=options,
+        options=opts,
         method="gprox",
     )
     print(f"distance: {distance} true_distance: {true_distance[dim]}")
@@ -408,15 +411,8 @@ def test_dct_bregman_potential(petsc, monkeypatch):
     """Bregman with DCT returns distance and potential, with and without PETSc."""
     if not petsc:
         monkeypatch.setattr("darsia.utils.linalg.KSP", KSPWithoutPETSc)
-    # Explicit options: the tests above update the shared `options` in place
     bregman_options = {
-        "l1_mode": darsia.L1Mode.CONSTANT_CELL_PROJECTION,
-        "mobility_mode": darsia.MobilityMode.FACE_BASED,
-        "num_iter": 400,
-        "tol_residual": 1e-3,
-        "tol_increment": 1e-3,
-        "tol_distance": 1e-3,
-        "return_info": True,
+        **options,
         **bregman_std_options,
         **off_aa,
         "formulation": "flux_reduced",
