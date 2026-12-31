@@ -197,8 +197,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         # Allow to overwrite default options.
         self.amg_options.update(amg_options)
 
-        # Define solver options
-        linear_solver_options = linear_solver_options.get("linear_solver_options", {})
+        # Define solver options; the factory passes options["linear_solver_options"]
         rtol = linear_solver_options.get("rtol", 1e-6)
         atol = linear_solver_options.get("atol", 0)
         maxiter = linear_solver_options.get("maxiter", 100)
@@ -235,6 +234,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
                 matrix, **self.amg_options
             ).aspreconditioner(cycle="V")
         self.solver_options["M"] = amg
+        self.linear_solver.setup(self.solver_options)
 
     def __call__(
         self,
@@ -258,8 +258,8 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         if x0 is None:
             x0 = np.zeros_like(rhs)
 
-        # Solve system
-        solution = self.linear_solver.solve(rhs, x0=x0, **self.solver_options)
+        # Solve system (tolerances and preconditioner set in setup)
+        solution = self.linear_solver.solve(rhs, x0=x0)
 
         return solution
 

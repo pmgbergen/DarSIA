@@ -132,6 +132,13 @@ amg_options = {
     },
     "formulation": "pressure",
 }
+cg_options = {
+    "linear_solver": "cg",
+    "linear_solver_options": {
+        "rtol": 1e-8,
+    },
+    "formulation": "pressure",
+}
 ksp_direct_options = {
     "linear_solver": "ksp",
     "linear_solver_options": {
@@ -160,7 +167,7 @@ ksp_block_krylov_options = {
 }
 
 
-solvers = [lu_options, lu_flux_reduced_options, amg_options]
+solvers = [lu_options, lu_flux_reduced_options, amg_options, cg_options]
 
 if HAVE_PETSC:
     solvers += [
