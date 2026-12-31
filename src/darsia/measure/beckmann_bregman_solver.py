@@ -137,6 +137,11 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
     ):
         """Compute the Kantorovich potential from the normal flux.
 
+        Solves the weighted Poisson problem ``div(T M^-1 div^T) p = M_c mass_diff``,
+        with ``T`` the transport density of the flux on the faces. Uses PETSc's KSP
+        (minres, hypre) if petsc4py is installed, else CG with an AMG preconditioner
+        (:class:`darsia.BeckmannCGSolver`), both with relative tolerance ``tol``.
+
         Parameters
         ----------
         flat_mass_diff : np.ndarray
@@ -166,28 +171,35 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
 
         # setup linear solve for weighted elliptic problem with zero Neumann bc
         unit_kernel = np.ones(self.grid.num_cells) / np.sqrt(self.grid.num_cells)
-        weighted_Poisson_solver = linalg.KSP(
-            Laplacian_matrix,
-            nullspace=[unit_kernel],
-            solver_prefix="kantorovich_potential_solver_",
-        )
-        weighted_Poisson_solver.setup(
-            {
-                "ksp_type": "minres",
-                "ksp_rtol": tol,
-                "pc_type": "hypre",
-            }
-        )
+        try:
+            ksp_solver = linalg.KSP(
+                Laplacian_matrix,
+                nullspace=[unit_kernel],
+                solver_prefix="kantorovich_potential_solver_",
+            )
+        except ImportError:
+            # petsc4py not installed
+            ksp_solver = None
 
         # solve for the pressure
-        solution = weighted_Poisson_solver.solve(rhs, x0=kantorovich_potential)
-        kantorovich_potential[:] = solution[:]
-
-        # clean up the linear solver to free memory
-        if isinstance(weighted_Poisson_solver, linalg.KSP):
-            weighted_Poisson_solver.kill()
+        if ksp_solver is not None:
+            ksp_solver.setup(
+                {
+                    "ksp_type": "minres",
+                    "ksp_rtol": tol,
+                    "pc_type": "hypre",
+                }
+            )
+            solution = ksp_solver.solve(rhs, x0=kantorovich_potential)
+            # clean up the linear solver to free memory
+            ksp_solver.kill()
         else:
-            weighted_Poisson_solver = None
+            # CG with AMG preconditioner; the constant mode needs no special
+            # treatment, as the rhs has zero mean
+            cg_solver = darsia.BeckmannCGSolver({}, {"rtol": tol})
+            cg_solver.setup(Laplacian_matrix)
+            solution = cg_solver(rhs, x0=kantorovich_potential)
+        kantorovich_potential[:] = solution[:]
 
     @override
     def solve_beckmann_problem(

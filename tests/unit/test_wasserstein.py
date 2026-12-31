@@ -372,3 +372,54 @@ def test_dct_heterogeneous_iteration_raises(method, method_options):
         darsia.wasserstein_distance(
             src_image[2], dst_image[2], options=dct_options, method=method
         )
+
+
+class KSPWithoutPETSc:
+    """Stand-in for darsia.linalg.KSP when petsc4py is not installed."""
+
+    def __init__(self, *args, **kwargs):
+        raise ImportError("petsc4py not found. PETSc solver not available.")
+
+
+@pytest.mark.parametrize(
+    "petsc",
+    [
+        pytest.param(
+            True, marks=pytest.mark.skipif(not HAVE_PETSC, reason="needs petsc4py")
+        ),
+        False,
+    ],
+    ids=["petsc", "no_petsc"],
+)
+def test_dct_bregman_potential(petsc, monkeypatch):
+    """Bregman with DCT returns distance and potential, with and without PETSc."""
+    if not petsc:
+        monkeypatch.setattr("darsia.utils.linalg.KSP", KSPWithoutPETSc)
+    # Explicit options: the tests above update the shared `options` in place
+    bregman_options = {
+        "l1_mode": darsia.L1Mode.CONSTANT_CELL_PROJECTION,
+        "mobility_mode": darsia.MobilityMode.FACE_BASED,
+        "num_iter": 400,
+        "tol_residual": 1e-3,
+        "tol_increment": 1e-3,
+        "tol_distance": 1e-3,
+        "return_info": True,
+        **bregman_std_options,
+        **off_aa,
+        "formulation": "flux_reduced",
+    }
+    distance, info = darsia.wasserstein_distance(
+        src_image[2],
+        dst_image[2],
+        options={**bregman_options, "linear_solver": "dct"},
+        method="bregman",
+    )
+    _, info_direct = darsia.wasserstein_distance(
+        src_image[2],
+        dst_image[2],
+        options={**bregman_options, "linear_solver": "direct"},
+        method="bregman",
+    )
+    assert np.isclose(distance, true_distance_2d, rtol=1e-2)
+    assert_normalized_potential(info)
+    assert np.allclose(info["pressure"], info_direct["pressure"], rtol=0, atol=1e-3)
