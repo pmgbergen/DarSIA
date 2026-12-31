@@ -93,8 +93,8 @@ def split_bregman_tvd(
     verbose : bool, int
         Verbosity (frequency if int).
     solver : darsia.Solver, optional
-        Solver of the inner linear system; a fresh ``darsia.Jacobi()`` (one sweep) per
-        call if None.
+        Solver of the inner linear system; a fresh ``darsia.GaussSeidel()`` (one
+        red-black sweep) per call if None.
     adaptive : lambda, Optional
         Adaptivity schedule.
 
@@ -135,7 +135,7 @@ def split_bregman_tvd(
         ell = 2 * mu
     mu, omega, ell = (_in_dtype(value, img.dtype) for value in (mu, omega, ell))
     if solver is None:
-        solver = darsia.Jacobi()
+        solver = darsia.GaussSeidel()
     solver.update_params(
         mass_coeff=omega,
         diffusion_coeff=ell,
