@@ -472,14 +472,18 @@ def gradient(
     img.ravel("F")`` is this gradient times the cell volume, the faces of each axis
     in Fortran order.
 
-    Args:
-        img (np.ndarray): cell values, any dimension.
-        voxel_size (float or array-like): one voxel size, or one per axis.
+    Parameters
+    ----------
+    img : np.ndarray
+        Cell values, any dimension.
+    voxel_size : float or array-like, optional
+        One voxel size, or one per axis. Default 1.
 
-    Returns:
-        np.ndarray: shape ``(*img.shape, img.ndim)``. Floating input keeps its dtype,
-            other input gives float64.
-
+    Returns
+    -------
+    np.ndarray
+        Shape ``(*img.shape, img.ndim)``. Floating input keeps its dtype, other input
+        gives float64.
     """
     img = np.asarray(img)
     if not np.issubdtype(img.dtype, np.floating):
@@ -509,18 +513,24 @@ def divergence(
     ``grid = Grid(field.shape[:-1], voxel_size)`` in Fortran order,
     ``FVDivergence(grid).mat @ q`` is this divergence times the cell volume.
 
-    Args:
-        field (np.ndarray): face values as a cell array of shape ``(*shape, dim)``,
-            with ``dim = len(shape)``.
-        voxel_size (float or array-like): one voxel size, or one per axis.
+    Parameters
+    ----------
+    field : np.ndarray
+        Face values as a cell array of shape ``(*shape, dim)``, with
+        ``dim = len(shape)``.
+    voxel_size : float or array-like, optional
+        One voxel size, or one per axis. Default 1.
 
-    Returns:
-        np.ndarray: shape ``field.shape[:-1]``. Floating input keeps its dtype, other
-            input gives float64.
+    Returns
+    -------
+    np.ndarray
+        Shape ``field.shape[:-1]``. Floating input keeps its dtype, other input gives
+        float64.
 
-    Raises:
-        ValueError: if the last axis of ``field`` does not hold one value per axis.
-
+    Raises
+    ------
+    ValueError
+        If the last axis of ``field`` does not hold one value per axis.
     """
     field = np.asarray(field)
     dim = field.ndim - 1
