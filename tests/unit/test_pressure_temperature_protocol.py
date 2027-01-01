@@ -108,6 +108,14 @@ def test_dated_protocol_needs_a_start(tmp_path: Path) -> None:
         darsia.PressureTemperatureProtocol(_two_rows(tmp_path / "pt.csv"))
 
 
+def test_missing_columns_name_the_file(tmp_path: Path) -> None:
+    path = _two_rows_relative(tmp_path / "pt.csv")
+    pd.read_csv(path).drop(columns="pressure_gradient_bar").to_csv(path, index=False)
+    message = r"pt\.csv lacks the columns \['pressure_gradient_bar'\]"
+    with pytest.raises(ValueError, match=message):
+        darsia.PressureTemperatureProtocol(path)
+
+
 def _config(tmp_path: Path, protocols: str) -> Path:
     """Config of one folder of two images with the given pressure/temperature keys."""
     images = tmp_path / "images"

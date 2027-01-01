@@ -139,9 +139,7 @@ from .experiment.experiment import ProtocolledExperiment as ProtocolledExperimen
 from .experiment.protocols import (
     ConstantThermodynamicState as ConstantThermodynamicState,
 )
-from .experiment.protocols import ImagingInterval as ImagingInterval
 from .experiment.protocols import ImagingProtocol as ImagingProtocol
-from .experiment.protocols import ImagingProtocolOld as ImagingProtocolOld
 from .experiment.protocols import InjectionProtocol as InjectionProtocol
 from .experiment.protocols import (
     PressureTemperatureProtocol as PressureTemperatureProtocol,

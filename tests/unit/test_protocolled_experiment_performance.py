@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -76,6 +77,41 @@ def test_imaging_protocol_matches_by_path_and_blacklist(
     dt = protocol.get_datetime(tmp_path / "sub" / "img_00999.JPG")
     assert dt == pd.Timestamp(start + timedelta(hours=5))
     assert protocol.is_blacklisted(tmp_path / "sub" / "img_00999.JPG")
+
+
+def test_find_images_for_paths_leaves_out_and_logs_blacklisted_paths(
+    tmp_path: Path, caplog
+) -> None:
+    start = datetime(2026, 1, 1, 0, 0, 0)
+    injection_path = tmp_path / "injection.csv"
+    pressure_path = tmp_path / "pressure.csv"
+    _write_injection_protocol(injection_path, start)
+    _write_pressure_protocol(pressure_path, start)
+    folder = tmp_path / "images"
+    images = _touch_images(folder, 3)
+    protocol_path = tmp_path / "imaging.csv"
+    _write_imaging_protocol(
+        protocol_path,
+        [
+            {"path": image.name, "datetime": (start + timedelta(hours=i)).isoformat()}
+            for i, image in enumerate(images)
+        ],
+    )
+    blacklist_path = tmp_path / "blacklist.csv"
+    pd.DataFrame({"path": [images[1].name]}).to_csv(blacklist_path, index=False)
+
+    experiment = ProtocolledExperiment(
+        start=start,
+        data=images,
+        imaging_protocol={folder: protocol_path},
+        injection_protocol=injection_path,
+        pressure_temperature_protocol=pressure_path,
+        blacklist_protocol={folder: blacklist_path},
+    )
+
+    with caplog.at_level(logging.INFO, logger="darsia.experiment.experiment"):
+        assert experiment.find_images_for_paths(images) == [images[0], images[2]]
+    assert "Skipping 1 blacklisted paths." in caplog.text
 
 
 def test_find_images_for_times_uses_deepest_folder_mapping_and_deduplicates(

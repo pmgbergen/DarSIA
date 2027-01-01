@@ -133,3 +133,25 @@ def test_dates_need_a_start(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="need a dated start of the experiment"):
         darsia.InjectionProtocol(path)
+
+
+@pytest.mark.parametrize(
+    "header, message",
+    [
+        ("id,location_x,start_s,end_s,rate_g/s", r"lacks the columns \['location_y'\]"),
+        ("id,location_x,location_y,start_s,end_s", "has no rate column"),
+        (
+            "id,location_x,location_y,start_s,end_s,rate_sccm",
+            r"lacks the columns \['density kg/m3'\]",
+        ),
+        ("id,location_x,location_y,start_s,rate_g/s", "needs exactly one time column"),
+    ],
+)
+def test_missing_columns_name_the_file(
+    tmp_path: Path, header: str, message: str
+) -> None:
+    path = tmp_path / "injection.csv"
+    row = ",".join("0" for _ in header.split(","))
+    path.write_text(f"{header}\n{row}\n")
+    with pytest.raises(ValueError, match=rf"injection\.csv {message}"):
+        darsia.InjectionProtocol(path)

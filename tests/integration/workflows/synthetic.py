@@ -13,8 +13,9 @@ the axis-based illumination correction after it; and a red block (`CHECKER`, as 
 checker) inside the top sand of every image is left out of that fit by a `no_rois` box.
 
 Everything is written by `make_synthetic_experiment` (no binary files in the repository):
-images (PNG, lossless), the coloured segmentation, the imaging and (if any) injection
-protocols, the pressure/temperature protocol if it changes over time (else constant
+images (PNG, lossless), the coloured segmentation, the imaging protocol (unless the
+protocol setup writes it, from uniform time steps), the injection protocol (if any),
+the pressure/temperature protocol if it changes over time (else constant
 in the config), the facies properties and the config TOML (constant depth). The
 ground truth (layers, grains, gas and aqueous masks per image) is returned for the
 assertions of the tests.
@@ -227,11 +228,13 @@ def make_synthetic_experiment(
         time axis in all three.
     imaging : str
         The imaging protocol: "dated" (dates under `datetime`, as the modes exif and
-        ctime write) or "relative" (the same images in time since the start,
-        `time_hh:mm:ss`). A relative imaging protocol needs the dated injection: its
-        rule "injection start" (`START`) defines the start, since the rules that read
-        dates of images ("baseline", the default otherwise) refuse times since the
-        start.
+        ctime write), "relative" (the same images in time since the start,
+        `time_hh:mm:ss`) or "uniform" (no file: the mode "Uniform time steps", with
+        the first image at time 0 and `STEP` between images; the protocol setup writes
+        the protocol, in time since the start). A relative or uniform imaging protocol
+        needs the dated injection: its rule "injection start" (`START`) defines the
+        start, since the rules that read dates of images ("baseline", the default
+        otherwise) refuse times since the start.
     illumination : bool
         Whether the light is uneven (`illumination_gain` multiplies every image) and the
         config has an illumination correction from colour statistics.
@@ -331,17 +334,22 @@ def make_synthetic_experiment(
 
     # Protocols.
     stamp = "%Y-%m-%d %H:%M:%S"
-    if imaging == "dated":
-        header = "datetime"
-        values = [(START + k * STEP).strftime(stamp) for k in range(num_images + 1)]
-    else:
-        header = "time_hh:mm:ss"
-        values = [_hh_mm_ss(k * STEP) for k in range(num_images + 1)]
     imaging_csv = meta / "imaging.csv"
-    imaging_csv.write_text(
-        f"path,{header}\n"
-        + "".join(f"{p.name},{v}\n" for p, v in zip(experiment.images, values))
-    )
+    if imaging == "uniform":
+        # No file: the protocol setup writes it, and would not overwrite one.
+        imaging_mode = "Uniform time steps"
+    else:
+        imaging_mode = "Load from CSV"
+        if imaging == "dated":
+            header = "datetime"
+            values = [(START + k * STEP).strftime(stamp) for k in range(num_images + 1)]
+        else:
+            header = "time_hh:mm:ss"
+            values = [_hh_mm_ss(k * STEP) for k in range(num_images + 1)]
+        imaging_csv.write_text(
+            f"path,{header}\n"
+            + "".join(f"{p.name},{v}\n" for p, v in zip(experiment.images, values))
+        )
     end = START + num_images * STEP
     if injection == "none":
         injection_config = ""
@@ -407,6 +415,17 @@ def make_synthetic_experiment(
 
     # Config.
     images = _toml_path(images_folder)
+    uniform_section = (
+        f"""
+[protocols.imaging_first_image_time]
+"{images}" = "0"
+
+[protocols.imaging_time_step]
+"{images}" = "{_hh_mm_ss(STEP)}"
+"""
+        if imaging == "uniform"
+        else ""
+    )
     last = f"00:{10 * num_images:02d}:00"
     active = (
         ["curvature"]
@@ -499,15 +518,13 @@ step = "00:10:00"
 tol = "00:01:00"
 
 [protocols]
-imaging_mode = "Load from CSV"
+imaging_mode = "{imaging_mode}"
 {injection_config}
 {pressure_temperature_config}
-start_reference = "fixed"
-start_reference_fixed = "{START.isoformat()}"
 
 [protocols.imaging]
 "{images}" = "{_toml_path(imaging_csv)}"
-
+{uniform_section}
 [physics]
 fluid = "{fluid}"
 

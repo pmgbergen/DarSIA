@@ -238,12 +238,12 @@ class ProtocolledExperiment:
         Returns
         -------
         list[Path]
-            Image paths found for the given paths.
+            Image paths found for the given paths, without the blacklisted ones.
         """
-        available_paths: list[Path] = []
-        for path in paths:
-            if not self.is_blacklisted(path):
-                available_paths.append(path)
+        available_paths = [path for path in paths if not self.is_blacklisted(path)]
+        num_skipped = len(paths) - len(available_paths)
+        if num_skipped > 0:
+            logger.info("Skipping %d blacklisted paths.", num_skipped)
         return available_paths
 
     def find_images_for_time_windows(
