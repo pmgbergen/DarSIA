@@ -11,6 +11,7 @@ import numpy as np
 import scipy.sparse as sps
 
 import darsia
+from darsia.measure.beckmann_linalg import BeckmannLinearSolverType
 from darsia.utils import linalg
 
 
@@ -471,7 +472,7 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         tic_kp = time.time()
         solution = np.zeros_like(rhs)
         solution[self.flux_slice] = flux.copy()
-        if self.linear_solver_type == "dct":
+        if self.linear_solver_type == BeckmannLinearSolverType.DCT:
             self.compute_kantorovich_potential(
                 flat_mass_diff, flux, self.kantorovich_potential
             )

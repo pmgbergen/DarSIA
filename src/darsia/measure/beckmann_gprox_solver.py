@@ -12,6 +12,7 @@ import pyamg
 import scipy.sparse as sps
 
 import darsia
+from darsia.measure.beckmann_linalg import BeckmannLinearSolverType
 from darsia.utils import linalg
 
 
@@ -39,8 +40,8 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         weight : darsia.Image, optional
             Weight; only a uniform unit weight (or None) is supported.
         options : dict, optional
-            Solver options. The two Poisson solvers are set with these keys, with
-            defaults::
+            Solver options. The two Poisson solvers are set with these keys (solver
+            types are values of ``BeckmannLinearSolverType``), with defaults::
 
                 poisson_solver (str)          "cg"  unweighted Poisson of every
                                                     PDHG iteration: "cg", "ksp",
@@ -219,13 +220,20 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
                 FutureWarning,
                 stacklevel=3,  # the caller of __init__
             )
-        poisson_solver_type = self.options.get("poisson_solver", "cg")
+        self.poisson_solver_type = BeckmannLinearSolverType(
+            self.options.get("poisson_solver", BeckmannLinearSolverType.CG)
+        )
+        """darsia.BeckmannLinearSolverType: solver of the unweighted Poisson"""
+        self.tdens_poisson_solver_type = BeckmannLinearSolverType(
+            self.options.get("tdens_poisson_solver", BeckmannLinearSolverType.CG)
+        )
+        """darsia.BeckmannLinearSolverType: solver of the weighted Poisson"""
         poisson_solver_options = self.options.get("poisson_solver_options", {})
         rtol = poisson_solver_options.get("rtol", 1e-6)
         maxiter = poisson_solver_options.get("maxiter", 100)
         self.Poisson_solver = self.setup_poisson_solver(
             "pure_poisson",
-            linear_solver_type=poisson_solver_type,
+            linear_solver_type=self.poisson_solver_type,
             linear_solver_rtol=rtol,
             linear_solver_maxiter=maxiter,
         )
@@ -598,7 +606,6 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         full_flux = self.full_flux_reconstructor(flux)
         transport_density_faces = np.linalg.norm(full_flux, axis=1)
         # The transport-density-weighted Poisson uses its own option keys.
-        tdens_solver_type = self.options.get("tdens_poisson_solver", "cg")
         tdens_solver_options = self.options.get("tdens_poisson_solver_options", {})
         rtol = tdens_solver_options.get("rtol", tdens_solver_options.get("tol", tol))
         maxiter = tdens_solver_options.get("maxiter", 100)
@@ -607,7 +614,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         min_tdens = 1e-8
         weighted_Poisson_solver = self.setup_poisson_solver(
             "transport_density_weighted_poisson",
-            linear_solver_type=tdens_solver_type,
+            linear_solver_type=self.tdens_poisson_solver_type,
             linear_solver_rtol=rtol,
             linear_solver_maxiter=maxiter,
             permeability_faces=transport_density_faces + min_tdens,
@@ -684,7 +691,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     def setup_poisson_solver(
         self,
         solver_prefix: str,
-        linear_solver_type: str = "cg",
+        linear_solver_type: BeckmannLinearSolverType = BeckmannLinearSolverType.CG,
         linear_solver_rtol: float = 1e-6,
         linear_solver_maxiter: int = 100,
         permeability_faces: np.ndarray | None = None,
@@ -695,13 +702,12 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         ----------
         solver_prefix : str
             Name used by the KSP backend.
-        linear_solver_type : str, optional
-            One of "cg", "ksp", "dct". The caller is responsible for reading the
-            right option key from ``self.options`` (``poisson_solver`` for the
-            unweighted Poisson problem set up at problem construction,
-            ``tdens_poisson_solver`` for the transport-density-weighted Poisson
-            problem solved in :meth:`compute_kantorovich_potential`). Defaults to
-            "cg".
+        linear_solver_type : BeckmannLinearSolverType, optional
+            One of CG, KSP, DCT: ``self.poisson_solver_type`` for the unweighted
+            Poisson problem set up at problem construction,
+            ``self.tdens_poisson_solver_type`` for the transport-density-weighted
+            Poisson problem solved in :meth:`compute_kantorovich_potential`. Both are
+            read from the options at construction. Defaults to CG.
         linear_solver_rtol : float, optional
             Relative tolerance. Defaults to 1e-6.
         linear_solver_maxiter : int, optional
@@ -716,18 +722,25 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             Poisson solver.
         """
         # Safety checks
-        assert linear_solver_type in [
-            "cg",
-            "ksp",
-            "dct",
-        ], f"Linear solver {linear_solver_type} not supported."
+        if linear_solver_type not in (
+            BeckmannLinearSolverType.CG,
+            BeckmannLinearSolverType.KSP,
+            BeckmannLinearSolverType.DCT,
+        ):
+            raise ValueError(
+                f"Poisson solver '{linear_solver_type}' not supported. Use 'cg', "
+                "'ksp' or 'dct'."
+            )
 
-        if permeability_faces is not None and linear_solver_type == "dct":
+        if (
+            permeability_faces is not None
+            and linear_solver_type == BeckmannLinearSolverType.DCT
+        ):
             raise ValueError(
                 "DCT solver does not support permeability faces. Use CG or KSP instead."
             )
 
-        if linear_solver_type == "dct":
+        if linear_solver_type == BeckmannLinearSolverType.DCT:
             # dct is matrix-free
             from darsia.utils.linear_solvers.dct import DCTSolver
 
@@ -749,7 +762,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
                 * self.grad
             )
 
-        if linear_solver_type == "cg":
+        if linear_solver_type == BeckmannLinearSolverType.CG:
             # Define CG solver
             Poisson_solver = linalg.CG(Laplacian_matrix)
 
@@ -771,7 +784,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             }
             Poisson_solver.setup(solver_options)
 
-        elif linear_solver_type == "ksp":
+        elif linear_solver_type == BeckmannLinearSolverType.KSP:
             Poisson_solver = linalg.KSP(
                 Laplacian_matrix,
                 nullspace=[kernel],

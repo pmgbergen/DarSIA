@@ -24,6 +24,22 @@ class BeckmannLinearSolverType(StrEnum):
     CG = "cg"
     KSP = "ksp"
     KSPFIELDSPLIT = "kspfieldsplit"
+    DCT = "dct"
+    """Matrix-free, for the flux_reduced formulation; built by the problem itself."""
+
+
+class BeckmannFormulation(StrEnum):
+    """Enumeration of the formulations of the linear systems of the Beckmann problem.
+
+    The formulation states which unknowns are eliminated before the linear solve.
+    """
+
+    FULL = "full"
+    """Nothing eliminated: flux, pressure and Lagrange multiplier at once."""
+    FLUX_REDUCED = "flux_reduced"
+    """Flux eliminated: pressure and Lagrange multiplier remain."""
+    PRESSURE = "pressure"
+    """Flux and Lagrange multiplier eliminated: the pressure remains."""
 
 
 class BeckmannLinearSolver:
@@ -498,21 +514,21 @@ class BeckmannLinearSolverFactory:
             Instance of the linear solver.
         """
 
-        if solver_type == darsia.BeckmannLinearSolverType.DIRECT:
+        if solver_type == BeckmannLinearSolverType.DIRECT:
             return darsia.BeckmannDirectSolver({})
-        elif solver_type == darsia.BeckmannLinearSolverType.AMG:
+        elif solver_type == BeckmannLinearSolverType.AMG:
             return darsia.BeckmannAMGSolver(
                 options.get("amg_options", {}),
                 options.get("linear_solver_options", {}),
             )
-        elif solver_type == darsia.BeckmannLinearSolverType.CG:
+        elif solver_type == BeckmannLinearSolverType.CG:
             return darsia.BeckmannCGSolver(
                 options.get("amg_options", {}),
                 options.get("linear_solver_options", {}),
             )
-        elif solver_type == darsia.BeckmannLinearSolverType.KSP:
+        elif solver_type == BeckmannLinearSolverType.KSP:
             return darsia.BeckmannKSPSolver(options.get("linear_solver_options", {}))
-        elif solver_type == darsia.BeckmannLinearSolverType.KSPFIELDSPLIT:
+        elif solver_type == BeckmannLinearSolverType.KSPFIELDSPLIT:
             nullspace = [
                 np.concatenate(
                     [np.zeros_like(flux_indices), np.ones_like(pressure_indices)]

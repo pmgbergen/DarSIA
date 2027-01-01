@@ -11,6 +11,7 @@ import scipy.sparse as sps
 from scipy.stats import hmean
 
 import darsia
+from darsia.measure.beckmann_linalg import BeckmannFormulation, BeckmannLinearSolverType
 from darsia.utils import quadrature
 
 
@@ -87,8 +88,9 @@ class BeckmannProblem(darsia.EMD):
                 tol_increment (float)        inf     increment tolerance
                 tol_distance (float)         inf     distance tolerance
                 L (float)                    1.0     regularisation / approx flux norm
-                linear_solver (str)          "direct"  ("direct"|"amg"|"cg"|"ksp")
-                formulation (str)            "pressure"
+                linear_solver (str)          "direct"  a BeckmannLinearSolverType
+                    ("direct"|"amg"|"cg"|"ksp"|"kspfieldsplit"|"dct")
+                formulation (str)            "pressure"  a BeckmannFormulation
                     ("full"|"flux_reduced"|"pressure")   what is eliminated
                 linear_solver_options (dict) {}
                 amg_options (dict)           {}
@@ -338,13 +340,15 @@ class BeckmannProblem(darsia.EMD):
         """sps.csc_matrix: full face reconstruction: flat fluxes -> vector fluxes"""
 
     def _setup_linear_solver(self) -> None:
-        linear_solver_type = self.options.get("linear_solver", "direct")
-        self.linear_solver_type = linear_solver_type
-        """str: type of linear solver"""
+        """Set up the linear solver of the option "linear_solver"."""
+        self.linear_solver_type = BeckmannLinearSolverType(
+            self.options.get("linear_solver", BeckmannLinearSolverType.DIRECT)
+        )
+        """darsia.BeckmannLinearSolverType: type of linear solver"""
 
         if (
-            linear_solver_type == "dct"
-            and self.options.get("formulation") == "flux_reduced"
+            self.linear_solver_type == BeckmannLinearSolverType.DCT
+            and self.formulation == BeckmannFormulation.FLUX_REDUCED
         ):
             # requires a scalar multiple of the face mass matrix as flux block, e.g.,
             # bregman with fixed relaxation (checked in linear_solve)
@@ -353,7 +357,7 @@ class BeckmannProblem(darsia.EMD):
             self.linear_solver = DCTSolver(self.grid)
         else:
             self.linear_solver = darsia.BeckmannLinearSolverFactory.create(
-                linear_solver_type,
+                self.linear_solver_type,
                 self.options,
                 # arguments used only by the ksp solver, but passed to all for simplicity
                 flux_indices=self.flux_indices,
@@ -361,9 +365,11 @@ class BeckmannProblem(darsia.EMD):
             )
 
     def _setup_schur_complement_reduction(self) -> None:
-        # TODO: Move to setup_schur_complement_reduction()
-        self.formulation: str = self.options.get("formulation", "pressure")
-        """str: formulation type"""
+        """Read the option "formulation": the unknowns eliminated before a solve."""
+        self.formulation = BeckmannFormulation(
+            self.options.get("formulation", BeckmannFormulation.PRESSURE)
+        )
+        """darsia.BeckmannFormulation: formulation of the linear systems"""
 
     def _setup_acceleration(self) -> None:
         """Setup of acceleration methods."""
@@ -873,7 +879,7 @@ class BeckmannProblem(darsia.EMD):
         """
 
         setup_linear_solver = not (reuse_solver) or not (hasattr(self, "linear_solver"))
-        if self.formulation == "full":
+        if self.formulation == BeckmannFormulation.FULL:
             assert isinstance(
                 self.linear_solver,
                 darsia.BeckmannDirectSolver | darsia.BeckmannKSPFieldSplitSolver,
@@ -890,7 +896,7 @@ class BeckmannProblem(darsia.EMD):
             solution = self.linear_solver(rhs)
             time_solve = time.time() - tic
 
-        elif self.formulation == "flux_reduced":
+        elif self.formulation == BeckmannFormulation.FLUX_REDUCED:
             # Solve flux-reduced / pressure-multiplier problem, following:
             # 1. Eliminate flux block
             # 2. Build linear solver for reduced system
@@ -911,7 +917,10 @@ class BeckmannProblem(darsia.EMD):
             ) = self.eliminate_flux(matrix, rhs)
 
             # 2. Build linear solver for reduced system
-            if setup_linear_solver and self.linear_solver_type != "dct":
+            if (
+                setup_linear_solver
+                and self.linear_solver_type != BeckmannLinearSolverType.DCT
+            ):
                 self.linear_solver.setup(self.reduced_matrix)
 
             # Stop timer to measure setup time
@@ -919,7 +928,7 @@ class BeckmannProblem(darsia.EMD):
 
             # 3. Solve for the pressure and lagrange multiplier
             tic = time.time()
-            if self.linear_solver_type == "dct":
+            if self.linear_solver_type == BeckmannLinearSolverType.DCT:
                 # The DCT inverts the constant-coefficient Laplacian div M^{-1} div^T.
                 # It applies if the flux block is a scalar multiple alpha * M of the
                 # face mass matrix (alpha = 1/L for Bregman), after scaling the rhs
@@ -951,7 +960,7 @@ class BeckmannProblem(darsia.EMD):
             solution[self.flux_slice] = self._compute_flux_update(solution, rhs)
             time_solve = time.time() - tic
 
-        elif self.formulation == "pressure":
+        elif self.formulation == BeckmannFormulation.PRESSURE:
             # Solve pure pressure problem ,following:
             # 1. Eliminate flux block
             # 2. Eliminate lagrange multiplier
