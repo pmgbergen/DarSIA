@@ -50,6 +50,7 @@ Advanced
    BeckmannLinearSolver
    BeckmannLinearSolverFactory
    BeckmannLinearSolverType
+   BeckmannFormulation
    BeckmannCGSolver
    BeckmannAMGSolver
    BeckmannDirectSolver

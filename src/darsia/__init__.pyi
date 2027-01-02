@@ -207,6 +207,7 @@ from .measure.beckmann_gprox_solver import (
 from .measure.beckmann_linalg import BeckmannAMGSolver as BeckmannAMGSolver
 from .measure.beckmann_linalg import BeckmannCGSolver as BeckmannCGSolver
 from .measure.beckmann_linalg import BeckmannDirectSolver as BeckmannDirectSolver
+from .measure.beckmann_linalg import BeckmannFormulation as BeckmannFormulation
 from .measure.beckmann_linalg import (
     BeckmannKSPFieldSplitSolver as BeckmannKSPFieldSplitSolver,
 )

@@ -5,7 +5,6 @@ from __future__ import annotations
 import warnings
 from abc import abstractmethod
 from enum import StrEnum
-from typing import Optional
 from warnings import warn
 
 import numpy as np
@@ -24,6 +23,84 @@ class BeckmannLinearSolverType(StrEnum):
     AMG = "amg"
     CG = "cg"
     KSP = "ksp"
+    KSPFIELDSPLIT = "kspfieldsplit"
+    DCT = "dct"
+    """Matrix-free, for the flux_reduced formulation; built by the problem itself."""
+
+
+class BeckmannFormulation(StrEnum):
+    """Enumeration of the formulations of the linear systems of the Beckmann problem.
+
+    The formulation states which unknowns are eliminated before the linear solve.
+    """
+
+    FULL = "full"
+    """Nothing eliminated: flux, pressure and Lagrange multiplier at once."""
+    FLUX_REDUCED = "flux_reduced"
+    """Flux eliminated: pressure and Lagrange multiplier remain."""
+    PRESSURE = "pressure"
+    """Flux and Lagrange multiplier eliminated: the pressure remains."""
+
+
+SUPPORTED_FORMULATIONS: dict[
+    BeckmannLinearSolverType, tuple[BeckmannFormulation, ...]
+] = {
+    # LU factorization: any of the three systems
+    BeckmannLinearSolverType.DIRECT: (
+        BeckmannFormulation.FULL,
+        BeckmannFormulation.FLUX_REDUCED,
+        BeckmannFormulation.PRESSURE,
+    ),
+    # AMG and KSP (direct by default): not the saddle-point system of the full
+    # formulation
+    BeckmannLinearSolverType.AMG: (
+        BeckmannFormulation.FLUX_REDUCED,
+        BeckmannFormulation.PRESSURE,
+    ),
+    BeckmannLinearSolverType.KSP: (
+        BeckmannFormulation.FLUX_REDUCED,
+        BeckmannFormulation.PRESSURE,
+    ),
+    # CG needs a positive definite matrix; the flux-reduced system with the Lagrange
+    # multiplier is indefinite
+    BeckmannLinearSolverType.CG: (BeckmannFormulation.PRESSURE,),
+    # The field split acts on the flux and pressure blocks of the full system
+    BeckmannLinearSolverType.KSPFIELDSPLIT: (BeckmannFormulation.FULL,),
+    # The DCT inverts the constant-coefficient Laplacian of the flux-reduced system
+    BeckmannLinearSolverType.DCT: (BeckmannFormulation.FLUX_REDUCED,),
+}
+"""Formulations each linear solver supports; other pairs raise a ``ValueError``."""
+
+PETSC_SOLVERS: tuple[BeckmannLinearSolverType, ...] = (
+    BeckmannLinearSolverType.KSP,
+    BeckmannLinearSolverType.KSPFIELDSPLIT,
+)
+"""Linear solvers built on PETSc; they need petsc4py."""
+
+
+def check_petsc(linear_solver_type: BeckmannLinearSolverType, option: str) -> None:
+    """Check that petsc4py is installed if the linear solver needs it.
+
+    Reads ``darsia.utils.linalg.PETSC_AVAILABLE`` at call time.
+
+    Parameters
+    ----------
+    linear_solver_type : BeckmannLinearSolverType
+        Linear solver to check.
+    option : str
+        Option key that selects the linear solver, named in the error message.
+
+    Raises
+    ------
+    ImportError
+        If the linear solver is one of ``PETSC_SOLVERS`` and petsc4py is not
+        installed.
+    """
+    if linear_solver_type in PETSC_SOLVERS and not linalg.PETSC_AVAILABLE:
+        raise ImportError(
+            f"{option} '{linear_solver_type}' needs petsc4py, which is not installed; "
+            "install petsc4py or choose another solver."
+        )
 
 
 class BeckmannLinearSolver:
@@ -34,7 +111,7 @@ class BeckmannLinearSolver:
         self,
         A: sps.csr_matrix,
         b: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> tuple[np.ndarray, dict]:
         """Solve linear system Ax = b.
 
@@ -44,7 +121,7 @@ class BeckmannLinearSolver:
             System matrix.
         b : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -65,7 +142,7 @@ class BeckmannDirectSolver(BeckmannLinearSolver):
     """
 
     def __init__(self, options: dict) -> None:
-        self.linear_solver: Optional[sps.linalg.splu] = None
+        self.linear_solver: sps.linalg.splu | None = None
         """Initialize direct solver."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
@@ -135,7 +212,7 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
         }
         """dict: options for the iterative linear solver"""
 
-        self.linear_solver: Optional[pyamg.amg_core.solve] = None
+        self.linear_solver: pyamg.amg_core.solve | None = None
         """Initialize AMG solver."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
@@ -148,7 +225,7 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b using an AMG solver.
 
@@ -156,7 +233,7 @@ class BeckmannAMGSolver(BeckmannLinearSolver):
         ----------
         rhs : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -196,8 +273,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         # Allow to overwrite default options.
         self.amg_options.update(amg_options)
 
-        # Define solver options
-        linear_solver_options = linear_solver_options.get("linear_solver_options", {})
+        # Define solver options; the factory passes options["linear_solver_options"]
         rtol = linear_solver_options.get("rtol", 1e-6)
         atol = linear_solver_options.get("atol", 0)
         maxiter = linear_solver_options.get("maxiter", 100)
@@ -209,7 +285,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         }
         """dict: options for the iterative linear solver"""
 
-        self.linear_solver: Optional[linalg.CG] = None
+        self.linear_solver: linalg.CG | None = None
         """Initialize CG solver with AMG preconditioner."""
 
     def setup(self, matrix: sps.csc_matrix) -> None:
@@ -234,11 +310,12 @@ class BeckmannCGSolver(BeckmannLinearSolver):
                 matrix, **self.amg_options
             ).aspreconditioner(cycle="V")
         self.solver_options["M"] = amg
+        self.linear_solver.setup(self.solver_options)
 
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b using a CG solver with AMG preconditioner.
 
@@ -246,7 +323,7 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         ----------
         rhs : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -257,8 +334,8 @@ class BeckmannCGSolver(BeckmannLinearSolver):
         if x0 is None:
             x0 = np.zeros_like(rhs)
 
-        # Solve system
-        solution = self.linear_solver.solve(rhs, x0=x0, **self.solver_options)
+        # Solve system (tolerances and preconditioner set in setup)
+        solution = self.linear_solver.solve(rhs, x0=x0)
 
         return solution
 
@@ -297,7 +374,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         # self.nullspace = None
         # """ list of nullspace vectors of the matrix"""
 
-    def _setup(
+    def setup(
         self,
         matrix: sps.csc_matrix,
     ) -> None:
@@ -312,6 +389,9 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         -----
         Sets up the PETSc KSP solver and a dict of KSP solver options.
         """
+        if hasattr(self, "linear_solver"):
+            self.linear_solver.kill()
+
         # Define CG solver
         self.linear_solver = linalg.KSP(
             matrix
@@ -320,32 +400,10 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         self.linear_solver.setup(self.solver_options)
         """dict: options for the iterative linear solver"""
 
-    def setup(self, matrix: sps.csc_matrix) -> None:
-        """Setup KSP solver for the given matrix.
-
-        Parameters
-        ----------
-        matrix : sps.csc_matrix
-            System matrix.
-        """
-        if not hasattr(self, "linear_solver"):
-            self._setup(matrix)
-
-        # if reuse_solver:
-        #    self.linear_solver.setup(self.solver_options)
-
-        ## Free memory if solver needs to be re-setup
-        # if hasattr(self, "linear_solver"):
-        #    if not reuse_solver:
-        #        self.linear_solver.kill()
-        #        self._setup(self.fully_reduced_matrix)
-        # else:
-        #    self._setup(self.fully_reduced_matrix)
-
     def __call__(
         self,
         rhs: np.ndarray,
-        x0: Optional[np.ndarray] = None,
+        x0: np.ndarray | None = None,
     ) -> np.ndarray:
         """Solve linear system Ax = b using an AMG solver.
 
@@ -353,7 +411,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         ----------
         rhs : np.ndarray
             Right hand side.
-        x0 : Optional[np.ndarray]
+        x0 : np.ndarray, optional
             Initial guess.
 
         Returns
@@ -370,7 +428,7 @@ class BeckmannKSPSolver(BeckmannLinearSolver):
         return solution
 
 
-class BeckmannKSPFieldSplitSolver(BeckmannKSPSolver):
+class BeckmannKSPFieldSplitSolver(BeckmannLinearSolver):
     def __init__(
         self,
         linear_solver_options: dict,
@@ -422,14 +480,74 @@ class BeckmannKSPFieldSplitSolver(BeckmannKSPSolver):
                 # an example of the nested dictionary
             }
 
-        self.linear_solver.setup(self.solver_options)
-        """dict: options for the iterative linear solver"""
+        self.ndof_flux = field_ises[0][1].size
+        self.ndof_pressure = field_ises[1][1].size
+        self.ndof = self.ndof_flux + self.ndof_pressure
 
         self.field_ises = field_ises
         """list: list of (field name, indices) tuples to define block structure"""
 
         self.nullspace: list[np.ndarray] = nullspace
         """ list of nullspace vectors of the matrix"""
+
+        # self.setup(self.solver_options)
+        # """dict: options for the iterative linear solver"""
+
+    def setup(
+        self,
+        matrix: sps.csc_matrix,
+    ) -> None:
+        """Setup an KSP solver from PETSc for the given matrix.
+
+        Args:
+            matrix (sps.csc_matrix): matrix
+
+        Defines:
+            PETSc.ksp: KSP solver
+            dict: options for the KSP solver
+        """
+        if hasattr(self, "linear_solver"):
+            self.linear_solver.kill()
+
+        # TODO: find a more efficient way to assign this matrix
+        #     # Maybe fix J = (0, grad) + (D_flux, 0          )
+        #     #               (-div, 0) + (0,      -D_pressure)
+
+        # Define Krylov solver with field splits and nullspace
+        self.linear_solver = linalg.KSP(
+            matrix[0 : self.ndof, 0 : self.ndof],
+            field_ises=self.field_ises,
+            nullspace=self.nullspace,
+        )
+        # setup solver with options
+        self.linear_solver.setup(self.solver_options)
+        """dict: options for the iterative linear solver"""
+
+    def __call__(
+        self,
+        rhs: np.ndarray,
+        x0: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Solve linear system Ax = b KSP block solver.
+
+        Args:
+            rhs (np.ndarray): right hand side
+            x0 (np.ndarray, optional): initial guess
+
+        Returns:
+            np.ndarray: solution
+
+        """
+        if x0 is None:
+            x0 = np.zeros_like(rhs)
+
+        # Solve system
+        solution = np.zeros_like(rhs)
+        solution[0 : self.ndof] = self.linear_solver.solve(
+            rhs[0 : self.ndof], x0=x0[0 : self.ndof], **self.solver_options
+        )
+
+        return solution
 
 
 class BeckmannLinearSolverFactory:
@@ -439,6 +557,8 @@ class BeckmannLinearSolverFactory:
     def create(
         solver_type: BeckmannLinearSolverType,
         options: dict,
+        flux_indices: np.ndarray | None = None,
+        pressure_indices: np.ndarray | None = None,
     ) -> BeckmannLinearSolver:
         """Factory method to create a linear solver for Beckmann's problem.
 
@@ -455,28 +575,36 @@ class BeckmannLinearSolverFactory:
             Instance of the linear solver.
         """
 
-        if solver_type == darsia.BeckmannLinearSolverType.DIRECT:
+        if solver_type == BeckmannLinearSolverType.DIRECT:
             return darsia.BeckmannDirectSolver({})
-        elif solver_type == darsia.BeckmannLinearSolverType.AMG:
+        elif solver_type == BeckmannLinearSolverType.AMG:
             return darsia.BeckmannAMGSolver(
                 options.get("amg_options", {}),
                 options.get("linear_solver_options", {}),
             )
-        elif solver_type == darsia.BeckmannLinearSolverType.CG:
+        elif solver_type == BeckmannLinearSolverType.CG:
             return darsia.BeckmannCGSolver(
                 options.get("amg_options", {}),
                 options.get("linear_solver_options", {}),
             )
-        elif solver_type == darsia.BeckmannLinearSolverType.KSP:
+        elif solver_type == BeckmannLinearSolverType.KSP:
             return darsia.BeckmannKSPSolver(options.get("linear_solver_options", {}))
-        # TODO: Use FieldSplit when full formulation... Not implemented right now
-        # elif self.linear_solver_type == darsia.BeckmannLinearSolverType.KSP:
-        #    self.linear_solver = darsia.BeckmannKSPSolver(
-        #        self.options.get("linear_solver_options", {}),
-        #        field_ises=[
-        #            ("flux", self.flux_indices),
-        #            ("pressure", self.pressure_indices),
-        #        ],
-        #    )
+        elif solver_type == BeckmannLinearSolverType.KSPFIELDSPLIT:
+            nullspace = [
+                np.concatenate(
+                    [np.zeros_like(flux_indices), np.ones_like(pressure_indices)]
+                )
+            ]
+            nullspace /= np.linalg.norm(nullspace)
+            solver = darsia.BeckmannKSPFieldSplitSolver(
+                options.get("linear_solver_options", {}),
+                field_ises=[
+                    ("flux", flux_indices),
+                    ("pressure", pressure_indices),
+                ],
+                nullspace=nullspace,
+            )
+            return solver
+
         else:
             raise NotImplementedError("Linear solver not implemented.")

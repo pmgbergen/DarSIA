@@ -1,6 +1,6 @@
 """Wrapper to Krylov subspace methods from SciPy."""
 
-from typing import Optional, Union
+from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
@@ -24,10 +24,10 @@ class CG:
         self.scipy_options = scipy_options
 
     def solve(self, b: np.ndarray, **kwargs) -> np.ndarray:
-        if len(kwargs) > 0:
-            options = kwargs
-        else:
-            options = self.scipy_options
+        # Merge setup-time options with per-call kwargs so callers can pass
+        # ``x0=`` (or any other per-call override) without losing the
+        # preconditioner / tolerance / maxiter set up at construction.
+        options = {**self.scipy_options, **kwargs}
         return cg(self.A, b, **options)[0]
 
 
@@ -39,9 +39,11 @@ class GMRES:
         return gmres(self.A, b, **kwargs)[0]
 
 
-# Define PETSc solver if petsc4py is available
+# Define PETSc solver if petsc4py is available; PETSC_AVAILABLE tells whether it is
 try:
     from petsc4py import PETSc
+
+    PETSC_AVAILABLE = True
 
     def _make_reasons(reasons):
         return dict(
@@ -54,11 +56,11 @@ try:
         def __init__(
             self,
             A: sps.csc_matrix,
-            field_ises: Optional[
-                list[tuple[str, Union[PETSc.IS, npt.NDArray[np.int32]]]]
-            ] = None,
-            nullspace: Optional[list[np.ndarray]] = None,
-            appctx: dict = None,
+            field_ises: (
+                list[tuple[str, PETSc.IS | npt.NDArray[np.int32]]] | None
+            ) = None,
+            nullspace: list[np.ndarray] | None = None,
+            appctx: dict | None = None,
             solver_prefix: str = "petsc_solver_",
         ) -> None:
             """
@@ -68,7 +70,7 @@ try:
             ----------
             A : sps.csc_matrix
                 Matrix to solve
-            field_ises : Optional[list[tuple[str,PETSc.IS]]], optional
+            field_ises : list[tuple[str,PETSc.IS]], optional
                 Fields index sets, by default None.
                 This tells how to partition the matrix in blocks for field split
                 (block-based) preconditioners.
@@ -79,7 +81,7 @@ try:
                 [('0',is_0),('1',is_1)]
                 Example with numpy array:
                 [('flux',np.array([0,1,2],np.int32)),('pressure',np.array([3,4,5],np.int32))]
-            nullspace : Optional[list[np.ndarray]], optional
+            nullspace : list[np.ndarray], optional
                 Nullspace vectors, by default None
             appctx : dict, optional
                 Application context, by default None.
@@ -237,7 +239,8 @@ try:
                 Solution of the linear system
             """
             # check if x0 is provided as kwargs
-            if "x0" in kwargs:
+            # if the solver is not "preonly", otherwise petsc does not accept an initial guess
+            if "x0" in kwargs and not (self.ksp.getType() == "preonly"):
                 x0 = kwargs["x0"]
                 self.ksp.setInitialGuessNonzero(True)
                 if isinstance(x0, np.ndarray):
@@ -362,6 +365,7 @@ try:
         return new
 
 except ImportError:
+    PETSC_AVAILABLE = False
 
     class KSP:
         def __init__(

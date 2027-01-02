@@ -5,14 +5,43 @@ from __future__ import annotations
 import time
 from abc import abstractmethod
 from enum import StrEnum
-from typing import Optional
 
 import numpy as np
 import scipy.sparse as sps
 from scipy.stats import hmean
 
 import darsia
+from darsia.measure.beckmann_linalg import (
+    SUPPORTED_FORMULATIONS,
+    BeckmannFormulation,
+    BeckmannLinearSolverType,
+    check_petsc,
+)
 from darsia.utils import quadrature
+
+TRANSPORT_DENSITY_FLOOR = 1e-8
+"""Floor added to the transport density ``T`` on the faces in the weighted Poisson
+problem ``div(T M^-1 div^T) p = M_c mass_diff`` of the Kantorovich potential (Bregman,
+GProx).
+
+Faces without flux (``T = 0``) would cut the grid graph of the operator into pieces,
+each with its own constant mode; the floor keeps it connected, so that CG with AMG
+converges. The option ``regularization`` floors the same operator in the linear systems
+of the Newton and Bregman iterations (``T = max(|q|, regularization)``), but there it
+biases the distance, hence its default machine epsilon; this floor only perturbs the
+recovered potential, on the transport support by about its value. Absolute, so it
+depends on the scale of the flux.
+"""
+
+NORM_FLOOR = 1e-16
+"""Lower bound of a norm in the denominator of a relative quantity (Bregman's relative
+flux increment, the relative residual of GProx's potential), against division by zero,
+e.g. for a zero flux at the first iteration."""
+
+CONSTRAINT_TOL = 1e-6
+"""Tolerance of the checks, before the Lagrange multiplier is eliminated, that the
+constraint holds: the pressure and the residual of the constraint vanish in the
+constrained cell (both are exactly zero in practice)."""
 
 
 class L1Mode(StrEnum):
@@ -31,6 +60,27 @@ class MobilityMode(StrEnum):
     CELL_BASED_HARMONIC = "cell_based_harmonic"
     SUBCELL_BASED = "subcell_based"
     FACE_BASED = "face_based"
+
+
+def uniform_value(arr: np.ndarray, rtol: float = 1e-12) -> float | None:
+    """Return the common value of all entries of an array, or None if they differ.
+
+    Parameters
+    ----------
+    arr : np.ndarray
+        Array of any shape.
+    rtol : float, optional
+        Relative tolerance of the comparison with the first entry. Defaults to 1e-12.
+
+    Returns
+    -------
+    float | None
+        The first entry if all entries agree with it, else None.
+    """
+    flat = np.ravel(arr)
+    if np.allclose(flat, flat[0], rtol=rtol, atol=0):
+        return float(flat[0])
+    return None
 
 
 class BeckmannProblem(darsia.EMD):
@@ -56,12 +106,16 @@ class BeckmannProblem(darsia.EMD):
       (:class:`~darsia.BeckmannBregmanSolver`).
     """
 
+    supports_dct: bool = True
+    """bool: whether the method keeps the flux block a constant multiple of the face
+    mass matrix, as the linear solver "dct" requires"""
+
     # ! ---- Setup routines ----
 
     def __init__(
         self,
         grid: darsia.Grid,
-        weight: Optional[darsia.Image] = None,
+        weight: darsia.Image | None = None,
         options: dict = {},
     ) -> None:
         """Initialise the variational Wasserstein distance.
@@ -88,9 +142,13 @@ class BeckmannProblem(darsia.EMD):
                 tol_increment (float)        inf     increment tolerance
                 tol_distance (float)         inf     distance tolerance
                 L (float)                    1.0     regularisation / approx flux norm
-                linear_solver (str)          "direct"  ("direct"|"amg"|"cg"|"ksp")
-                formulation (str)            "pressure"
-                    ("full"|"flux_reduced"|"pressure")   what is eliminated
+                linear_solver (str)          "direct"  a BeckmannLinearSolverType
+                    ("direct"|"amg"|"cg"|"ksp"|"kspfieldsplit"|"dct");
+                    "ksp" and "kspfieldsplit" need petsc4py
+                formulation (str)            "pressure"  a BeckmannFormulation
+                    ("full"|"flux_reduced"|"pressure")   what is eliminated;
+                    SUPPORTED_FORMULATIONS (beckmann_linalg) lists the
+                    formulations of each linear solver
                 linear_solver_options (dict) {}
                 amg_options (dict)           {}
                 aa_depth (int)               0       Anderson acceleration depth
@@ -128,8 +186,8 @@ class BeckmannProblem(darsia.EMD):
         self._setup_l1_quadrature()
         self._setup_face_weights()
         self._setup_discretization()
-        self._setup_linear_solver()
         self._setup_schur_complement_reduction()
+        self._setup_linear_solver()
         self._setup_acceleration()
 
         # Store list of callbacks passed by user
@@ -276,12 +334,17 @@ class BeckmannProblem(darsia.EMD):
         """sps.csc_matrix: mass matrix on cells: flat pressures -> flat pressures"""
 
         lumping = self.options.get("lumping", True)
+
         self.weighted_mass_matrix_faces_init = sps.diags(
             self.face_weights, format="csc"
         ) @ (darsia.FVMass(self.grid, "faces", lumping).mat)
         """sps.csc_matrix: weighted mass matrix on faces: flat fluxes -> flat fluxes"""
         self.mass_matrix_faces = darsia.FVMass(self.grid, "faces", lumping).mat
         """sps.csc_matrix: mass matrix on faces: flat fluxes -> flat fluxes"""
+
+        self.inverse_weighted_mass_matrix_faces = sps.diags(
+            1.0 / self.weighted_mass_matrix_faces_init.diagonal(), format="csc"
+        )
 
         self.broken_darcy = sps.bmat(
             [
@@ -294,6 +357,7 @@ class BeckmannProblem(darsia.EMD):
         """sps.csc_matrix: linear part of the Darcy operator with pressure constraint"""
 
         L_init = self.options.get("L_init", 1.0)
+
         self.darcy_init = self.broken_darcy_with_custom_flux_block(
             L_init * self.weighted_mass_matrix_faces_init
         )
@@ -333,18 +397,68 @@ class BeckmannProblem(darsia.EMD):
         """sps.csc_matrix: full face reconstruction: flat fluxes -> vector fluxes"""
 
     def _setup_linear_solver(self) -> None:
-        linear_solver_type = self.options.get("linear_solver", "direct")
-        self.linear_solver_type = linear_solver_type
-        """str: type of linear solver"""
-
-        self.linear_solver = darsia.BeckmannLinearSolverFactory.create(
-            linear_solver_type, self.options
+        """Set up the linear solver of the option "linear_solver"."""
+        self.linear_solver_type = BeckmannLinearSolverType(
+            self.options.get("linear_solver", BeckmannLinearSolverType.DIRECT)
         )
+        """darsia.BeckmannLinearSolverType: type of linear solver"""
+        self._check_linear_solver()
+
+        if self.linear_solver_type == BeckmannLinearSolverType.DCT:
+            # requires a scalar multiple of the face mass matrix as flux block, e.g.,
+            # bregman with fixed relaxation (checked in linear_solve)
+            from darsia.utils.linear_solvers.dct import DCTSolver
+
+            self.linear_solver = DCTSolver(self.grid)
+        else:
+            self.linear_solver = darsia.BeckmannLinearSolverFactory.create(
+                self.linear_solver_type,
+                self.options,
+                # arguments used only by the ksp solver, but passed to all for simplicity
+                flux_indices=self.flux_indices,
+                pressure_indices=self.pressure_indices,
+            )
+
+    def _check_linear_solver(self) -> None:
+        """Check the linear solver against the formulation, the method and the weight.
+
+        Raises
+        ------
+        ValueError
+            If the formulation is not one the linear solver supports
+            (``SUPPORTED_FORMULATIONS`` in ``darsia.measure.beckmann_linalg``), or if
+            the linear solver "dct" meets a method or a weight it cannot handle.
+        ImportError
+            If the linear solver needs petsc4py and it is not installed.
+        """
+        supported = SUPPORTED_FORMULATIONS[self.linear_solver_type]
+        if self.formulation not in supported:
+            raise ValueError(
+                f"Linear solver '{self.linear_solver_type}' does not support the "
+                f"formulation '{self.formulation}'; it supports "
+                + ", ".join(f"'{formulation}'" for formulation in supported)
+                + "."
+            )
+        check_petsc(self.linear_solver_type, "linear_solver")
+        if self.linear_solver_type == BeckmannLinearSolverType.DCT:
+            if not self.supports_dct:
+                raise ValueError(
+                    f"{type(self).__name__} does not support the linear solver "
+                    "'dct': its flux block varies with the flux, the DCT needs a "
+                    "constant multiple of the face mass matrix."
+                )
+            if uniform_value(self.face_weights) is None:
+                raise ValueError(
+                    "The linear solver 'dct' requires a uniform weight; use another "
+                    "linear solver for a varying weight."
+                )
 
     def _setup_schur_complement_reduction(self) -> None:
-        # TODO: Move to setup_schur_complement_reduction()
-        self.formulation: str = self.options.get("formulation", "pressure")
-        """str: formulation type"""
+        """Read the option "formulation": the unknowns eliminated before a solve."""
+        self.formulation = BeckmannFormulation(
+            self.options.get("formulation", BeckmannFormulation.PRESSURE)
+        )
+        """darsia.BeckmannFormulation: formulation of the linear systems"""
 
     def _setup_acceleration(self) -> None:
         """Setup of acceleration methods."""
@@ -416,11 +530,14 @@ class BeckmannProblem(darsia.EMD):
 
         # Split the solution
         flux = solution[self.flux_slice]
-        pressure = solution[self.pressure_slice]
+        pressure = self.normalize_kantorovich_potential(solution[self.pressure_slice])
 
         # Reshape the fluxes and pressure to grid format
         flux_img = darsia.face_to_cell(self.grid, flux)
         pressure_img = pressure.reshape(self.grid.shape, order="F")
+        if not hasattr(self, "face_reconstruction"):
+            self._setup_face_reconstruction()
+        flux_faces = self.face_reconstruction(flux)
 
         # Determine transport density
         transport_density = self.transport_density(flux, flatten=False)
@@ -437,6 +554,9 @@ class BeckmannProblem(darsia.EMD):
                     "grid": self.grid,
                     "mass_diff": mass_diff_img,
                     "flux": flux_img,
+                    "flux_cells": flux_img,
+                    "normal_flux_faces": flux,
+                    "flux_faces": flux_faces,
                     "weight": self.cell_weights,
                     "weight_inv": 1.0 / self.cell_weights,
                     "weighted_flux": weighted_flux_img,
@@ -451,6 +571,25 @@ class BeckmannProblem(darsia.EMD):
             return distance, info["converged"]
         else:
             return distance
+
+    def normalize_kantorovich_potential(self, pressure: np.ndarray) -> np.ndarray:
+        """Normalize the Kantorovich potential to zero in the constrained cell.
+
+        The potential is unique only up to a constant, which depends on the solver.
+        Shifting it to zero in the constrained cell makes the potentials of
+        different solvers comparable.
+
+        Parameters
+        ----------
+        pressure : np.ndarray
+            Flat Kantorovich potential.
+
+        Returns
+        -------
+        np.ndarray
+            Kantorovich potential, zero in the constrained cell.
+        """
+        return pressure - pressure[self.constrained_cell_flat_index]
 
     # ! ---- Problem definition ----
 
@@ -755,6 +894,10 @@ class BeckmannProblem(darsia.EMD):
 
             # Average over the subcells using harmonic averaging
             flat_weighted_flux_norm = hmean(subcell_flux_norm, axis=1)
+            # Avoid division by zero
+            flat_weighted_flux_norm = np.maximum(
+                flat_weighted_flux_norm, self.regularization
+            )
 
             # Combine weights**2 / |weight * flux| on faces
             face_weights = harm_avg_face_weights**2 / flat_weighted_flux_norm
@@ -778,6 +921,11 @@ class BeckmannProblem(darsia.EMD):
                 harm_avg_face_weights, full_face_flux
             )
             norm_weighted_face_flux = np.linalg.norm(weighted_face_flux, 2, axis=1)
+            # Avoid division by zero (this safeguard existed in the pre-refactor code
+            # and was lost in the split into beckmann_problem.py).
+            norm_weighted_face_flux = np.maximum(
+                norm_weighted_face_flux, self.regularization
+            )
 
             # Combine weights**2 / |weight * flux| on faces
             face_weights = harm_avg_face_weights**2 / norm_weighted_face_flux
@@ -793,7 +941,7 @@ class BeckmannProblem(darsia.EMD):
         self,
         matrix: sps.csc_matrix,
         rhs: np.ndarray,
-        previous_solution: Optional[np.ndarray] = None,
+        previous_solution: np.ndarray | None = None,
         reuse_solver: bool = False,
     ) -> tuple:
         """Solve the linear system.
@@ -820,12 +968,7 @@ class BeckmannProblem(darsia.EMD):
         """
 
         setup_linear_solver = not (reuse_solver) or not (hasattr(self, "linear_solver"))
-        if self.formulation == "full":
-            assert isinstance(
-                self.linear_solver,
-                darsia.BeckmannDirectSolver | darsia.BeckmannKSPFieldSplitSolver,
-            ), "Only direct solver or ksp supported for full formulation."
-
+        if self.formulation == BeckmannFormulation.FULL:
             # Setup LU factorization for the full system
             tic = time.time()
             if setup_linear_solver:
@@ -837,7 +980,7 @@ class BeckmannProblem(darsia.EMD):
             solution = self.linear_solver(rhs)
             time_solve = time.time() - tic
 
-        elif self.formulation == "flux_reduced":
+        elif self.formulation == BeckmannFormulation.FLUX_REDUCED:
             # Solve flux-reduced / pressure-multiplier problem, following:
             # 1. Eliminate flux block
             # 2. Build linear solver for reduced system
@@ -858,7 +1001,10 @@ class BeckmannProblem(darsia.EMD):
             ) = self.eliminate_flux(matrix, rhs)
 
             # 2. Build linear solver for reduced system
-            if setup_linear_solver:
+            if (
+                setup_linear_solver
+                and self.linear_solver_type != BeckmannLinearSolverType.DCT
+            ):
                 self.linear_solver.setup(self.reduced_matrix)
 
             # Stop timer to measure setup time
@@ -866,13 +1012,39 @@ class BeckmannProblem(darsia.EMD):
 
             # 3. Solve for the pressure and lagrange multiplier
             tic = time.time()
-            solution[self.reduced_system_slice] = self.linear_solver(self.reduced_rhs)
+            if self.linear_solver_type == BeckmannLinearSolverType.DCT:
+                # The DCT inverts the constant-coefficient Laplacian div M^{-1} div^T.
+                # It applies if the flux block is a scalar multiple alpha * M of the
+                # face mass matrix (alpha = 1/L for Bregman), after scaling the rhs
+                # by alpha.
+                ratio = (
+                    matrix.diagonal()[self.flux_slice]
+                    / self.mass_matrix_faces.diagonal()
+                )
+                if not np.allclose(ratio, ratio[0], rtol=1e-12, atol=0):
+                    raise NotImplementedError(
+                        "The DCT solver requires the flux block to be a scalar "
+                        "multiple of the face mass matrix (scalar L); heterogeneous "
+                        "weights and Bregman updates are not supported. Use another "
+                        "linear solver."
+                    )
+                # solve removing lagrange multiplier
+                solution_pressure = self.linear_solver.solve(
+                    ratio[0] * self.reduced_rhs[:-1]
+                )
+                solution[self.pressure_slice] = solution_pressure
+                solution[self.lagrange_multiplier_slice] = 0.0
+            else:
+                # solve without removing lagrange multiplier
+                solution[self.reduced_system_slice] = self.linear_solver(
+                    self.reduced_rhs
+                )
 
             # 4. Compute flux update
             solution[self.flux_slice] = self._compute_flux_update(solution, rhs)
             time_solve = time.time() - tic
 
-        elif self.formulation == "pressure":
+        elif self.formulation == BeckmannFormulation.PRESSURE:
             # Solve pure pressure problem ,following:
             # 1. Eliminate flux block
             # 2. Eliminate lagrange multiplier
@@ -896,25 +1068,25 @@ class BeckmannProblem(darsia.EMD):
                         self.grid.num_faces + self.constrained_cell_flat_index
                     ]
                 )
-                > 1e-6
+                > CONSTRAINT_TOL
             ):
                 raise NotImplementedError(
                     "Implementation requires solution satisfy the constraint."
                 )
 
             # 1. Reduce flux block
-            (
-                self.reduced_matrix,
-                self.reduced_rhs,
-                self.matrix_flux_inv,
-            ) = self.eliminate_flux(matrix, rhs)
+            if setup_linear_solver:
+                self.reduced_matrix, self.matrix_flux_inv = self.eliminate_flux_lhs(
+                    matrix
+                )
+            self.reduced_rhs = self.eliminate_flux_rhs(self.matrix_flux_inv, rhs)
 
             # 2. Reduce to pure pressure system
-            (
-                self.fully_reduced_matrix,
-                self.fully_reduced_rhs,
-            ) = self.eliminate_lagrange_multiplier(
-                self.reduced_matrix,
+            if setup_linear_solver:
+                self.fully_reduced_matrix = self.eliminate_lagrange_multiplier_lhs(
+                    self.reduced_matrix
+                )
+            self.fully_reduced_rhs = self.eliminate_lagrange_multiplier_rhs(
                 self.reduced_rhs,
             )
 
@@ -985,6 +1157,39 @@ class BeckmannProblem(darsia.EMD):
 
         return reduced_jacobian, reduced_residual, J_inv
 
+    def eliminate_flux_lhs(self, jacobian: sps.csc_matrix) -> tuple:
+        """Eliminate the flux block from the jacobian and residual.
+
+        Employ a Schur complement/block Gauss elimination approach.
+
+        Args:
+            jacobian (sps.csc_matrix): jacobian
+            residual (np.ndarray): residual
+
+        Returns:
+            tuple: reduced jacobian, reduced residual, inverse of flux block
+
+        """
+        # Make sure the setup routine has been called
+        if not hasattr(self, "jacobian_subblock"):
+            self._setup_eliminate_flux(jacobian)
+            assert hasattr(self, "jacobian_subblock")
+
+        # Build Schur complement wrt flux-block
+        J_inv = sps.diags(1.0 / jacobian.diagonal()[self.flux_slice])
+        schur_complement = self.D.dot(J_inv.dot(self.DT))
+
+        # Gauss eliminiation on matrices
+        reduced_jacobian = self.jacobian_subblock + schur_complement
+
+        return reduced_jacobian, J_inv
+
+    def eliminate_flux_rhs(self, J_inv: sps.diags, residual: np.ndarray) -> np.ndarray:
+        # Gauss elimination on vectors
+        reduced_residual = residual[self.reduced_system_slice].copy()
+        reduced_residual -= self.D.dot(J_inv.dot(residual[self.flux_slice]))
+        return reduced_residual
+
     def _setup_eliminate_flux(self, matrix: sps.csc_matrix) -> None:
         """Setup the infrastructure for reduced systems through Gauss elimination.
 
@@ -1020,7 +1225,7 @@ class BeckmannProblem(darsia.EMD):
         # ! ---- Eliminate flux block ----
 
         # Build Schur complement wrt. flux-flux block
-        J_inv = sps.diags(self.flux_view(1.0 / jacobian.diagonal()))
+        J_inv = sps.diags(1.0 / self.flux_view(jacobian.diagonal()))
         schur_complement = D.dot(J_inv.dot(D.T))
 
         # Add Schur complement - use this to identify sparsity structure
@@ -1068,13 +1273,56 @@ class BeckmannProblem(darsia.EMD):
         # Rhs is not affected by Gauss elimination as it is assumed that the residual
         # is zero in the constrained cell, and the pressure is zero there as well.
         # If not, we need to do a proper Gauss elimination on the right hand side!
-        if abs(reduced_residual[-1]) > 1e-6:
+        if abs(reduced_residual[-1]) > CONSTRAINT_TOL:
             raise NotImplementedError("Implementation requires residual to be zero.")
         fully_reduced_residual = reduced_residual[
             self.fully_reduced_system_indices
         ].copy()
 
         return self.fully_reduced_jacobian, fully_reduced_residual
+
+    def eliminate_lagrange_multiplier_lhs(self, reduced_jacobian) -> tuple:
+        """Eliminate the lagrange multiplier from the reduced system.
+
+        Employ a Schur complement/block Gauss elimination approach.
+
+        Args:
+            reduced_jacobian (sps.csc_matrix): reduced jacobian
+            reduced_residual (np.ndarray): reduced residual
+
+        Returns:
+            tuple: fully reduced jacobian, fully reduced residual
+
+        """
+        # Make sure the setup routine has been called
+        if not hasattr(self, "fully_reduced_jacobian"):
+            self._setup_eliminate_lagrange_multiplier()
+            assert hasattr(self, "fully_reduced_jacobian")
+
+        # Make sure the jacobian is a CSC matrix
+        assert isinstance(
+            reduced_jacobian, sps.csc_matrix
+        ), "Jacobian should be a CSC matrix."
+
+        # Effective Gauss-elimination for the particular case of the lagrange multiplier
+        self.fully_reduced_jacobian.data[:] = np.delete(
+            reduced_jacobian.data.copy(), self.rm_indices
+        )
+        # NOTE: The indices have to be restored if the LU factorization is to be used
+        # FIXME omit if not required
+        self.fully_reduced_jacobian.indices = self.fully_reduced_jacobian_indices.copy()
+        return self.fully_reduced_jacobian
+
+    def eliminate_lagrange_multiplier_rhs(self, reduced_residual) -> np.ndarray:
+        # Rhs is not affected by Gauss elimination as it is assumed that the residual
+        # is zero in the constrained cell, and the pressure is zero there as well.
+        # If not, we need to do a proper Gauss elimination on the right hand side!
+        if abs(reduced_residual[-1]) > CONSTRAINT_TOL:
+            raise NotImplementedError("Implementation requires residual to be zero.")
+        fully_reduced_residual = reduced_residual[
+            self.fully_reduced_system_indices
+        ].copy()
+        return fully_reduced_residual
 
     def _setup_eliminate_lagrange_multiplier(self) -> None:
         """Additional setup of infrastructure for fully reduced systems.
