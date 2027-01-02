@@ -316,6 +316,56 @@ def test_gprox_warns_on_linear_solver_keys():
         darsia.BeckmannGproxPGHDSolver(grid, options={"linear_solver": "cg"})
 
 
+# ! ---- Unsupported solver settings raise at construction ----
+
+
+@pytest.mark.parametrize(
+    "linear_solver, formulation",
+    [
+        ("amg", "full"),
+        ("cg", "full"),
+        ("ksp", "full"),
+        ("dct", "full"),
+        ("cg", "flux_reduced"),
+        ("kspfieldsplit", "flux_reduced"),
+        ("kspfieldsplit", "pressure"),
+        ("dct", "pressure"),
+    ],
+)
+def test_invalid_solver_formulation_raises(linear_solver, formulation):
+    """A pair of linear solver and formulation that fails raises at construction."""
+    grid = darsia.generate_grid(src_image[2])
+    options = {"linear_solver": linear_solver, "formulation": formulation}
+    with pytest.raises(ValueError, match=f"'{linear_solver}' does not support"):
+        darsia.BeckmannNewtonSolver(grid, options=options)
+
+
+@pytest.mark.parametrize("case", ["newton", "varying_weight"])
+def test_dct_unsupported_raises(case):
+    """The DCT raises at construction for Newton and for a varying weight."""
+    grid = darsia.generate_grid(src_image[2])
+    options = {"linear_solver": "dct", "formulation": "flux_reduced"}
+    if case == "newton":
+        with pytest.raises(ValueError, match="BeckmannNewtonSolver does not support"):
+            darsia.BeckmannNewtonSolver(grid, options=options)
+    else:
+        weight = darsia.Image(
+            np.linspace(1.0, 2.0, rows * cols).reshape(rows, cols), **meta_2d
+        )
+        with pytest.raises(ValueError, match="requires a uniform weight"):
+            darsia.BeckmannBregmanSolver(grid, weight=weight, options=options)
+
+
+@pytest.mark.parametrize("tdens_poisson_solver", ["amg", "dct"])
+def test_gprox_invalid_tdens_solver_raises(tdens_poisson_solver):
+    """An unsupported tdens Poisson solver raises at construction, not after PDHG."""
+    grid = darsia.generate_grid(src_image[2])
+    with pytest.raises(ValueError, match="tdens_poisson_solver"):
+        darsia.BeckmannGproxPGHDSolver(
+            grid, options={"tdens_poisson_solver": tdens_poisson_solver}
+        )
+
+
 # ! ---- DCT solver (2d only) ----
 
 
@@ -370,23 +420,22 @@ def test_dct_heterogeneous_flux_block_raises():
         problem.linear_solve(matrix, rhs)
 
 
-@pytest.mark.parametrize(
-    "method, method_options",
-    [("newton", newton_options), ("bregman", bregman_adaptive_options)],
-)
-def test_dct_heterogeneous_iteration_raises(method, method_options):
-    """Newton and Bregman updates with DCT raise instead of stopping with a warning."""
+def test_dct_heterogeneous_iteration_raises():
+    """Bregman updates with DCT raise instead of stopping with a warning.
+
+    Newton with DCT raises already at construction (test_dct_unsupported_raises).
+    """
     dct_options = {
         "l1_mode": darsia.L1Mode.CONSTANT_CELL_PROJECTION,
         "mobility_mode": darsia.MobilityMode.FACE_BASED,
         "num_iter": 10,
         "linear_solver": "dct",
         "formulation": "flux_reduced",
-        **method_options,
+        **bregman_adaptive_options,
     }
     with pytest.raises(NotImplementedError):
         darsia.wasserstein_distance(
-            src_image[2], dst_image[2], options=dct_options, method=method
+            src_image[2], dst_image[2], options=dct_options, method="bregman"
         )
 
 

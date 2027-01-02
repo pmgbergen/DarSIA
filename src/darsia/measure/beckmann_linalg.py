@@ -42,6 +42,36 @@ class BeckmannFormulation(StrEnum):
     """Flux and Lagrange multiplier eliminated: the pressure remains."""
 
 
+SUPPORTED_FORMULATIONS: dict[
+    BeckmannLinearSolverType, tuple[BeckmannFormulation, ...]
+] = {
+    # LU factorization: any of the three systems
+    BeckmannLinearSolverType.DIRECT: (
+        BeckmannFormulation.FULL,
+        BeckmannFormulation.FLUX_REDUCED,
+        BeckmannFormulation.PRESSURE,
+    ),
+    # AMG and KSP (direct by default): not the saddle-point system of the full
+    # formulation
+    BeckmannLinearSolverType.AMG: (
+        BeckmannFormulation.FLUX_REDUCED,
+        BeckmannFormulation.PRESSURE,
+    ),
+    BeckmannLinearSolverType.KSP: (
+        BeckmannFormulation.FLUX_REDUCED,
+        BeckmannFormulation.PRESSURE,
+    ),
+    # CG needs a positive definite matrix; the flux-reduced system with the Lagrange
+    # multiplier is indefinite
+    BeckmannLinearSolverType.CG: (BeckmannFormulation.PRESSURE,),
+    # The field split acts on the flux and pressure blocks of the full system
+    BeckmannLinearSolverType.KSPFIELDSPLIT: (BeckmannFormulation.FULL,),
+    # The DCT inverts the constant-coefficient Laplacian of the flux-reduced system
+    BeckmannLinearSolverType.DCT: (BeckmannFormulation.FLUX_REDUCED,),
+}
+"""Formulations each linear solver supports; other pairs raise a ``ValueError``."""
+
+
 class BeckmannLinearSolver:
     """Class providing linear solver options for Beckmann's problem."""
 

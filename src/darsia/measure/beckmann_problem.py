@@ -11,7 +11,11 @@ import scipy.sparse as sps
 from scipy.stats import hmean
 
 import darsia
-from darsia.measure.beckmann_linalg import BeckmannFormulation, BeckmannLinearSolverType
+from darsia.measure.beckmann_linalg import (
+    SUPPORTED_FORMULATIONS,
+    BeckmannFormulation,
+    BeckmannLinearSolverType,
+)
 from darsia.utils import quadrature
 
 
@@ -31,6 +35,27 @@ class MobilityMode(StrEnum):
     CELL_BASED_HARMONIC = "cell_based_harmonic"
     SUBCELL_BASED = "subcell_based"
     FACE_BASED = "face_based"
+
+
+def uniform_value(arr: np.ndarray, rtol: float = 1e-12) -> float | None:
+    """Return the common value of all entries of an array, or None if they differ.
+
+    Parameters
+    ----------
+    arr : np.ndarray
+        Array of any shape.
+    rtol : float, optional
+        Relative tolerance of the comparison with the first entry. Defaults to 1e-12.
+
+    Returns
+    -------
+    float | None
+        The first entry if all entries agree with it, else None.
+    """
+    flat = np.ravel(arr)
+    if np.allclose(flat, flat[0], rtol=rtol, atol=0):
+        return float(flat[0])
+    return None
 
 
 class BeckmannProblem(darsia.EMD):
@@ -55,6 +80,10 @@ class BeckmannProblem(darsia.EMD):
     - a finite-volume split-Bregman method
       (:class:`~darsia.BeckmannBregmanSolver`).
     """
+
+    supports_dct: bool = True
+    """bool: whether the method keeps the flux block a constant multiple of the face
+    mass matrix, as the linear solver "dct" requires"""
 
     # ! ---- Setup routines ----
 
@@ -91,7 +120,9 @@ class BeckmannProblem(darsia.EMD):
                 linear_solver (str)          "direct"  a BeckmannLinearSolverType
                     ("direct"|"amg"|"cg"|"ksp"|"kspfieldsplit"|"dct")
                 formulation (str)            "pressure"  a BeckmannFormulation
-                    ("full"|"flux_reduced"|"pressure")   what is eliminated
+                    ("full"|"flux_reduced"|"pressure")   what is eliminated;
+                    SUPPORTED_FORMULATIONS (beckmann_linalg) lists the
+                    formulations of each linear solver
                 linear_solver_options (dict) {}
                 amg_options (dict)           {}
                 aa_depth (int)               0       Anderson acceleration depth
@@ -345,11 +376,9 @@ class BeckmannProblem(darsia.EMD):
             self.options.get("linear_solver", BeckmannLinearSolverType.DIRECT)
         )
         """darsia.BeckmannLinearSolverType: type of linear solver"""
+        self._check_linear_solver()
 
-        if (
-            self.linear_solver_type == BeckmannLinearSolverType.DCT
-            and self.formulation == BeckmannFormulation.FLUX_REDUCED
-        ):
+        if self.linear_solver_type == BeckmannLinearSolverType.DCT:
             # requires a scalar multiple of the face mass matrix as flux block, e.g.,
             # bregman with fixed relaxation (checked in linear_solve)
             from darsia.utils.linear_solvers.dct import DCTSolver
@@ -363,6 +392,37 @@ class BeckmannProblem(darsia.EMD):
                 flux_indices=self.flux_indices,
                 pressure_indices=self.pressure_indices,
             )
+
+    def _check_linear_solver(self) -> None:
+        """Check the linear solver against the formulation, the method and the weight.
+
+        Raises
+        ------
+        ValueError
+            If the formulation is not one the linear solver supports
+            (``SUPPORTED_FORMULATIONS`` in ``darsia.measure.beckmann_linalg``), or if
+            the linear solver "dct" meets a method or a weight it cannot handle.
+        """
+        supported = SUPPORTED_FORMULATIONS[self.linear_solver_type]
+        if self.formulation not in supported:
+            raise ValueError(
+                f"Linear solver '{self.linear_solver_type}' does not support the "
+                f"formulation '{self.formulation}'; it supports "
+                + ", ".join(f"'{formulation}'" for formulation in supported)
+                + "."
+            )
+        if self.linear_solver_type == BeckmannLinearSolverType.DCT:
+            if not self.supports_dct:
+                raise ValueError(
+                    f"{type(self).__name__} does not support the linear solver "
+                    "'dct': its flux block varies with the flux, the DCT needs a "
+                    "constant multiple of the face mass matrix."
+                )
+            if uniform_value(self.face_weights) is None:
+                raise ValueError(
+                    "The linear solver 'dct' requires a uniform weight; use another "
+                    "linear solver for a varying weight."
+                )
 
     def _setup_schur_complement_reduction(self) -> None:
         """Read the option "formulation": the unknowns eliminated before a solve."""
@@ -880,11 +940,6 @@ class BeckmannProblem(darsia.EMD):
 
         setup_linear_solver = not (reuse_solver) or not (hasattr(self, "linear_solver"))
         if self.formulation == BeckmannFormulation.FULL:
-            assert isinstance(
-                self.linear_solver,
-                darsia.BeckmannDirectSolver | darsia.BeckmannKSPFieldSplitSolver,
-            ), "Only direct solver or ksp supported for full formulation."
-
             # Setup LU factorization for the full system
             tic = time.time()
             if setup_linear_solver:

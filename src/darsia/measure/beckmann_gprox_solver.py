@@ -15,6 +15,19 @@ import darsia
 from darsia.measure.beckmann_linalg import BeckmannLinearSolverType
 from darsia.utils import linalg
 
+POISSON_SOLVERS: tuple[BeckmannLinearSolverType, ...] = (
+    BeckmannLinearSolverType.CG,
+    BeckmannLinearSolverType.KSP,
+    BeckmannLinearSolverType.DCT,
+)
+"""Solvers of the unweighted Poisson problem of every PDHG iteration."""
+
+TDENS_POISSON_SOLVERS: tuple[BeckmannLinearSolverType, ...] = (
+    BeckmannLinearSolverType.CG,
+    BeckmannLinearSolverType.KSP,
+)
+"""Solvers of the transport-density-weighted Poisson problem (the DCT cannot)."""
+
 
 class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
     """
@@ -228,6 +241,13 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             self.options.get("tdens_poisson_solver", BeckmannLinearSolverType.CG)
         )
         """darsia.BeckmannLinearSolverType: solver of the weighted Poisson"""
+        if self.tdens_poisson_solver_type not in TDENS_POISSON_SOLVERS:
+            raise ValueError(
+                f"tdens_poisson_solver '{self.tdens_poisson_solver_type}' not "
+                "supported. Use "
+                + " or ".join(f"'{solver}'" for solver in TDENS_POISSON_SOLVERS)
+                + "."
+            )
         poisson_solver_options = self.options.get("poisson_solver_options", {})
         rtol = poisson_solver_options.get("rtol", 1e-6)
         maxiter = poisson_solver_options.get("maxiter", 100)
@@ -722,14 +742,11 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             Poisson solver.
         """
         # Safety checks
-        if linear_solver_type not in (
-            BeckmannLinearSolverType.CG,
-            BeckmannLinearSolverType.KSP,
-            BeckmannLinearSolverType.DCT,
-        ):
+        if linear_solver_type not in POISSON_SOLVERS:
             raise ValueError(
-                f"Poisson solver '{linear_solver_type}' not supported. Use 'cg', "
-                "'ksp' or 'dct'."
+                f"Poisson solver '{linear_solver_type}' not supported. Use "
+                + " or ".join(f"'{solver}'" for solver in POISSON_SOLVERS)
+                + "."
             )
 
         if (

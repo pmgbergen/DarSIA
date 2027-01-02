@@ -27,6 +27,8 @@ class BeckmannNewtonSolver(darsia.BeckmannProblem):
 
     """
 
+    supports_dct = False  # the flux block varies with the flux
+
     def __init__(
         self,
         grid: darsia.Grid,
