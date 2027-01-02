@@ -13,6 +13,7 @@ import scipy.sparse as sps
 
 import darsia
 from darsia.measure.beckmann_linalg import BeckmannLinearSolverType, check_petsc
+from darsia.measure.beckmann_problem import NORM_FLOOR, TRANSPORT_DENSITY_FLOOR
 from darsia.utils import linalg
 
 POISSON_SOLVERS: tuple[BeckmannLinearSolverType, ...] = (
@@ -632,15 +633,14 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         tdens_solver_options = self.options.get("tdens_poisson_solver_options", {})
         rtol = tdens_solver_options.get("rtol", tdens_solver_options.get("tol", tol))
         maxiter = tdens_solver_options.get("maxiter", 100)
-        # Floor the transport density so faces with zero flux still yield a
-        # well-defined Laplacian (otherwise hypre returns an indefinite PC).
-        min_tdens = 1e-8
+        # Floor the transport density so faces without flux keep the Laplacian
+        # connected (otherwise hypre returns an indefinite preconditioner)
         weighted_Poisson_solver = self.setup_poisson_solver(
             "transport_density_weighted_poisson",
             linear_solver_type=self.tdens_poisson_solver_type,
             linear_solver_rtol=rtol,
             linear_solver_maxiter=maxiter,
-            permeability_faces=transport_density_faces + min_tdens,
+            permeability_faces=transport_density_faces + TRANSPORT_DENSITY_FLOOR,
         )
         integrated_mass_diff = self.mass_matrix_cells.dot(flat_mass_diff)
         pressure = weighted_Poisson_solver.solve(
@@ -830,7 +830,10 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
         ``update_kantorovich_potential == "adaptive"``.
         """
         full_flux = self.full_flux_reconstructor(self.flux)
-        transport_density_faces = np.linalg.norm(full_flux, axis=1) + 1e-8
+        # The floor of the potential solve, so the residual is of the same operator
+        transport_density_faces = (
+            np.linalg.norm(full_flux, axis=1) + TRANSPORT_DENSITY_FLOOR
+        )
         Ap = self.div.dot(
             transport_density_faces
             * self.inverse_mass_matrix_faces.dot(
@@ -838,7 +841,7 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
             )
         )
         integrated_mass_diff = self.mass_matrix_cells.dot(flat_mass_diff)
-        ref = max(float(np.linalg.norm(integrated_mass_diff)), 1e-16)
+        ref = max(float(np.linalg.norm(integrated_mass_diff)), NORM_FLOOR)
         return float(np.linalg.norm(Ap - integrated_mass_diff)) / ref
 
     def leray_projection(self, p: np.ndarray) -> np.ndarray:

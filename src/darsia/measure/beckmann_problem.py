@@ -19,6 +19,30 @@ from darsia.measure.beckmann_linalg import (
 )
 from darsia.utils import quadrature
 
+TRANSPORT_DENSITY_FLOOR = 1e-8
+"""Floor added to the transport density ``T`` on the faces in the weighted Poisson
+problem ``div(T M^-1 div^T) p = M_c mass_diff`` of the Kantorovich potential (Bregman,
+GProx).
+
+Faces without flux (``T = 0``) would cut the grid graph of the operator into pieces,
+each with its own constant mode; the floor keeps it connected, so that CG with AMG
+converges. The option ``regularization`` floors the same operator in the linear systems
+of the Newton and Bregman iterations (``T = max(|q|, regularization)``), but there it
+biases the distance, hence its default machine epsilon; this floor only perturbs the
+recovered potential, on the transport support by about its value. Absolute, so it
+depends on the scale of the flux.
+"""
+
+NORM_FLOOR = 1e-16
+"""Lower bound of a norm in the denominator of a relative quantity (Bregman's relative
+flux increment, the relative residual of GProx's potential), against division by zero,
+e.g. for a zero flux at the first iteration."""
+
+CONSTRAINT_TOL = 1e-6
+"""Tolerance of the checks, before the Lagrange multiplier is eliminated, that the
+constraint holds: the pressure and the residual of the constraint vanish in the
+constrained cell (both are exactly zero in practice)."""
+
 
 class L1Mode(StrEnum):
     """Mode for computing the l1 dissipation."""
@@ -1044,7 +1068,7 @@ class BeckmannProblem(darsia.EMD):
                         self.grid.num_faces + self.constrained_cell_flat_index
                     ]
                 )
-                > 1e-6
+                > CONSTRAINT_TOL
             ):
                 raise NotImplementedError(
                     "Implementation requires solution satisfy the constraint."
@@ -1249,7 +1273,7 @@ class BeckmannProblem(darsia.EMD):
         # Rhs is not affected by Gauss elimination as it is assumed that the residual
         # is zero in the constrained cell, and the pressure is zero there as well.
         # If not, we need to do a proper Gauss elimination on the right hand side!
-        if abs(reduced_residual[-1]) > 1e-6:
+        if abs(reduced_residual[-1]) > CONSTRAINT_TOL:
             raise NotImplementedError("Implementation requires residual to be zero.")
         fully_reduced_residual = reduced_residual[
             self.fully_reduced_system_indices
@@ -1293,7 +1317,7 @@ class BeckmannProblem(darsia.EMD):
         # Rhs is not affected by Gauss elimination as it is assumed that the residual
         # is zero in the constrained cell, and the pressure is zero there as well.
         # If not, we need to do a proper Gauss elimination on the right hand side!
-        if abs(reduced_residual[-1]) > 1e-6:
+        if abs(reduced_residual[-1]) > CONSTRAINT_TOL:
             raise NotImplementedError("Implementation requires residual to be zero.")
         fully_reduced_residual = reduced_residual[
             self.fully_reduced_system_indices

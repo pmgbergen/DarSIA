@@ -12,6 +12,7 @@ import scipy.sparse as sps
 
 import darsia
 from darsia.measure.beckmann_linalg import BeckmannLinearSolverType
+from darsia.measure.beckmann_problem import NORM_FLOOR, TRANSPORT_DENSITY_FLOOR
 from darsia.utils import linalg
 
 
@@ -157,14 +158,11 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         """
         _, face_weights_inv = self._compute_face_weight(flux)
         transport_density_faces = self.transport_density_faces(flux)
-        # Floor the transport density so faces with (near-)zero flux still
-        # yield a well-defined Laplacian (mirrors beckmann_gprox_solver.py's
-        # compute_kantorovich_potential; otherwise cg/hypre can see an
-        # indefinite / disconnected operator).
-        min_tdens = 1e-8
+        # Floor the transport density so faces without flux keep the Laplacian
+        # connected (as GProx's compute_kantorovich_potential)
         Laplacian_matrix = (
             self.div
-            * sps.diags(transport_density_faces + min_tdens)
+            * sps.diags(transport_density_faces + TRANSPORT_DENSITY_FLOOR)
             * self.inverse_weighted_mass_matrix_faces
             * self.div.T
         )
@@ -377,7 +375,7 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
             distance = self.l1_dissipation(flux)
             # Safeguard against division by zero when normalising the increment
             # (in particular at iteration 0, where flux may be identically zero).
-            flux_norm = max(np.linalg.norm(flux, 2), 1e-16)
+            flux_norm = max(np.linalg.norm(flux, 2), NORM_FLOOR)
 
             # Catch nan values
             if np.isnan(distance):
