@@ -15,6 +15,7 @@ from darsia.measure.beckmann_linalg import (
     SUPPORTED_FORMULATIONS,
     BeckmannFormulation,
     BeckmannLinearSolverType,
+    check_petsc,
 )
 from darsia.utils import quadrature
 
@@ -118,7 +119,8 @@ class BeckmannProblem(darsia.EMD):
                 tol_distance (float)         inf     distance tolerance
                 L (float)                    1.0     regularisation / approx flux norm
                 linear_solver (str)          "direct"  a BeckmannLinearSolverType
-                    ("direct"|"amg"|"cg"|"ksp"|"kspfieldsplit"|"dct")
+                    ("direct"|"amg"|"cg"|"ksp"|"kspfieldsplit"|"dct");
+                    "ksp" and "kspfieldsplit" need petsc4py
                 formulation (str)            "pressure"  a BeckmannFormulation
                     ("full"|"flux_reduced"|"pressure")   what is eliminated;
                     SUPPORTED_FORMULATIONS (beckmann_linalg) lists the
@@ -402,6 +404,8 @@ class BeckmannProblem(darsia.EMD):
             If the formulation is not one the linear solver supports
             (``SUPPORTED_FORMULATIONS`` in ``darsia.measure.beckmann_linalg``), or if
             the linear solver "dct" meets a method or a weight it cannot handle.
+        ImportError
+            If the linear solver needs petsc4py and it is not installed.
         """
         supported = SUPPORTED_FORMULATIONS[self.linear_solver_type]
         if self.formulation not in supported:
@@ -411,6 +415,7 @@ class BeckmannProblem(darsia.EMD):
                 + ", ".join(f"'{formulation}'" for formulation in supported)
                 + "."
             )
+        check_petsc(self.linear_solver_type, "linear_solver")
         if self.linear_solver_type == BeckmannLinearSolverType.DCT:
             if not self.supports_dct:
                 raise ValueError(

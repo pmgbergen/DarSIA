@@ -39,9 +39,11 @@ class GMRES:
         return gmres(self.A, b, **kwargs)[0]
 
 
-# Define PETSc solver if petsc4py is available
+# Define PETSc solver if petsc4py is available; PETSC_AVAILABLE tells whether it is
 try:
     from petsc4py import PETSc
+
+    PETSC_AVAILABLE = True
 
     def _make_reasons(reasons):
         return dict(
@@ -363,6 +365,7 @@ try:
         return new
 
 except ImportError:
+    PETSC_AVAILABLE = False
 
     class KSP:
         def __init__(

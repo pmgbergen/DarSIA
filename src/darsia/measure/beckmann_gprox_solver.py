@@ -12,7 +12,7 @@ import pyamg
 import scipy.sparse as sps
 
 import darsia
-from darsia.measure.beckmann_linalg import BeckmannLinearSolverType
+from darsia.measure.beckmann_linalg import BeckmannLinearSolverType, check_petsc
 from darsia.utils import linalg
 
 POISSON_SOLVERS: tuple[BeckmannLinearSolverType, ...] = (
@@ -58,11 +58,12 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
 
                 poisson_solver (str)          "cg"  unweighted Poisson of every
                                                     PDHG iteration: "cg", "ksp",
-                                                    "dct"
+                                                    "dct"; "ksp" needs petsc4py
                 poisson_solver_options        {}    "rtol" (1e-6), "maxiter" (100)
                 tdens_poisson_solver (str)    "cg"  transport-density-weighted
                                                     Poisson of the Kantorovich
                                                     potential: "cg", "ksp"
+                                                    ("ksp" needs petsc4py)
                 tdens_poisson_solver_options  {}    "rtol" (1e-6), "maxiter" (100)
 
             ``linear_solver`` and ``linear_solver_options``, read by the Newton and
@@ -248,6 +249,8 @@ class BeckmannGproxPGHDSolver(darsia.BeckmannProblem):
                 + " or ".join(f"'{solver}'" for solver in TDENS_POISSON_SOLVERS)
                 + "."
             )
+        check_petsc(self.tdens_poisson_solver_type, "tdens_poisson_solver")
+        check_petsc(self.poisson_solver_type, "poisson_solver")
         poisson_solver_options = self.options.get("poisson_solver_options", {})
         rtol = poisson_solver_options.get("rtol", 1e-6)
         maxiter = poisson_solver_options.get("maxiter", 100)

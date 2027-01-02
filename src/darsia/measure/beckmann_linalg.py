@@ -71,6 +71,37 @@ SUPPORTED_FORMULATIONS: dict[
 }
 """Formulations each linear solver supports; other pairs raise a ``ValueError``."""
 
+PETSC_SOLVERS: tuple[BeckmannLinearSolverType, ...] = (
+    BeckmannLinearSolverType.KSP,
+    BeckmannLinearSolverType.KSPFIELDSPLIT,
+)
+"""Linear solvers built on PETSc; they need petsc4py."""
+
+
+def check_petsc(linear_solver_type: BeckmannLinearSolverType, option: str) -> None:
+    """Check that petsc4py is installed if the linear solver needs it.
+
+    Reads ``darsia.utils.linalg.PETSC_AVAILABLE`` at call time.
+
+    Parameters
+    ----------
+    linear_solver_type : BeckmannLinearSolverType
+        Linear solver to check.
+    option : str
+        Option key that selects the linear solver, named in the error message.
+
+    Raises
+    ------
+    ImportError
+        If the linear solver is one of ``PETSC_SOLVERS`` and petsc4py is not
+        installed.
+    """
+    if linear_solver_type in PETSC_SOLVERS and not linalg.PETSC_AVAILABLE:
+        raise ImportError(
+            f"{option} '{linear_solver_type}' needs petsc4py, which is not installed; "
+            "install petsc4py or choose another solver."
+        )
+
 
 class BeckmannLinearSolver:
     """Class providing linear solver options for Beckmann's problem."""

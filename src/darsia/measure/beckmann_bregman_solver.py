@@ -134,8 +134,8 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         flat_mass_diff: np.ndarray,
         flux: np.ndarray,
         kantorovich_potential: np.ndarray,
-        tol=1e-6,
-    ):
+        tol: float = 1e-6,
+    ) -> None:
         """Compute the Kantorovich potential from the normal flux.
 
         Solves the weighted Poisson problem ``div(T M^-1 div^T) p = M_c mass_diff``,
@@ -170,20 +170,15 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
         )
         rhs = self.mass_matrix_cells.dot(flat_mass_diff)
 
-        # setup linear solve for weighted elliptic problem with zero Neumann bc
-        unit_kernel = np.ones(self.grid.num_cells) / np.sqrt(self.grid.num_cells)
-        try:
+        # Solve the weighted elliptic problem with zero Neumann bc
+        if linalg.PETSC_AVAILABLE:
+            # minres with hypre; the constant mode as nullspace
+            unit_kernel = np.ones(self.grid.num_cells) / np.sqrt(self.grid.num_cells)
             ksp_solver = linalg.KSP(
                 Laplacian_matrix,
                 nullspace=[unit_kernel],
                 solver_prefix="kantorovich_potential_solver_",
             )
-        except ImportError:
-            # petsc4py not installed
-            ksp_solver = None
-
-        # solve for the pressure
-        if ksp_solver is not None:
             ksp_solver.setup(
                 {
                     "ksp_type": "minres",
@@ -467,8 +462,8 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
             old_force = new_force.copy()
             old_distance = distance
 
-        # Solve for the pressure by solving a single Newton iteration.
-        # NOTE: the residual must be negated before the linear solve
+        # Solve for the pressure from the final flux: the weighted Poisson problem
+        # (DCT), else a single Newton iteration.
         tic_kp = time.time()
         solution = np.zeros_like(rhs)
         solution[self.flux_slice] = flux.copy()
@@ -478,6 +473,7 @@ class BeckmannBregmanSolver(darsia.BeckmannProblem):
             )
             solution[self.pressure_slice] = self.kantorovich_potential
         else:
+            # NOTE: the residual must be negated before the linear solve
             newton_jacobian, _, _ = self._compute_heterogeneous_bregman_regularization(
                 flux
             )

@@ -366,6 +366,27 @@ def test_gprox_invalid_tdens_solver_raises(tdens_poisson_solver):
         )
 
 
+@pytest.mark.parametrize(
+    "method, petsc_options",
+    [
+        ("newton", {"linear_solver": "ksp", "formulation": "flux_reduced"}),
+        ("newton", {"linear_solver": "kspfieldsplit", "formulation": "full"}),
+        ("gprox", {"poisson_solver": "ksp"}),
+        ("gprox", {"tdens_poisson_solver": "ksp"}),
+    ],
+)
+def test_petsc_solver_without_petsc_raises(method, petsc_options, monkeypatch):
+    """A PETSc linear solver raises at construction if petsc4py is not installed."""
+    monkeypatch.setattr("darsia.utils.linalg.PETSC_AVAILABLE", False)
+    grid = darsia.generate_grid(src_image[2])
+    solver_class = {
+        "newton": darsia.BeckmannNewtonSolver,
+        "gprox": darsia.BeckmannGproxPGHDSolver,
+    }[method]
+    with pytest.raises(ImportError, match="petsc4py"):
+        solver_class(grid, options=petsc_options)
+
+
 # ! ---- DCT solver (2d only) ----
 
 
@@ -439,13 +460,6 @@ def test_dct_heterogeneous_iteration_raises():
         )
 
 
-class KSPWithoutPETSc:
-    """Stand-in for darsia.linalg.KSP when petsc4py is not installed."""
-
-    def __init__(self, *args, **kwargs):
-        raise ImportError("petsc4py not found. PETSc solver not available.")
-
-
 @pytest.mark.parametrize(
     "petsc",
     [
@@ -459,7 +473,7 @@ class KSPWithoutPETSc:
 def test_dct_bregman_potential(petsc, monkeypatch):
     """Bregman with DCT returns distance and potential, with and without PETSc."""
     if not petsc:
-        monkeypatch.setattr("darsia.utils.linalg.KSP", KSPWithoutPETSc)
+        monkeypatch.setattr("darsia.utils.linalg.PETSC_AVAILABLE", False)
     bregman_options = {
         **options,
         **bregman_std_options,
